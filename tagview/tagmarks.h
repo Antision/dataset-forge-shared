@@ -37,6 +37,19 @@ void refreshTagDecoration(const std::shared_ptr<teTag>& tag);
 /// Writes the decoration only when the tag has none yet (first read).
 void ensureTagDecoration(const std::shared_ptr<teTag>& tag);
 
+/**
+ * @brief How a row must be drawn, decoration *and* merge review state.
+ *
+ * `TagMarkRegistry::resolve()` only knows decoration. A merge review adds the
+ * `+ − M` chips and the state colour, and both the paint path and the hit test
+ * need the same answer - hence one function every row-geometry caller uses.
+ * Outside a merge (mergeState == None) it is exactly resolve().
+ */
+TagVisual tagVisualFor(const teTag& tag);
+
+/// The merge chips for a tag, in MARK-08 order (`+ − M` before icons).
+QVector<TagIconSpec> mergeChipsFor(const teTag& tag);
+
 /// One drawn chip and the rectangle it occupies (used for painting and hit
 /// testing - both call layoutTagRow()).
 struct TagChip {
@@ -46,6 +59,10 @@ struct TagChip {
     QRect rect;
     /// Emoji/PNG size for this chip. Shrinks when a row has several icons.
     int iconPx=16;
+    /// Tint for a merge chip (invalid = the delegate's white).
+    QColor color;
+    /// Merge chip that is not active: drawn hollow.
+    bool dimmed=false;
 };
 
 /// The geometry of one row: the chips on the left and the text that is left.

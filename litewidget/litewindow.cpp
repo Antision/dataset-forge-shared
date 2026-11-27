@@ -3,7 +3,9 @@
 #include "litewidget2geometry.h"
 #include "windowglyphbutton.h"
 
+#include <QApplication>
 #include <QCloseEvent>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QHash>
 #include <QKeyEvent>
@@ -277,6 +279,12 @@ void LiteWindow::changeEvent(QEvent* event)
 void LiteWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    // 子控件(表格、列表、按钮)收到鼠标移动,窗口自己的 mouseMoveEvent 不会跑,
+    // 边缘光标的复位只能靠一个应用级过滤器(见 eventFilter)。只在显示期间装。
+    if (!m_cursorFilterInstalled) {
+        qApp->installEventFilter(this);
+        m_cursorFilterInstalled = true;
+    }
     if (m_maximized)
         return;
 
@@ -329,6 +337,10 @@ void LiteWindow::showEvent(QShowEvent* event)
 void LiteWindow::hideEvent(QHideEvent* event)
 {
     QWidget::hideEvent(event);
+    if (m_cursorFilterInstalled) {
+        qApp->removeEventFilter(this);
+        m_cursorFilterInstalled = false;
+    }
     if (m_maximized || isMinimized())
         return;
     if (geometry().isValid())
@@ -437,9 +449,36 @@ void LiteWindow::updateResizeCursor(int edges)
     default:
         break;
     }
+    if (shape == m_resizeCursor)
+        return;                     // an application filter calls this per move
+    m_resizeCursor = shape;
     setCursor(shape);
     if (m_content)
         m_content->setCursor(shape);
+}
+
+bool LiteWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::MouseMove: {
+        auto* widget = qobject_cast<QWidget*>(watched);
+        // Only this window's own widgets: menus and other popups are top level
+        // windows of their own and must keep their cursor.
+        if (!widget || widget->window() != this || m_resizing || m_dragging)
+            break;
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        const QPoint local = mapFromGlobal(mouse->globalPosition().toPoint());
+        updateResizeCursor(rect().contains(local) ? resizeEdgesAt(local) : EdgeNone);
+        break;
+    }
+    case QEvent::Leave:
+        if (watched == this)
+            updateResizeCursor(EdgeNone);
+        break;
+    default:
+        break;
+    }
+    return LiteWidget::eventFilter(watched, event);
 }
 
 void LiteWindow::beginResize(int edges, const QPoint& global)

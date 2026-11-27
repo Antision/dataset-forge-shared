@@ -9,6 +9,15 @@
 struct TagIconSpec {
     QString value;
     QString tooltip;
+    /// Chip id; empty means "icon:<index>" (the decorative icons). Merge chips
+    /// carry "merge:added" / "merge:removed" / "merge:modified" (MERGE-06).
+    QString id;
+    /// Optional tint: merge chips are green/red/yellow, decorative icons are
+    /// drawn in white. Invalid means "the delegate's default".
+    QColor color;
+    /// Drawn dimmed: a merge chip that is not active (the row will not be
+    /// written, or the removal will not happen).
+    bool dimmed=false;
     /// True when `value` is a file path rather than an emoji/character.
     bool isImage() const;
 };
@@ -36,8 +45,13 @@ struct TagVisual {
     QVector<QColor> gradientStops;
     /// Left to right, after the merge chips.
     QVector<TagIconSpec> icons;
+    /// Merge review chips (`+ − M`), always before `icons` (MARK-08).
+    QVector<TagIconSpec> mergeChips;
+    /// Colour of the tag text while a merge is being reviewed (MERGE-06).
+    /// Invalid means "the delegate's normal white/black".
+    QColor textColor;
 
-    bool isEmpty() const { return !hasColor&&icons.isEmpty(); }
+    bool isEmpty() const { return !hasColor&&icons.isEmpty()&&mergeChips.isEmpty(); }
 };
 
 #endif // TAGVISUAL_H

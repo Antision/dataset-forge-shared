@@ -81,6 +81,16 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+    /**
+     * @brief Keeps the resize cursor in step while the pointer is over a child.
+     *
+     * Qt sends mouse moves to the widget under the pointer, so the window's own
+     * mouseMoveEvent never runs over the content - and the cursor set for an
+     * edge stayed there for the whole window (pointing at the centre showed the
+     * left-right resize arrow). An application filter sees every move and maps
+     * it back into this window.
+     */
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     enum ResizeEdge {
@@ -104,6 +114,11 @@ private:
     void updateResizeCursor(int edges);
     void beginResize(int edges, const QPoint& global);
     void performResize(const QPoint& global);
+
+    /// The cursor most recently applied; repeated setCursor() calls are skipped.
+    Qt::CursorShape m_resizeCursor = Qt::ArrowCursor;
+    /// The application mouse filter is only installed while the window is shown.
+    bool m_cursorFilterInstalled = false;
 
     QWidget* m_content = nullptr;
     WindowGlyphButton* m_closeButton = nullptr;

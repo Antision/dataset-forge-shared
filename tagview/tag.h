@@ -32,6 +32,39 @@
 #include <mutex>
 #include <vector>
 
+/**
+ * @brief Where a tag stands in a merge review (MERGE-06).
+ *
+ * This lives on the tag, not in the merge window: the row delegate draws the
+ * `+ − M` chip from it, and the save filter asks it which rows to write. A tag
+ * list that was never prepared for a merge keeps `None` everywhere, which is
+ * why the shared list can carry the states without knowing what a merge is.
+ */
+enum class TagMergeState {
+    None = 0,
+    Added,      ///< only in B (the new folder)
+    Removed,    ///< only in A (the old folder)
+    Modified    ///< an A tag whose text changed because B triggered a merge
+};
+
+/**
+ * @brief What a merge did to a surviving tag (MERGE-08).
+ *
+ * `survivorText` is the text the survivor had *before* the merge, which is what
+ * dissolving it restores. The absorbed entries are recorded in the order they
+ * were merged in; a chained merge appends to them. `absorbedPositions` is where
+ * each absorbed tag sat in the list when it was absorbed, so dissolving can put
+ * them back where the user saw them.
+ */
+struct TagMergeRecord {
+    QString survivorText;
+    QStringList absorbedTexts;
+    QStringList absorbedFrom;      ///< "A" / "B", parallel to absorbedTexts
+    QVector<int> absorbedPositions;
+    bool isEmpty() const { return absorbedTexts.isEmpty(); }
+    void clear(){ survivorText.clear(); absorbedTexts.clear(); absorbedFrom.clear(); absorbedPositions.clear(); }
+};
+
 class teWord:public teObject{
 public:
     QString text;
@@ -91,6 +124,10 @@ public:
         markOrder=in.markOrder;
         decoration=in.decoration;
         decorationSet=in.decorationSet;
+        mergeOrigin=in.mergeOrigin;
+        mergeState=in.mergeState;
+        mergeActive=in.mergeActive;
+        mergeRecord=in.mergeRecord;
         for(teWord*wc:in.words)
             words.push_back(new teWord{*wc});
     }
@@ -166,6 +203,25 @@ public:
      * snapshots, which is what makes it survive the undo it exists for.
      */
     bool mergeSuppressed=false;
+    /**
+     * @brief Which folder this tag came from while a merge is being reviewed.
+     *
+     * "A" = the surviving folder, "B" = the folder being merged in. Empty for
+     * tags that were never part of a merge review. markMerged() copies it into
+     * the provenance record so dissolving can tell where to put a tag back.
+     */
+    QString mergeOrigin;
+    /// Position in the merge review (MERGE-06); None outside merge mode.
+    TagMergeState mergeState = TagMergeState::None;
+    /**
+     * @brief Whether this row will be written.
+     *
+     * Added rows default to active (they are new), Removed rows to inactive (A's
+     * tags stay unless the user says otherwise); clicking the chip flips it.
+     */
+    bool mergeActive = true;
+    /// Provenance of a merge this tag survived (MERGE-08).
+    TagMergeRecord mergeRecord;
     /// The words as plain text - the form the undo snapshots store.
     QStringList wordTexts() const{
         QStringList out;
@@ -228,6 +284,19 @@ struct teTagSnapshot {
     int weight = 99;
     /// See teTag::mergeSuppressed: undo has to bring the mark back with the tag.
     bool mergeSuppressed = false;
+    /**
+     * @brief The merge review state, carried so undo does not lose the chips.
+     *
+     * These are deliberately *not* part of operator==(): the diff state is
+     * derived data, and recomputing it (opening a merge picture, classifying its
+     * rows) must not turn into an undo step of its own. They are still stored and
+     * restored with the words, which is what brings the `+ − M` chips and the
+     * provenance record back when a merge is undone - the whole point of MERGE-13.
+     */
+    QString mergeOrigin;
+    int mergeState = 0;             // TagMergeState
+    bool mergeActive = true;
+    TagMergeRecord mergeRecord;
     bool operator==(const teTagSnapshot& in) const {
         return type==in.type&&weight==in.weight
                &&mergeSuppressed==in.mergeSuppressed&&words==in.words;
@@ -407,6 +476,10 @@ public:
             one.type=int(tag->type);
             one.weight=tag->weight;
             one.mergeSuppressed=tag->mergeSuppressed;
+            one.mergeOrigin=tag->mergeOrigin;
+            one.mergeState=int(tag->mergeState);
+            one.mergeActive=tag->mergeActive;
+            one.mergeRecord=tag->mergeRecord;
             out.append(one);
             if(origins)
                 origins->append(tag.get());
@@ -451,6 +524,22 @@ public:
         changePending=false;
         stateBeforePendingChange.clear();
         stateBeforePendingChange=snapshot(&baselineTags);
+    }
+
+    /// True while a gesture is open (an automatic merge, an edit, ...).
+    bool hasOpenChange() const { return changePending||changeDepth>0; }
+
+    /**
+     * @brief Moves the step's starting point to what is on screen now.
+     *
+     * Merge chips and the derived `+ − M` states change outside a gesture, and
+     * they travel in the snapshots. Without this the next undo would restore the
+     * chip state from before the click. Never called while a gesture is open: its
+     * "before" state is exactly what must be kept.
+     */
+    void refreshUndoBaseline(){
+        if(!hasOpenChange())
+            syncUndoBaseline();
     }
 
     /// Opens a step, or joins the one already open.
