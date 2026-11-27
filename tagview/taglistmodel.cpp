@@ -513,7 +513,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     const TagColors colors = colorsFor(selected,current,false);
 
     auto* core = index.data(TagListModel::TagCoreRole).value<teTag*>();
-    const TagVisual visual = core ? TagMarkRegistry::instance().resolve(*core)
+    const TagVisual visual = core ? tagVisualFor(*core)
                                   : TagVisual();
     QFont font(appFontFamily(),15);
     const QFontMetrics metrics(font);
@@ -583,6 +583,29 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     // Chips (MARK-05): the same layoutTagRow() the hit test uses.
     painter->setFont(font);
     for(const TagChip& chip:layout.chips){
+        // A merge chip is a state badge, not decoration: it gets a tinted pill
+        // so `+ − M` reads at a glance even on a coloured row.
+        const bool mergeChip=chip.id.startsWith(QLatin1String("merge:"));
+        if(mergeChip){
+            QColor tint=chip.color.isValid()?chip.color:QColor(255,255,255);
+            QColor background=tint;
+            background.setAlpha(chip.dimmed?26:60);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(background);
+            painter->drawRoundedRect(chip.rect.adjusted(0,2,0,-2),4,4);
+            QFont mergeFont=font;
+            mergeFont.setPixelSize(11);
+            mergeFont.setBold(true);
+            painter->setFont(mergeFont);
+            QColor ink=tint;
+            if(chip.dimmed)
+                ink=QColor(255,255,255,120);
+            painter->setPen(ink);
+            painter->drawText(chip.rect,Qt::AlignCenter,chip.icon);
+            painter->setFont(font);
+            painter->setBrush(Qt::NoBrush);
+            continue;
+        }
         // No button frame around a decorative icon: the emoji/PNG is drawn as
         // itself. The chip rect is only the hit area (MARK-05).
         const TagIconSpec spec{chip.icon,QString()};
@@ -646,8 +669,13 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     // was edited (and it stayed blank even after switching images).
     if(!(m_activeEditor&&m_activeEditor->isVisible()&&m_editingRow==index.row())){
         painter->setFont(font);
-        painter->setPen(selected?QColor(0x00,0xd9,0x6d)
-                             :(visual.whiteDominant?QColor(0,0,0):Qt::white));
+        QColor textInk=selected?QColor(0x00,0xd9,0x6d)
+                              :(visual.whiteDominant?QColor(0,0,0):Qt::white);
+        // MERGE-06: while a merge is reviewed the row says what it is - green
+        // added, red removed, yellow rewritten. Selection keeps its own green.
+        if(!selected&&visual.textColor.isValid())
+            textInk=visual.textColor;
+        painter->setPen(textInk);
         const QString elided=metrics.elidedText(text,Qt::ElideMiddle,
                                                 std::max(0,layout.textRect.width()));
         painter->drawText(layout.textRect,Qt::AlignVCenter|Qt::AlignLeft,elided);
@@ -689,7 +717,7 @@ bool TagDelegate::editorEvent(QEvent* event,QAbstractItemModel* model,
         if(!core)
             return false;
         const QFont font(appFontFamily(),15);
-        out=layoutTagRow(option.rect,TagMarkRegistry::instance().resolve(*core),
+        out=layoutTagRow(option.rect,tagVisualFor(*core),
                          QFontMetrics(font));
         return true;
     };
@@ -706,9 +734,12 @@ bool TagDelegate::editorEvent(QEvent* event,QAbstractItemModel* model,
         if(m_hoverRow<0&&m_hoverChip.isEmpty())
             return;
         const int oldRow=m_hoverRow;
+        const bool wasMergeChip=m_hoverChip.startsWith(QLatin1String("merge:"));
         m_hoverRow=-1;
         m_hoverChip.clear();
         updateRow(oldRow);
+        if(wasMergeChip)
+            emit mergeChipLeft();
     };
 
     if(type==QEvent::Leave){
@@ -725,10 +756,19 @@ bool TagDelegate::editorEvent(QEvent* event,QAbstractItemModel* model,
         const QString chip=chipAt(pos);
         if(m_hoverRow!=index.row()||m_hoverChip!=chip){
             const int oldRow=m_hoverRow;
+            const QString oldChip=m_hoverChip;
             m_hoverRow=index.row();
             m_hoverChip=chip;
             updateRow(oldRow);
             updateRow(m_hoverRow);
+            if(oldRow!=index.row()||oldChip!=chip){
+                if(chip.startsWith(QLatin1String("merge:"))){
+                    if(auto* core=index.data(TagListModel::TagCoreRole).value<teTag*>())
+                        emit mergeChipHovered(core,chip,pos);
+                }else{
+                    emit mergeChipLeft();
+                }
+            }
         }
         return false;                       // hovering still belongs to the view
     }

@@ -251,6 +251,16 @@ signals:
     /// A chip was clicked. `core` is the tag of the row, `chipId` identifies the
     /// chip (see TagChip::id).
     void chipActivated(teTag* core,const QString& chipId);
+    /**
+     * @brief The pointer entered a merge chip (MERGE-10).
+     *
+     * `viewportPos` is the chip's centre in the view's viewport coordinates;
+     * the view maps it to the screen and shows the provenance popup. Only merge
+     * chips are reported - decorative icons have nothing to explain.
+     */
+    void mergeChipHovered(teTag* core,const QString& chipId,const QPoint& viewportPos);
+    /// The pointer left the merge chip (or the row) - close the popup.
+    void mergeChipLeft();
 
 protected:
     bool eventFilter(QObject* watched,QEvent* event) override;

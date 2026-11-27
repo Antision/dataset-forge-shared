@@ -4,6 +4,7 @@
 #include "litewidget2geometry.h"
 #include "windowglyphbutton.h"
 
+#include <QApplication>
 #include <QCloseEvent>
 #include <QGuiApplication>
 #include <QHash>
@@ -155,6 +156,12 @@ bool LiteWidget2::hasStoredGeometry() const
 void LiteWidget2::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    // 内容面板的子控件收到移动时,面板自己的过滤器看不到;应用级过滤器只在
+    // 显示期间装着(见 eventFilter)。
+    if (!m_cursorFilterInstalled) {
+        qApp->installEventFilter(this);
+        m_cursorFilterInstalled = true;
+    }
     if (m_maximized)
         return;
 
@@ -199,6 +206,10 @@ void LiteWidget2::showEvent(QShowEvent* event)
 void LiteWidget2::hideEvent(QHideEvent* event)
 {
     QWidget::hideEvent(event);
+    if (m_cursorFilterInstalled) {
+        qApp->removeEventFilter(this);
+        m_cursorFilterInstalled = false;
+    }
     // 最大化 / 最小化时记下来的不是用户调的那个尺寸。
     if (m_maximized || isMinimized())
         return;
@@ -528,6 +539,9 @@ void LiteWidget2::updateResizeCursor(int edges)
     default:
         break;
     }
+    if (shape == m_resizeCursor)
+        return;                     // called per mouse move by the app filter
+    m_resizeCursor = shape;
     setCursor(shape);
     if (m_content)
         m_content->setCursor(shape);
@@ -565,6 +579,20 @@ void LiteWidget2::performResize(const QPoint& global)
 
 bool LiteWidget2::eventFilter(QObject* watched, QEvent* event)
 {
+    // 应用级过滤器:内容面板的子控件收到移动时,下面那段(只看 m_content)不会跑,
+    // 边缘光标就会一直停在最后一次的形状上。这里把任何属于本窗口的子控件都算进来。
+    if (watched != m_content) {
+        if (event->type() == QEvent::MouseMove) {
+            auto* widget = qobject_cast<QWidget*>(watched);
+            if (widget && widget->window() == this && !m_resizing && !m_dragging) {
+                auto* mouse = static_cast<QMouseEvent*>(event);
+                const QPoint local = mapFromGlobal(mouse->globalPosition().toPoint());
+                updateResizeCursor(rect().contains(local) ? resizeEdgesAt(local) : EdgeNone);
+            }
+        } else if (event->type() == QEvent::Leave && watched == this) {
+            updateResizeCursor(EdgeNone);
+        }
+    }
     // 内容面板盖住了除 3px 边框以外的整个窗口;边缘 6px 的缩放带有一半落在
     // 面板上,所以面板的鼠标事件要先过一遍这里。
     if (watched == m_content) {

@@ -29,6 +29,8 @@ SOURCES     += $$PWD/ui/fonts.cpp \
                $$PWD/ui/animations.cpp
 HEADERS     += $$PWD/ui/fonts.h \
                $$PWD/ui/animations.h \
+               $$PWD/ui/autopastelineedit.h \
+               $$PWD/ui/nowheelcombobox.h \
                $$PWD/ui/svgicon.h
 QT          += svg
 

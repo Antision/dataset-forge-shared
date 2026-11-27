@@ -232,13 +232,35 @@ public:
     }
 
     /*
-     * remove cover 专用:只显示给定的 (A=内容, B=封面) 对。
+     * remove cover / tag merge 专用:只显示给定的 (A=内容, B=封面) 对。
      *
      * 不走 buildPairsFromFiles 的 pHash/dHash 阈值 —— 这些对是调用方按目录结构
      * 挑出来的,即使 pHash 距离很大也必须让用户看到(比如封面是内容的裁剪+遮罩)。
      * 和 loadImportSession 一样是 Deferred:关窗前不碰磁盘。
      */
     void loadPairSession(const QVector<QPair<QString, QString>> &pairs);
+
+    /*
+     * 显式对会话的"带初始判定"版本(tag merge 用)。
+     *
+     * 预览窗口里已经做过的选择必须一起传进来,否则打开去重窗口会把它们全部
+     * 重置成 Pending。对同一批 pair(路径集合完全一致)重复调用时,不重新扫描、
+     * 不重新计算 pix diff,只把 states 应用回现有的 m_pairs,然后继续会话。
+     */
+    struct PairInitialState {
+        QString pathA;
+        QString pathB;
+        int state = 0;          // PairState
+        int removedMask = 0;
+    };
+    void loadPairSessionWithStates(const QVector<QPair<QString, QString>> &pairs,
+                                   const QVector<PairInitialState> &states);
+    /// Applies states to the current explicit session without scanning.
+    void applyPairStates(const QVector<PairInitialState> &states);
+    /// True when the given explicit pairs are exactly the loaded batch.
+    bool hasPairBatch(const QVector<QPair<QString, QString>> &pairs);
+    /// True when `pairs` contains every loaded pair plus new ones (no removal).
+    bool isPairSuperset(const QVector<QPair<QString, QString>> &pairs);
 
     /*
      * ===== clear file 专用:A = 压缩包解压内容,B = 散图 =====
@@ -392,6 +414,7 @@ private:
             emit importSessionStarted(m_sessionSerial);
         m_sessionActive = true;    // 队列据此判断"窗口忙不忙"
         m_explicitPairs.clear();   // 普通/导入会话不带显式文件对
+        m_explicitStates.clear();
         m_fileOpMode = importMode ? FileOpMode::Deferred : FileOpMode::Immediate;
         m_importSessionActive = importMode;
         m_importScanDone.store(false, std::memory_order_relaxed);
@@ -440,6 +463,15 @@ private:
     std::function<ImportCloseResult()> m_importCloseHandler = nullptr;
     /* remove cover 的显式 A/B 对(路径);非空时 buildPairsFromFiles 不参与 */
     QVector<QPair<QString, QString>> m_explicitPairs;
+    /* tag merge:判定随显式对一起传入;同批重开时只应用它,不重扫。 */
+    QVector<PairInitialState> m_explicitStates;
+    /*
+     * Pixel-diff results keyed by path + size + mtime on both sides. Reloading a
+     * batch (or adding files to it) must not recompute 30k pairs that have not
+     * changed; the value is only a number, the memory cost is tiny.
+     */
+    QHash<QString,double> m_pixDiffCache;
+    QMutex m_pixDiffCacheMutex;
     /* 候选图片扫描 + 配对是否完成(worker 扫描结束时置位) */
     std::atomic<bool> m_importScanDone{false};
     /* decisionSeq 的分配器(见 PairInfo::decisionSeq) */
@@ -778,6 +810,12 @@ private:
     void buildPairsFromFiles(int epoch); // forms m_pairs & m_pairOrder using pHash/dHash criteria 应外部加锁
     /* remove cover:按 m_explicitPairs 直接建 pair(不做阈值筛选) 应外部加锁 */
     void buildPairsFromExplicitList(int epoch);
+    /// Adds new pairs (and scans only new files) to the loaded explicit batch.
+    bool appendPairsIncremental(const QVector<QPair<QString, QString>> &pairs,
+                                const QVector<PairInitialState> &states);
+    /// Scans only `paths` with a temporary worker; blocking, used when a batch
+    /// grows by a few files and a full reload would be out of proportion.
+    bool scanNewFilesSync(const QStringList &paths, QVector<FileEntry> *out);
     std::vector<int> collectPrefetchPairIndices(int centerIndex);
     /*
      * 跳到指定pair并刷新主显示区。

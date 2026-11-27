@@ -107,6 +107,11 @@ private:
     void beginResize(int edges, const QPoint& global);
     void performResize(const QPoint& global);
 
+    /// Last applied shape; the application filter calls update per mouse move.
+    Qt::CursorShape m_resizeCursor = Qt::ArrowCursor;
+    /// The application mouse filter is only installed while the window is shown.
+    bool m_cursorFilterInstalled = false;
+
     void applyMaximized(bool on, const QRect& available);
     void restoreFromMaximized(const QPoint& globalCursor);
     void layoutChildren();

@@ -904,6 +904,250 @@ void ImageDeduplicateWindow::on_btn_next_task_clicked()
 
 void ImageDeduplicateWindow::loadPairSession(const QVector<QPair<QString, QString>> &pairs)
 {
+    loadPairSessionWithStates(pairs, {});
+}
+
+bool ImageDeduplicateWindow::hasPairBatch(const QVector<QPair<QString, QString>> &pairs)
+{
+    if (pairs.isEmpty() || m_explicitPairs.size() != pairs.size())
+        return false;
+    auto norm = [](const QString &path) {
+        return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+    };
+    QSet<QString> loaded;
+    loaded.reserve(m_explicitPairs.size());
+    for (const auto &pair : std::as_const(m_explicitPairs))
+        loaded.insert(norm(pair.first) + QLatin1Char('\n') + norm(pair.second));
+    for (const auto &pair : pairs) {
+        const QString key = norm(pair.first) + QLatin1Char('\n') + norm(pair.second);
+        if (!loaded.contains(key))
+            return false;
+    }
+    return true;
+}
+
+void ImageDeduplicateWindow::applyPairStates(const QVector<PairInitialState> &states)
+{
+    if (states.isEmpty())
+        return;
+    auto norm = [](const QString &path) {
+        return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+    };
+    QHash<QString, PairInitialState> byPair;
+    byPair.reserve(states.size());
+    for (const PairInitialState &state : states)
+        byPair.insert(norm(state.pathA) + QLatin1Char('\n') + norm(state.pathB), state);
+
+    std::unique_lock<std::shared_mutex> lk(m_mutex);
+    MMutexScope mScope(g_iwdMMutexDepth);   // refreshPairListRow must not re-lock
+    for (int i = 0; i < int(m_pairs.size()); ++i) {
+        const std::shared_ptr<PairInfo> &pair = m_pairs[i];
+        if (!pair || pair->idxA < 0 || pair->idxA >= int(m_files.size())
+            || pair->idxB < 0 || pair->idxB >= int(m_files.size()))
+            continue;
+        const QString key = norm(m_files[pair->idxA].currentPath)
+                            + QLatin1Char('\n') + norm(m_files[pair->idxB].currentPath);
+        const auto hit = byPair.constFind(key);
+        if (hit == byPair.constEnd())
+            continue;
+        {
+            std::lock_guard<std::mutex> lkState(pair->stateMutex);
+            pair->state = PairState(hit->state);
+            pair->removedMask = quint8(hit->removedMask);
+            pair->invalidMask = 0;
+            ++pair->decisionSeq;
+        }
+        refreshPairListRow(i);   // has its own m_mutex guard
+    }
+}
+
+bool ImageDeduplicateWindow::isPairSuperset(const QVector<QPair<QString, QString>> &pairs)
+{
+    if (pairs.isEmpty() || m_explicitPairs.isEmpty())
+        return false;
+    auto norm = [](const QString &path) {
+        return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+    };
+    QSet<QString> loaded;
+    loaded.reserve(m_explicitPairs.size());
+    for (const auto &pair : std::as_const(m_explicitPairs))
+        loaded.insert(norm(pair.first) + QLatin1Char('\n') + norm(pair.second));
+    QSet<QString> next;
+    next.reserve(pairs.size());
+    for (const auto &pair : pairs)
+        next.insert(norm(pair.first) + QLatin1Char('\n') + norm(pair.second));
+    if (next.size() <= loaded.size())
+        return false;
+    for (const QString &key : loaded)
+        if (!next.contains(key))
+            return false;
+    return true;
+}
+
+bool ImageDeduplicateWindow::scanNewFilesSync(const QStringList &paths, QVector<FileEntry> *out)
+{
+    if (paths.isEmpty()) {
+        if (out) out->clear();
+        return true;
+    }
+    std::atomic<int> epoch{1};
+    DedupWorker worker(&epoch);
+    worker.setCacheEnabled(true);
+    QEventLoop loop;
+    bool finished = false;
+    QObject::connect(&worker, &DedupWorker::scanFinished, &loop,
+                     [&](QVector<FileEntry> files, int) {
+                         if (out) *out = std::move(files);
+                         finished = true;
+                         loop.quit();
+                     });
+    QObject::connect(&worker, &DedupWorker::logMessage, &loop,
+                     [](const QString &) {});
+    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+    worker.startScanFiles(paths, 1);
+    loop.exec();
+    worker.cancel();
+    return finished;
+}
+
+bool ImageDeduplicateWindow::appendPairsIncremental(
+    const QVector<QPair<QString, QString>> &pairs,
+    const QVector<PairInitialState> &states)
+{
+    auto norm = [](const QString &path) {
+        return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+    };
+
+    QSet<QString> known;
+    for (const FileEntry &file : std::as_const(m_files))
+        known.insert(norm(file.currentPath));
+
+    QStringList newPaths;
+    for (const auto &pair : pairs) {
+        for (const QString &path : {pair.first, pair.second}) {
+            if (!path.isEmpty() && !known.contains(norm(path))) {
+                known.insert(norm(path));
+                newPaths.append(path);
+            }
+        }
+    }
+
+    QVector<FileEntry> scanned;
+    // A handful of new files: scan them synchronously and append. A large batch
+    // is better handled by the normal asynchronous reload (progress UI, no
+    // frozen window); the pixel-diff cache still avoids recomputing old pairs.
+    if (newPaths.size() > 50)
+        return false;
+    if (!newPaths.isEmpty() && !scanNewFilesSync(newPaths, &scanned)) {
+        logLine(QStringLiteral("[%1] Incremental pair update: scanning the new files failed")
+                    .arg(nowStr()), true);
+        return false;
+    }
+
+    QHash<QString, PairInitialState> stateByPair;
+    stateByPair.reserve(states.size());
+    for (const PairInitialState &state : std::as_const(states))
+        stateByPair.insert(norm(state.pathA) + QLatin1Char('\n') + norm(state.pathB), state);
+
+    std::unique_lock<std::shared_mutex> lk(m_mutex);
+    for (FileEntry &entry : scanned) {
+        if (entry.originalPath.isEmpty()) entry.originalPath = entry.currentPath;
+        m_files.push_back(std::move(entry));
+    }
+
+    QHash<QString, int> indexByPath;
+    indexByPath.reserve(m_files.size());
+    for (int i = 0; i < int(m_files.size()); ++i)
+        indexByPath.insert(norm(m_files[i].currentPath), i);
+
+    QSet<QString> existing;
+    existing.reserve(m_pairs.size());
+    for (const auto &pair : std::as_const(m_pairs)) {
+        if (!pair || pair->idxA < 0 || pair->idxB < 0)
+            continue;
+        existing.insert(QString::number(pair->idxA) + QLatin1Char('\n')
+                        + QString::number(pair->idxB));
+    }
+
+    int added = 0;
+    for (const auto &pr : pairs) {
+        const int a = indexByPath.value(norm(pr.first), -1);
+        const int b = indexByPath.value(norm(pr.second), -1);
+        if (a < 0 || b < 0 || a == b)
+            continue;
+        const QString key = QString::number(a) + QLatin1Char('\n') + QString::number(b);
+        if (existing.contains(key))
+            continue;
+        existing.insert(key);
+
+        const FileEntry &fa = m_files[a];
+        const FileEntry &fb = m_files[b];
+        auto pi = std::make_shared<PairInfo>();
+        pi->idxA = a;
+        pi->idxB = b;
+        const auto stateHit = stateByPair.constFind(
+            norm(pr.first) + QLatin1Char('\n') + norm(pr.second));
+        if (stateHit != stateByPair.constEnd()) {
+            pi->state = PairState(stateHit->state);
+            pi->removedMask = quint8(stateHit->removedMask);
+        }
+        pi->pHashDistance = dedup::hammingDistance(fa.pHash, fb.pHash);
+        pi->dHashDistance = dedup::hammingDistance(fa.dHash, fb.dHash);
+        if (!fa.orbDescriptors.empty() && !fb.orbDescriptors.empty()) {
+            const dedup::OrbVerifyResult result = dedup::verifyOrbPair(
+                fa.orbDescriptors, fa.orbPoints, fb.orbDescriptors, fb.orbPoints);
+            pi->orbMatchRatio = result.inlierRatio;
+            pi->orbInliers = result.inliers;
+        }
+        m_pairs.push_back(pi);
+        ++added;
+    }
+
+    m_explicitPairs = pairs;
+    m_explicitStates = states;
+    const int epoch = m_dataEpoch.load(std::memory_order_relaxed);
+    rebuildPairList();
+    logLine(QStringLiteral("[%1] Incremental pair update: +%2 pairs, +%3 files")
+                .arg(nowStr()).arg(added).arg(scanned.size()));
+    lk.unlock();
+    // computeAllPixelDiffsAndResort() takes m_mutex itself; never call it while
+    // the append lock is still held.
+    if (added > 0)
+        computeAllPixelDiffsAndResort(epoch);
+    return true;
+}
+
+void ImageDeduplicateWindow::loadPairSessionWithStates(
+    const QVector<QPair<QString, QString>> &pairs,
+    const QVector<PairInitialState> &states)
+{
+    // Same batch: the feature scan and every pixel diff are still valid. Reuse
+    // the session, apply the decisions the preview list now has, and stop here.
+    if (!m_files.empty() && hasPairBatch(pairs)) {
+        m_explicitStates = states;
+        applyPairStates(states);
+        ++m_sessionSerial;
+        m_sessionActive = true;
+        m_importSessionActive = true;
+        m_importScanDone.store(true, std::memory_order_relaxed);
+        m_fileOpMode = FileOpMode::Deferred;
+        logLine(QString("[%1] Reusing the loaded %2-pair batch (no rescan, no pix diff)")
+                    .arg(nowStr()).arg(pairs.size()));
+        return;
+    }
+
+    // Same batch plus new pairs: append them (and scan only the new files)
+    // instead of rebuilding and re-scanning the whole batch.
+    if (!m_files.empty() && isPairSuperset(pairs)
+        && appendPairsIncremental(pairs, states)) {
+        ++m_sessionSerial;
+        m_sessionActive = true;
+        m_importSessionActive = true;
+        m_importScanDone.store(true, std::memory_order_relaxed);
+        m_fileOpMode = FileOpMode::Deferred;
+        return;
+    }
+
     QStringList paths;
     paths.reserve(pairs.size() * 2);
     for (const auto &p : pairs) {
@@ -928,8 +1172,9 @@ void ImageDeduplicateWindow::loadPairSession(const QVector<QPair<QString, QStrin
 
     // clearState 之后设置:扫描结束时 onWorkerScanFinished 要用它建 pair
     m_explicitPairs = pairs;
+    m_explicitStates = states;
 
-    logLine(QString("[%1] Starting remove-cover session: %2 pairs / %3 files "
+    logLine(QString("[%1] Starting tag-merge compare session: %2 pairs / %3 files "
                     "[all file operations deferred]")
                 .arg(nowStr()).arg(pairs.size()).arg(paths.size()));
     setProgressPhaseScanning();
@@ -943,6 +1188,7 @@ void ImageDeduplicateWindow::loadPairSession(const QVector<QPair<QString, QStrin
 void ImageDeduplicateWindow::loadZipCompareSession(const QVector<ZipCompareFolder> &folders)
 {
     m_explicitPairs.clear();
+    m_explicitStates.clear();
 
     ++m_sessionSerial;   // 新会话:外部消费者据此识别"窗口已经不是我的了"
     m_sessionActive = true;   // 队列据此判断"窗口忙不忙"
@@ -990,6 +1236,11 @@ void ImageDeduplicateWindow::buildPairsFromExplicitList(int epoch){
     for (int i = 0; i < (int)m_files.size(); ++i)
         indexByPath.insert(norm(m_files[i].currentPath), i);
 
+    QHash<QString, PairInitialState> stateByPair;
+    stateByPair.reserve(m_explicitStates.size());
+    for (const PairInitialState &state : std::as_const(m_explicitStates))
+        stateByPair.insert(norm(state.pathA) + QLatin1Char('\n') + norm(state.pathB), state);
+
     for (const auto &pr : std::as_const(m_explicitPairs)) {
         const int a = indexByPath.value(norm(pr.first), -1);
         const int b = indexByPath.value(norm(pr.second), -1);
@@ -1001,6 +1252,12 @@ void ImageDeduplicateWindow::buildPairsFromExplicitList(int epoch){
         auto pi = std::make_shared<PairInfo>();
         pi->idxA = a;
         pi->idxB = b;
+        const auto stateHit = stateByPair.constFind(
+            norm(pr.first) + QLatin1Char('\n') + norm(pr.second));
+        if (stateHit != stateByPair.constEnd()) {
+            pi->state = PairState(stateHit->state);
+            pi->removedMask = quint8(stateHit->removedMask);
+        }
         pi->pHashDistance = dedup::hammingDistance(fa.pHash, fb.pHash);
         pi->dHashDistance = dedup::hammingDistance(fa.dHash, fb.dHash);
         if (!fa.orbDescriptors.empty() && !fb.orbDescriptors.empty()) {
@@ -5314,9 +5571,44 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
             }
         };
 
+        QString pixKey;
         {
             const int idxA = pairptr->idxA;
             const int idxB = pairptr->idxB;
+
+            // Same file identities (path + size + mtime) => same pixel diff.
+            // Reusing it makes "scan and pair again with a few new files" cheap
+            // and keeps a reopened merge session from recomputing everything.
+            if (idxA >= 0 && idxA < (int)m_files.size()
+                && idxB >= 0 && idxB < (int)m_files.size()) {
+                auto identity = [this](int idx) {
+                    const FileEntry &fe = m_files[idx];
+                    return QDir::cleanPath(QDir::fromNativeSeparators(fe.currentPath)).toLower()
+                           + QLatin1Char('|') + QString::number(fe.filesize)
+                           + QLatin1Char('|') + QString::number(fe.modTime);
+                };
+                pixKey = identity(idxA) + QLatin1Char('\n') + identity(idxB);
+                double cachedRatio = 0.0;
+                bool cached = false;
+                {
+                    QMutexLocker locker(&m_pixDiffCacheMutex);
+                    const auto hit = m_pixDiffCache.constFind(pixKey);
+                    if (hit != m_pixDiffCache.constEnd()) {
+                        cached = true;
+                        cachedRatio = hit.value();
+                    }
+                }
+                if (cached) {
+                    {
+                        std::lock_guard<std::mutex> lkState(pairptr->stateMutex);
+                        pairptr->pixelRatioComputed = true;
+                        pairptr->pixelDiffRatio = cachedRatio;
+                    }
+                    notifyPixelDiffUpdated(pairptr, epoch);
+                    tickPixelDiffProgress();
+                    return;
+                }
+            }
 
             /*
              * 命中任一缓存都直接复用;未命中才加载并放进pix计算的LRU。
@@ -5511,6 +5803,10 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
             std::lock_guard<std::mutex> lk_pair(pairptr->stateMutex);
             pairptr->pixelRatioComputed = true;
             pairptr->pixelDiffRatio = pixDiffRatio;
+        }
+        if (!pixKey.isEmpty()) {
+            QMutexLocker locker(&m_pixDiffCacheMutex);
+            m_pixDiffCache.insert(pixKey, pixDiffRatio);
         }
 
         // 第二层进度条:算完这一对pixel diff就推进一次

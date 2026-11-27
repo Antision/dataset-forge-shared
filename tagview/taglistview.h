@@ -221,12 +221,37 @@ public:
     bool shouldShowEditPopup(const QModelIndex& index) const;
     /// Hides the magnified popup when the pointer really left it.
     bool eventFilter(QObject* watched,QEvent* event)override;
+    /**
+     * @brief Shows/hides the merge review entries in the context menu.
+     *
+     * The view has no merge policy, so the two entries only announce
+     * "activate / deactivate the selected rows"; the host decides what that
+     * means for `+ − M` (MERGE-07). Hidden by default, so gallery_info never
+     * sees them.
+     */
+    void setMergeActionsVisible(bool visible);
+    bool mergeActionsVisible() const { return m_mergeActionsVisible; }
 public slots:
     void onViewClicked(const QModelIndex& index);
     void onViewDoubleClicked(const QModelIndex& index);
     void onViewContextMenu(const QPoint& pos);
     void onViewCurrentChanged(const QModelIndex& current,const QModelIndex& previous);
     void onModelReset();
+signals:
+    /**
+     * @brief A merge chip (`+ − M`) was clicked (MERGE-07).
+     *
+     * The view has no merge policy - it only forwards what the delegate hit.
+     * `core` is a raw pointer into the shown list; the host resolves it to the
+     * shared_ptr through the list it already knows.
+     */
+    void mergeChipClicked(teTag* core,const QString& chipId);
+    /// The pointer entered a merge chip; `globalPos` is its centre on screen.
+    void mergeChipHovered(teTag* core,const QString& chipId,const QPoint& globalPos);
+    /// The pointer left the merge chip (or the list) - close the popup.
+    void mergeChipHoverLeft();
+    /// The context menu asked to activate/deactivate the selected merge rows.
+    void mergeActivateRequested(bool activate);
 protected:
     void dropEvent(QDropEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -296,6 +321,10 @@ private:
     QAction *editAction=nullptr,*deleteAction=nullptr,*insertAction=nullptr,
             *insertBelowAction=nullptr,*cutAction=nullptr,*copyAction=nullptr,
             *pasteAction=nullptr;
+    QAction* mergeActivateAction=nullptr;
+    QAction* mergeDeactivateAction=nullptr;
+    QAction* mergeSeparator=nullptr;
+    bool m_mergeActionsVisible=false;
     /// The popup's grace timer.
     QTimer* tagDisplayHideTimer=nullptr;
     /// Core that was current before a model reset (external changes rebuild the

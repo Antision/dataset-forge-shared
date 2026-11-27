@@ -602,6 +602,12 @@ void TagListView::applySnapshot(const teTagSnapshotList& snapshot)
             found->type=teTag::teTagType(one.type);
             found->weight=one.weight;
             found->mergeSuppressed=one.mergeSuppressed;
+            // Merge provenance travels with the state: an undo that crosses a
+            // merge has to bring back the `M` record, not just the text.
+            found->mergeOrigin=one.mergeOrigin;
+            found->mergeState=TagMergeState(one.mergeState);
+            found->mergeActive=one.mergeActive;
+            found->mergeRecord=one.mergeRecord;
             break;
         }
         target.append(found);                   // nullptr: this one has to be built
@@ -628,6 +634,10 @@ void TagListView::applySnapshot(const teTagSnapshotList& snapshot)
         tag->type=teTag::teTagType(snapshot[i].type);
         tag->weight=snapshot[i].weight;
         tag->mergeSuppressed=snapshot[i].mergeSuppressed;
+        tag->mergeOrigin=snapshot[i].mergeOrigin;
+        tag->mergeState=TagMergeState(snapshot[i].mergeState);
+        tag->mergeActive=snapshot[i].mergeActive;
+        tag->mergeRecord=snapshot[i].mergeRecord;
         target[i]=tag;
         taginsert(int(showing_list->size()),tag,0,false);
     }
@@ -740,6 +750,21 @@ void TagListView::createMenu()
     cutAction = menu->addAction(svgicon::menuIcon(":/icons/scissors.svg"),"cut (Ctrl+X)");
     copyAction = menu->addAction(svgicon::menuIcon(":/icons/copy.svg"),"copy (Ctrl+C)");
     pasteAction = menu->addAction(svgicon::menuIcon(":/icons/clipboard-list.svg"),"paste (Ctrl+V)");
+    // MERGE-07 batch toggle. Hidden unless a host turns merge mode on: the same
+    // menu is used by gallery_info, which has no merge review.
+    menu->addSeparator();
+    mergeSeparator = menu->actions().last();
+    mergeActivateAction = menu->addAction("Activate merge rows");
+    mergeDeactivateAction = menu->addAction("Deactivate merge rows");
+    mergeSeparator->setVisible(false);
+    mergeActivateAction->setVisible(false);
+    mergeDeactivateAction->setVisible(false);
+    connect(mergeActivateAction,&QAction::triggered,this,[this]{
+        emit mergeActivateRequested(true);
+    });
+    connect(mergeDeactivateAction,&QAction::triggered,this,[this]{
+        emit mergeActivateRequested(false);
+    });
     menu->setStyleSheet(
         R"(QMenu {
         background-color: transparent;
@@ -755,9 +780,21 @@ void TagListView::createMenu()
         border: 1px solid #8b9ac6;
     }
     QMenu::item:selected {background-color: #3d258f;}
+    QMenu::separator {height:1px;background:#4c399e;margin:3px 2px;}
 )");
     menu->setAttribute(Qt::WA_TranslucentBackground);
     menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint);
+}
+
+void TagListView::setMergeActionsVisible(bool visible)
+{
+    m_mergeActionsVisible=visible;
+    if(mergeSeparator)
+        mergeSeparator->setVisible(visible);
+    if(mergeActivateAction)
+        mergeActivateAction->setVisible(visible);
+    if(mergeDeactivateAction)
+        mergeDeactivateAction->setVisible(visible);
 }
 
 void TagListView::copy()
@@ -800,7 +837,7 @@ bool TagListView::rowTextIsElided(const QModelIndex& index) const
     const QFont font(appFontFamily(),15);
     const QFontMetrics metrics(font);
     const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
-                                              core?TagMarkRegistry::instance().resolve(*core):TagVisual(),
+                                              core?tagVisualFor(*core):TagVisual(),
                                               metrics);
     // Same condition paint() uses before it calls elidedText().
     return metrics.horizontalAdvance(text)>rowLayout.textRect.width();
@@ -905,6 +942,19 @@ void TagListView::createModelAndDelegate()
     connect(m_delegate,&QAbstractItemDelegate::closeEditor,this,[this](QWidget*,QAbstractItemDelegate::EndEditHint){
         finishRowEdit(this->currentIndex().row());
     });
+    // Merge review chips (MERGE-07/10): the delegate owns the geometry, the view
+    // only maps it to the screen and forwards it to the host.
+    connect(m_delegate,&TagDelegate::chipActivated,this,[this](teTag* core,const QString& chipId){
+        if(core&&chipId.startsWith(QLatin1String("merge:")))
+            emit mergeChipClicked(core,chipId);
+    });
+    connect(m_delegate,&TagDelegate::mergeChipHovered,this,
+            [this](teTag* core,const QString& chipId,const QPoint& viewportPos){
+        if(!core)
+            return;
+        emit mergeChipHovered(core,chipId,viewport()->mapToGlobal(viewportPos));
+    });
+    connect(m_delegate,&TagDelegate::mergeChipLeft,this,&TagListView::mergeChipHoverLeft);
 
     // The base class built the menu; here the actions have to work on rows.
     connect(editAction,&QAction::triggered,this,[this]{ tagEditCore(currentCore()); });
@@ -1042,7 +1092,7 @@ void TagListView::onViewDoubleClicked(const QModelIndex& index)
             const QFont font(appFontFamily(),15);
             const QFontMetrics metrics(font);
             const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
-                                                      TagMarkRegistry::instance().resolve(*core),
+                                                      tagVisualFor(*core),
                                                       metrics);
             const QVector<TagWord> words=layoutTagWords(rowLayout.textRect,
                                                         index.data(Qt::DisplayRole).toString(),
@@ -1068,7 +1118,7 @@ int TagListView::wordStartAt(const QModelIndex& index,const QPoint& pos) const
     const QFont font(appFontFamily(),15);
     const QFontMetrics metrics(font);
     const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
-                                              TagMarkRegistry::instance().resolve(*core),
+                                              tagVisualFor(*core),
                                               metrics);
     const QVector<TagWord> words=layoutTagWords(rowLayout.textRect,
                                                 index.data(Qt::DisplayRole).toString(),
@@ -1131,7 +1181,7 @@ bool TagListView::edit(const QModelIndex& index,EditTrigger trigger,QEvent* even
                 const QFont font(appFontFamily(),15);
                 const QFontMetrics metrics(font);
                 const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
-                                                          TagMarkRegistry::instance().resolve(*core),
+                                                          tagVisualFor(*core),
                                                           metrics);
                 const QVector<TagWord> words=layoutTagWords(rowLayout.textRect,
                                                             index.data(Qt::DisplayRole).toString(),

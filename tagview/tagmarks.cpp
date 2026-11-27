@@ -569,6 +569,55 @@ TagVisual TagMarkRegistry::resolve(const teTag& tag) const
     return visual;
 }
 
+QVector<TagIconSpec> mergeChipsFor(const teTag& tag)
+{
+    QVector<TagIconSpec> chips;
+    if(tag.mergeState==TagMergeState::None)
+        return chips;
+
+    // MERGE-06: green = kept from B, red = removed from A, yellow = rewritten by
+    // a merge. The colours are also the row's text colour while the review runs.
+    TagIconSpec chip;
+    chip.dimmed=!tag.mergeActive;
+    switch(tag.mergeState){
+    case TagMergeState::Added:
+        chip.id=QStringLiteral("merge:added");
+        chip.value=QStringLiteral("+");
+        chip.tooltip=QStringLiteral("Only in B - click to drop it on save");
+        chip.color=QColor(0x00,0xd9,0x6d);
+        break;
+    case TagMergeState::Removed:
+        chip.id=QStringLiteral("merge:removed");
+        chip.value=QStringLiteral("\u2212");     // a real minus, not a hyphen
+        chip.tooltip=QStringLiteral("Only in A - click to remove it on save");
+        chip.color=QColor(0xff,0x5d,0x5d);
+        break;
+    case TagMergeState::Modified:
+        chip.id=QStringLiteral("merge:modified");
+        chip.value=QStringLiteral("M");
+        chip.tooltip=QStringLiteral("Changed by the merge - click to take it apart");
+        chip.color=QColor(0xff,0xd2,0x3f);
+        break;
+    case TagMergeState::None:
+        return chips;
+    }
+    chips.append(chip);
+    return chips;
+}
+
+TagVisual tagVisualFor(const teTag& tag)
+{
+    TagVisual visual=TagMarkRegistry::instance().resolve(tag);
+    if(tag.mergeState==TagMergeState::None)
+        return visual;
+    visual.mergeChips=mergeChipsFor(tag);
+    // An inactive row is about to be written or deleted; it keeps the normal
+    // white so the colour itself means "this is a deliberate difference".
+    if(tag.mergeActive&&!visual.mergeChips.isEmpty())
+        visual.textColor=visual.mergeChips.first().color;
+    return visual;
+}
+
 void refreshTagDecoration(const std::shared_ptr<teTag>& tag)
 {
     if(!tag||tag->retired)
@@ -593,7 +642,7 @@ TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
     // a 15pt advance made one emoji push the text a whole chip-width away.
     constexpr int inset=2;
     constexpr int gap=1;
-    const int count=visual.icons.size();
+    const int count=visual.mergeChips.size()+visual.icons.size();
     int iconPx=16;
     if(count>=2) iconPx=13;
     if(count>=3) iconPx=12;
@@ -602,19 +651,26 @@ TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
 
     int x=rowRect.left()+inset;
     const int top=rowRect.top()+(rowRect.height()-18)/2;
-    for(int i=0;i<count;++i){
-        const TagIconSpec& icon=visual.icons[i];
+    auto placeChip=[&](const TagIconSpec& icon,const QString& id){
         if(icon.value.isEmpty())
-            continue;
+            return;
         TagChip chip;
-        chip.id=QStringLiteral("icon:%1").arg(i);
+        chip.id=id;
         chip.icon=icon.value;
         chip.tooltip=icon.tooltip;
         chip.iconPx=iconPx;
+        chip.color=icon.color;
+        chip.dimmed=icon.dimmed;
         chip.rect=QRect(x,top,chipWidth,18);
         layout.chips.append(chip);
         x+=chipWidth+gap;
-    }
+    };
+    // MARK-08: the merge chips come first, so an emoji or a PNG can never push
+    // `+ − M` out of the row (and out of the hit test).
+    for(const TagIconSpec& icon:visual.mergeChips)
+        placeChip(icon,icon.id.isEmpty()?QStringLiteral("merge"):icon.id);
+    for(int i=0;i<visual.icons.size();++i)
+        placeChip(visual.icons[i],QStringLiteral("icon:%1").arg(i));
 
     const int textLeft=layout.chips.isEmpty()?rowRect.left()+inset:x+1;
     layout.textRect=QRect(textLeft,rowRect.top(),
