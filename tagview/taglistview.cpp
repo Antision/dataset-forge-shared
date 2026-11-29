@@ -1,4 +1,5 @@
 #include "taglistview.h"
+#include "menustyle.h"
 #include "tag.h"
 #include "taglistmodel.h"
 #include "tagmarks.h"
@@ -421,8 +422,24 @@ void TagListView::load(teTagList*newlist){
     // the keyboard input interval would otherwise match the wrong rows).
     typeSearchState.reset();
     showing_list=newlist;
-    if(!showing_list)
+    if(!showing_list){
+        // Detach the model while the caller still owns a live list (or none).
+        if(m_model)
+            m_model->setTagList(nullptr);
+        if(!m_destructing)
+            emit dirtyChanged(false);
         return;
+    }
+    // One place to learn that the shown caption changed (DS-12). The list is
+    // reconnected on every load because clear() disconnects it.
+    auto announceDirty=[this]{
+        if(!m_destructing)
+            emit dirtyChanged(isDirty());
+    };
+    connect(showing_list,&teTagList::tagEdited,this,announceDirty);
+    connect(showing_list,&teTagList::tagErased,this,announceDirty);
+    connect(showing_list,&teTagList::tagInserted,this,announceDirty);
+    connect(showing_list,&teTagList::tagMoved,this,announceDirty);
     // No teTagList::load() here any more: that is what built one widget per tag
     // Neither the tags nor their words have a widget table any more: widgets
     // belong to the list that shows them (teTagListWidgetBase keeps the table) and
@@ -434,19 +451,18 @@ void TagListView::load(teTagList*newlist){
     // would point at whatever moved into its place.
     if(m_editorHost){
         m_editorHost->readAll(showing_list);
-    }else{
-        // Program without editors (gallery_info): the same rule engine, applied
-        // once on load. tqe has the decoration control, so it never comes here.
-        for(const std::shared_ptr<teTag>& tag:showing_list->getTags()){
-            tag->decoration=TagMarkRegistry::instance().decorate(*tag);
-            tag->decorationSet=!tag->decoration.isEmpty();
-        }
     }
+    // No editor host means "no decorations": the view does not know the registry.
+    // A program that wants marks installs TagDecorationHost (dataset manager) or
+    // its own editors (tqe's DecorationControl).
 
     if(tmpSelectIndex>-1&&m_model->rowCount()>0){
         const int row = std::min(tmpSelectIndex,m_model->rowCount()-1);
         setSelectCurrentCore(showing_list->shareAt(row));
     }
+    // A freshly loaded list is never dirty, even when the previous one was.
+    if(!m_destructing)
+        emit dirtyChanged(false);
 }
 
 void TagListView::setCaptionSource(CaptionSource *source)
@@ -508,6 +524,8 @@ void TagListView::clear(teTagList *in){
         if(m_editorHost)
             m_editorHost->clearAll();
     }
+    if(!m_destructing)
+        emit dirtyChanged(false);
 }
 
 teTagWidgetBase* TagListView::taginsert(int index, std::shared_ptr<teTag>in_tag,int removeDuplicate,bool select){
@@ -695,6 +713,8 @@ void TagListView::onTagEdited(std::shared_ptr<teTag>tag){
     // row.
     if(showing_list&&tag&&showing_list->remove_duplicate(tag,true))
         telog("[TagListView::onTagEdited] merged a duplicated tag");
+    if(!m_destructing)
+        emit dirtyChanged(isDirty());
 }
 
 // ---------------------------------------------------------------- the view
@@ -714,7 +734,13 @@ TagListView::TagListView(QWidget* parent)
 
 TagListView::~TagListView()
 {
-    clear();
+    m_destructing=true;
+    // Do NOT call clear() or setTagList() here: `showing_list` is owned by the
+    // host and may already be gone (a source that does not report list-gone, or
+    // a test with the list declared after the view). Both would disconnect from
+    // it. The model is a QObject child and is deleted right after this, so there
+    // is nothing to detach.
+    showing_list=nullptr;
     // The display is a top-level tool window (no QWidget parent), so the view
     // owns it explicitly.
     if(tagDisplay){
@@ -742,6 +768,9 @@ void TagListView::setViewHost(TagViewHost* host)
 void TagListView::createMenu()
 {
     menu = new QMenu(this);
+    // A popup does not reliably inherit the view's sheet on Windows; without this
+    // the dataset viewer's tag menu was light while the window was dark.
+    menu->setStyleSheet(commonui::menuSheet());
     // Lucide 图标(common/ui/svgicon.h 运行时着色);旧的 menu_*.png 已删除。
     editAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),"edit (F2/Ctrl+E)");
     deleteAction = menu->addAction(svgicon::menuIcon(":/icons/trash.svg"),"delete (Ctrl+D/del)");

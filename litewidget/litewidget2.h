@@ -14,7 +14,7 @@
  *
  * 交互(LW-04):
  *   · 左键按住把手(普通状态从过渡区左端到关闭按钮左侧)拖动窗口;
- *     拖到屏幕顶部 +8px 内自动最大化,继续下拖 24px 撕下来恢复原尺寸;
+ *     拖到屏幕顶部 8px 内显示预览、松开才最大化,继续下拖 24px 撕下来恢复原尺寸;
  *   · 右键在把手上一律最小化(按下拖动时窗口跟着走,松开即最小化);
  *   · 最大化后凸起条变成整宽标题栏:左侧可拖,右侧依次是最小化 / 还原 /
  *     关闭三颗按钮(没有标题文字);
@@ -31,6 +31,10 @@
 
 class QVBoxLayout;
 class WindowGlyphButton;
+
+namespace windowsnap {
+class Preview;
+}
 
 class LiteWidget2 : public QWidget
 {
@@ -137,6 +141,9 @@ private:
     QPoint m_pressGlobal;     // 按下时的全局坐标(判断"撕下"的距离)
     QSize m_dragSize;         // 按下时的尺寸;拖动期间每次都重新 assert
     bool m_tornOff = false;
+    /// Where a top-edge drag would maximize; empty when not snapping.
+    QRect m_snapTarget;
+    windowsnap::Preview* m_snapPreview = nullptr;
 
     // 跨屏 DPI 保护:Windows/Qt 处理 WM_DPICHANGED 时会按"带边框几何"换算窗口
     // 矩形,来回跨屏一次就少一圈,最后缩到最小尺寸。这里记住"用户设定的逻辑

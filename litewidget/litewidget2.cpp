@@ -3,6 +3,7 @@
 #include "litewidget.h"             // liteCenterOnFirstShow() (first show geometry)
 #include "litewidget2geometry.h"
 #include "windowglyphbutton.h"
+#include "windowsnap.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -205,6 +206,8 @@ void LiteWidget2::showEvent(QShowEvent* event)
 
 void LiteWidget2::hideEvent(QHideEvent* event)
 {
+    if (m_snapPreview)
+        m_snapPreview->hideNow();
     QWidget::hideEvent(event);
     if (m_cursorFilterInstalled) {
         qApp->removeEventFilter(this);
@@ -293,6 +296,27 @@ void LiteWidget2::paintEvent(QPaintEvent* event)
     painter.fillRect(QRectF(0, 0, outer.width(), litewidget2::kStripHeight),
                      litewidget2::kStripGlassColor);
     painter.restore();
+
+    // 5. 标题直接画在凸起条的拖拽区上。LiteWidget2 没有整宽的标题栏,再让宿主
+    //    自己摆一条 header 就成了两层标题栏(用户报过)。默认标题 "LiteWidget2"
+    //    不是用户设置的,不画。
+    const QString title = windowTitle();
+    if (title.isEmpty() || title == QLatin1String("LiteWidget2"))
+        return;
+    QRect textRect = litewidget2::handleRect(rect(), m_maximized);
+    if (!m_maximized)
+        textRect.setLeft(textRect.left() + litewidget2::kSlopeWidth);
+    textRect.adjust(8, 0, -6, 0);
+    if (textRect.width() < 12)
+        return;
+    QFont titleFont = font();
+    if (titleFont.pointSizeF() > 0.0)
+        titleFont.setPointSizeF(qMax(8.0, titleFont.pointSizeF() - 1.5));
+    painter.setFont(titleFont);
+    painter.setPen(QColor(0xc9, 0xc9, 0xc9));
+    const QString elided = painter.fontMetrics().elidedText(
+        title, Qt::ElideRight, textRect.width());
+    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
 }
 
 void LiteWidget2::resizeEvent(QResizeEvent* event)
@@ -326,6 +350,7 @@ void LiteWidget2::mousePressEvent(QMouseEvent* event)
         m_dragOffset = m_pressGlobal - pos();
         m_dragSize = size();
         m_tornOff = false;
+        m_snapTarget = QRect();
         event->accept();
         return;
     }
@@ -358,17 +383,25 @@ void LiteWidget2::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
-    const QPoint target = global - m_dragOffset;
-    QScreen* screen = QGuiApplication::screenAt(global);
-    if (screen && target.y() <= screen->availableGeometry().top() + kSnapDistance) {
-        m_restoreGeometry = geometry();
-        applyMaximized(true, screen->availableGeometry());
+    QScreen* screen = (m_dragButton == Qt::LeftButton)
+                          ? QGuiApplication::screenAt(global)
+                          : nullptr;
+    if (screen && windowsnap::atTopEdge(global, screen, kSnapDistance)) {
+        // 拖动中只给预览;松开才最大化(拖动中最大化会丢鼠标抓取,见 LiteWindow)。
+        m_snapTarget = windowsnap::maximizeRect(screen);
+        if (!m_snapPreview)
+            m_snapPreview = new windowsnap::Preview(this);
+        m_snapPreview->showFor(m_snapTarget);
         event->accept();
         return;
     }
+    if (m_snapPreview)
+        m_snapPreview->hideNow();
+    m_snapTarget = QRect();
 
     // 用 setGeometry 而不是 move:跨屏时系统可能顺手改掉尺寸,这里每次都把
     // 按下时的尺寸一起写回去,永远不会"越拖越小"。
+    const QPoint target = global - m_dragOffset;
     setGeometry(QRect(target, m_dragSize.isValid() ? m_dragSize : size()));
     event->accept();
 }
@@ -389,6 +422,14 @@ void LiteWidget2::mouseReleaseEvent(QMouseEvent* event)
     m_dragging = false;
     const Qt::MouseButton button = m_dragButton;
     m_dragButton = Qt::NoButton;
+    if (m_snapPreview)
+        m_snapPreview->hideNow();
+    if (button == Qt::LeftButton && m_snapTarget.isValid()) {
+        // 松开在顶边:这一刻才最大化。
+        m_restoreGeometry = geometry();
+        applyMaximized(true, m_snapTarget);
+    }
+    m_snapTarget = QRect();
     // 右键在把手上:单击最小化,拖完松开也最小化(LW-04)。
     if (button == Qt::RightButton)
         showMinimized();

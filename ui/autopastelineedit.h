@@ -18,6 +18,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QUrl>
@@ -27,6 +28,13 @@
 class AutoPasteLineEdit : public QLineEdit
 {
 public:
+    /// Path fields paste/clean a folder path; text fields (rename base name) take
+    /// the clipboard verbatim and turn a dropped file into its base name.
+    enum class InputMode {
+        Path,
+        Text
+    };
+
     explicit AutoPasteLineEdit(QWidget* parent = nullptr)
         : QLineEdit(parent)
     {
@@ -34,6 +42,9 @@ public:
         setFocusPolicy(Qt::ClickFocus);
         installEventFilter(this);
     }
+
+    void setInputMode(InputMode mode) { m_mode = mode; }
+    InputMode inputMode() const { return m_mode; }
 
     /// Return false to skip auto-paste for this focus-in (e.g. merge mode).
     void setAutoPasteEnabled(std::function<bool()> enabled)
@@ -79,6 +90,17 @@ protected:
         const QString path = QDir::fromNativeSeparators(urls.first().toLocalFile());
         if (path.isEmpty())
             return;
+        if (m_mode == InputMode::Text) {
+            // Dropping a file into a rename field means "use this name".
+            const QString base = QFileInfo(path).completeBaseName();
+            if (base.isEmpty())
+                return;
+            setText(base);
+            selectAll();
+            if (m_pathSink)
+                m_pathSink(text());
+            return;
+        }
         const QString directory = QFileInfo(path).isDir()
                                       ? path
                                       : QFileInfo(path).absolutePath();
@@ -94,16 +116,36 @@ protected:
     {
         if (watched != this)
             return QLineEdit::eventFilter(watched, event);
-        if (event->type() == QEvent::FocusIn
-            && (!m_autoPasteEnabled || m_autoPasteEnabled())) {
+        if (event->type() == QEvent::FocusIn && (!m_autoPasteEnabled || m_autoPasteEnabled())) {
+            // DS-06: only focus the user asked for may paste. A programmatic
+            // setFocus() (dialog opening, Tab-less focus moves) must not wipe
+            // what the field already shows.
+            const auto* focusEvent = static_cast<const QFocusEvent*>(event);
+            const Qt::FocusReason reason = focusEvent->reason();
+            const bool userInitiated = reason == Qt::MouseFocusReason
+                                       || reason == Qt::TabFocusReason
+                                       || reason == Qt::BacktabFocusReason
+                                       || reason == Qt::ShortcutFocusReason;
+            if (!userInitiated)
+                return QLineEdit::eventFilter(watched, event);
+
             const QString clip = QApplication::clipboard()->text().trimmed();
             if (!clip.isEmpty() && !clip.contains(QLatin1Char('\n'))) {
-                const QString path = QDir::fromNativeSeparators(clip);
-                if (accepts(path)) {
-                    setText(QDir::cleanPath(path));
-                    selectAll();
-                    if (m_pathSink)
-                        m_pathSink(text());
+                if (m_mode == InputMode::Text) {
+                    if (accepts(clip)) {
+                        setText(clip);
+                        selectAll();
+                        if (m_pathSink)
+                            m_pathSink(text());
+                    }
+                } else {
+                    const QString path = QDir::fromNativeSeparators(clip);
+                    if (accepts(path)) {
+                        setText(QDir::cleanPath(path));
+                        selectAll();
+                        if (m_pathSink)
+                            m_pathSink(text());
+                    }
                 }
             }
         } else if (event->type() == QEvent::FocusOut) {
@@ -113,15 +155,16 @@ protected:
     }
 
 private:
-    bool accepts(const QString& path) const
+    bool accepts(const QString& value) const
     {
-        if (path.isEmpty())
+        if (value.isEmpty())
             return false;
         if (m_acceptor)
-            return m_acceptor(path);
-        return QFileInfo(path).isDir();
+            return m_acceptor(value);
+        return m_mode == InputMode::Text || QFileInfo(value).isDir();
     }
 
+    InputMode m_mode = InputMode::Path;
     std::function<bool()> m_autoPasteEnabled;
     std::function<void(const QString&)> m_pathSink;
     std::function<bool(const QString&)> m_acceptor;

@@ -31,6 +31,21 @@ class QVBoxLayout;
  */
 void liteCenterOnFirstShow(QWidget* window);
 
+/**
+ * @brief Brings `window` to the front, and keeps it there for this event turn.
+ *
+ * A window that blocks its owner (a message box, a save prompt) is useless if it
+ * comes up behind it - and that is what happens when it is raised from inside the
+ * click that just activated the owner: Windows finishes activating the owner
+ * *after* the handler returns, so a single synchronous raise() loses the race and
+ * the dialog stays buried. The raise is therefore repeated once the event loop
+ * turns, which is after the activation has settled.
+ *
+ * Used by LiteWindow::showEvent (every dialog) and by the viewers that have to
+ * come forward on *every* double click, when show() is already a no-op.
+ */
+void liteRaiseOnTop(QWidget* window);
+
 class LiteWidget : public QWidget
 {
     Q_OBJECT

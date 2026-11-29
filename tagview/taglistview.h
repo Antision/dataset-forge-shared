@@ -143,7 +143,7 @@ public:
     /// Called by the host after it wrote the caption: clears the dirty state.
     /// (CaptionSource::save() already does this; this is for hosts that write
     /// through another path.)
-    void markSaved(){ if(showing_list) showing_list->isSaved=true; }
+    void markSaved(){ if(showing_list) showing_list->isSaved=true; emit dirtyChanged(false); }
     void onTagEdited(std::shared_ptr<teTag>tag);
     /**
      * @brief Replaces the shown list's content and makes everyone re-read it.
@@ -238,6 +238,8 @@ public slots:
     void onViewCurrentChanged(const QModelIndex& current,const QModelIndex& previous);
     void onModelReset();
 signals:
+    /// The shown caption went from saved to edited or back (DS-12).
+    void dirtyChanged(bool dirty);
     /**
      * @brief A merge chip (`+ − M`) was clicked (MERGE-07).
      *
@@ -338,6 +340,9 @@ private:
     /// preview of a selected sentence / elided tag; the program turns it on from
     /// its own setting.
     bool m_editPopupAlways=false;
+    /// Set while the destructor runs: clear() must not emit dirtyChanged any more
+    /// (the host may already be half destroyed and still connected).
+    bool m_destructing=false;
     /// Where the last double click landed (viewport coordinates); (-1,-1) when
     /// there was none. Read by onViewDoubleClicked to preselect a word.
     QPoint m_doubleClickPos{-1,-1};

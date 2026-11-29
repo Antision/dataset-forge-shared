@@ -40,6 +40,7 @@ SOURCES += \
     $$PWD/cacheio.cpp \
     $$PWD/deduputils.cpp \
     $$PWD/webpquality.cpp \
+    $$PWD/paircandidates.cpp \
     $$PWD/dedupworker.cpp
 
 HEADERS += \
@@ -50,6 +51,7 @@ HEADERS += \
     $$PWD/webpquality.h \
     $$PWD/pairstate_math.h \
     $$PWD/dedupworker.h \
+    $$PWD/paircandidates.h \
     $$PWD/pathguard.h \
     $$PWD/lrucache.h
 

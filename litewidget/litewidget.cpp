@@ -2,7 +2,9 @@
 
 #include <QGuiApplication>
 #include <QPainter>
+#include <QPointer>
 #include <QScreen>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
@@ -63,6 +65,34 @@ void liteCenterOnFirstShow(QWidget* window)
                              qMax(available.top(), available.bottom() - frame.height() + 1)));
     }
     window->setGeometry(frame);
+}
+
+void liteRaiseOnTop(QWidget* window)
+{
+    if (!window)
+        return;
+    // "Bring it to the front" has to include *un-minimizing* it: a window the
+    // user minimized is not behind the owner, it is gone, and a raise() does
+    // nothing for it. Cleared bit by bit so a maximized window stays maximized.
+    if (window->isMinimized())
+        window->setWindowState((window->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    if (window->isHidden())
+        window->show();
+    window->raise();
+    window->activateWindow();
+    // Windows finishes activating the window that was clicked *after* the click
+    // handler returns, so the raise above is often undone again. Repeating it on
+    // the next event-loop turn is what makes the window stay in front.
+    QPointer<QWidget> guard(window);
+    QTimer::singleShot(0, window, [guard] {
+        if (!guard)
+            return;
+        if (guard->isMinimized())
+            guard->setWindowState((guard->windowState() & ~Qt::WindowMinimized)
+                                  | Qt::WindowActive);
+        guard->raise();
+        guard->activateWindow();
+    });
 }
 
 void LiteWidget::setContentWidget(QWidget* widget)

@@ -21,8 +21,9 @@
  * 视觉沿用 LiteWidget2 的那套:外框 1px(浅灰)+ 内框 4px(条灰)+ body,
  * 圆角 2px;最大化时圆角归零、铺满工作区。
  *
- * 交互:标题栏拖动 / 双击最大化 / 拖到屏幕顶 +8px 最大化 / 最大化时下拖 24px
- * 还原 / 四边 6px 缩放(最小 320x160)/ Esc 关闭 / 关闭按钮 hide() + closed()。
+ * 交互:标题栏拖动 / 双击最大化 / 拖到屏幕顶 8px 内**显示预览、松开才最大化** /
+ * 最大化时下拖 24px 还原 / 四边 6px 缩放(最小 320x160)/ Esc 关闭 /
+ * 关闭按钮 hide() + closed()。
  *
  * 几何记忆:和 LiteWidget2 一样,进程内按 `geometryKey()`(默认类名)记住
  * 尺寸和位置,show 时恢复(夹到当前屏幕),关掉重开不会复原。不落盘。
@@ -35,6 +36,10 @@
 
 class QVBoxLayout;
 class WindowGlyphButton;
+
+namespace windowsnap {
+class Preview;
+}
 
 class LiteWindow : public LiteWidget
 {
@@ -59,6 +64,18 @@ public:
     QRect restoreGeometry() const { return m_restoreGeometry; }
 
     void setGeometryKey(const QString& key);
+    /**
+     * @brief The host positions this window itself, on every show.
+     *
+     * A window whose place is derived from another window (the dataset viewer
+     * sits beside the manager) must not be re-centred or put back at the
+     * geometry it had last time: showEvent used to do exactly that, so the
+     * first placement was overwritten and the window ended up inside the
+     * manager, right edges aligned. With this flag showEvent leaves the
+     * geometry alone and the host's setGeometry() wins.
+     */
+    void setGeometryManagedByHost(bool on){ m_geometryManaged=on; }
+    bool geometryManagedByHost() const { return m_geometryManaged; }
     QString geometryKey() const;
     bool hasStoredGeometry() const;
 
@@ -138,6 +155,9 @@ private:
     QPoint m_pressGlobal;     // 按下时的全局坐标(判断"撕下"的距离)
     QSize m_dragSize;         // 按下时的尺寸;拖动期间每帧重新 assert
     bool m_tornOff = false;
+    /// Where a top-edge drag would maximize; empty when not snapping.
+    QRect m_snapTarget;
+    windowsnap::Preview* m_snapPreview = nullptr;
 
     // 跨屏 DPI 保护(和 LiteWidget2 同一套办法)。
     QSize m_stableSize;
@@ -145,6 +165,7 @@ private:
     bool m_sizeLocked = false;
 
     QString m_geometryKey;
+    bool m_geometryManaged=false;
 };
 
 #endif // LiteWindow_H

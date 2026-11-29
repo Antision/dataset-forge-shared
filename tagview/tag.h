@@ -306,6 +306,29 @@ struct teTagSnapshot {
 using teTagSnapshotList = QVector<teTagSnapshot>;
 
 /**
+ * @brief The snapshot with the empty placeholder rows left out.
+ *
+ * "Insert above" puts an empty tag in the list and opens the editor on it - the
+ * row has to exist to be edited. That row is not content: it carries no words,
+ * so there is nothing to restore, and a step that only adds or removes one is
+ * not a state the user asked for. Comparing snapshots through this filter is
+ * what keeps "insert above, type, edit merges it away" one undo instead of two
+ * (undoing only the typing brought the empty row back and left a hole where the
+ * tag had been typed).
+ */
+inline teTagSnapshotList teSnapshotWithoutPlaceholders(const teTagSnapshotList& in)
+{
+    teTagSnapshotList out;
+    out.reserve(in.size());
+    for(const teTagSnapshot& one : in){
+        if(one.words.isEmpty())
+            continue;
+        out.append(one);
+    }
+    return out;
+}
+
+/**
  * @brief The undo history of one tag list: whole states, oldest first.
  *
  * The old history stored one record per tag operation (insert / edit / erase /
@@ -582,9 +605,17 @@ public:
             return;
         changePending=false;
         teTagSnapshotList after=snapshot();
-        const bool changed = (after!=stateBeforePendingChange);
-        if(changed)
-            history.push(stateBeforePendingChange,after);
+        // A placeholder row is not content (see teSnapshotWithoutPlaceholders):
+        // inserting one is not a step, and the state the next step starts from
+        // stays the one before it. That is what makes "insert above, type, the
+        // edit merges it away" a single undo - recording the placeholder first
+        // is what made undo stop at "the empty row is back".
+        if(teSnapshotWithoutPlaceholders(after)
+           ==teSnapshotWithoutPlaceholders(stateBeforePendingChange))
+            return;
+        if(after!=stateBeforePendingChange)
+            history.push(teSnapshotWithoutPlaceholders(stateBeforePendingChange),
+                         teSnapshotWithoutPlaceholders(after));
         // The baseline is the state the *next* step starts from, so it moves
         // whether or not this one was worth recording.
         stateBeforePendingChange=after;
@@ -825,6 +856,39 @@ signals:
     /// which cannot see the reorder any other way).
     void tagMoved(std::shared_ptr<teTag>);
 };
+
+/**
+ * @brief tqe's "Normalize tags" option (saved in config.json, default on).
+ *
+ * When enabled, every caption text that goes through splitTextToPieces() is
+ * normalised to the spelling this program works with:
+ *   - `_` becomes a space (Danbooru-style tags never keep the underscore);
+ *   - `\(` and `\)` lose the backslash.
+ * The flag lives in common because the parser lives here; programs that do not
+ * want it (gallery_info) simply never turn it on.
+ */
+void setTagTextNormalization(bool on);
+bool tagTextNormalization();
+/// Applies the rule above to one piece of text (also used directly by callers).
+QString normalizeTagText(const QString& text);
+
+/**
+ * @brief True when this tag is written on save, given its merge review state.
+ *
+ * The strike-through in the lists means "this one will not be written", so it
+ * has to follow the same rule as the writer (tqe's mergeKeepsTag):
+ *   Added   -> written only while active (`+` on)
+ *   Removed -> written only while NOT active (`-` on deletes it)
+ *   else    -> always written
+ */
+inline bool tagSurvivesMerge(TagMergeState state,bool active)
+{
+    switch(state){
+    case TagMergeState::Added:   return active;
+    case TagMergeState::Removed: return !active;
+    default:                     return true;
+    }
+}
 
 /// One piece of a caption file: a tag or a sentence (see splitTextToPieces).
 struct ParsedPiece {

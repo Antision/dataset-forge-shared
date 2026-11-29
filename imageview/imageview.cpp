@@ -20,6 +20,7 @@ void ImageViewCanvas::setImageList(const QVector<QString> &list)
         m_curIndex = -1;
         m_image = QImage();
         update();
+        emit imageChanged(QString());
         return;
     }
 
@@ -31,6 +32,20 @@ void ImageViewCanvas::setImageList(const QVector<QString> &list)
         adjustToFit();
         update();
     }
+}
+
+void ImageViewCanvas::setImageList(const QVector<QString> &list, int currentIndex)
+{
+    m_images = list;
+    if (m_images.isEmpty()) {
+        m_curIndex = -1;
+        m_image = QImage();
+        update();
+        emit imageChanged(QString());
+        return;
+    }
+    m_curIndex = qBound(0, currentIndex, m_images.size() - 1);
+    loadImageAt(m_curIndex);
 }
 
 void ImageViewCanvas::setCurrentIndex(int idx)
@@ -77,6 +92,7 @@ void ImageViewCanvas::loadImageAt(int idx)
     m_offset = {0.0, 0.0};
     adjustToFit();
     update();
+    emit imageChanged(m_images.at(idx));
 }
 
 void ImageViewCanvas::adjustToFit()
@@ -217,9 +233,10 @@ void ImageViewCanvas::mouseReleaseEvent(QMouseEvent *ev)
         const int dx = releasePos.x() - m_mousePressPos.x();
         const int dy = releasePos.y() - m_mousePressPos.y();
 
-        // 没有发生明显拖拽，视为点击：切下一张
+        // 没有发生明显拖拽，视为点击：请求下一张。真正切换由宿主决定
+        // (未保存的 caption 必须先确认，画布不能在提示框之前就换图)。
         if (qAbs(dx) <= m_clickThreshold && qAbs(dy) <= m_clickThreshold) {
-            next();
+            emit nextImageRequested();
         }
 
         ev->accept();
