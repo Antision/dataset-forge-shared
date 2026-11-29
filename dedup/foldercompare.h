@@ -45,6 +45,16 @@ struct ImageItem {
     quint64    pHash = 0;
     quint64    dHash = 0;
     QByteArray sha;               // 32 字节二进制哈希;空=未知
+    /*
+     * ORB 描述子的抽样指纹(升序,见 dedup::orbFingerprintKeys)。
+     *
+     * 这里刻意不放 cv::Mat:本模块是纯逻辑。但"要不要算 ORB"又不能只看哈希 ——
+     * 裁切/重编码过的同一张图,pHash 可能 20+、dHash 20+,哈希预筛直接把它扔掉,
+     * ORB 永远没机会证明它们是一张图(这正是目录级判定漏对的原因)。共享指纹是
+     * 一个和几何无关的便宜证据:有共享就值得算 ORB,哈希只做加分,不做否决。
+     * 空 = 调用方没提供,退回旧的哈希预筛。
+     */
+    QVector<quint32> orbFingerprints;
 
     qint64 pixels() const { return qint64(width) * height; }
 };
@@ -80,6 +90,14 @@ struct Options {
      */
     int    bothUniqueMin      = 2;
 };
+
+/*
+ * 两张图的相似度打分(analyze() 内部用的就是它)。
+ *   >=3  二进制相同,2..3 ORB 命中,1..2 哈希命中,0 不相似。
+ * 纯函数,单测直接调用 —— 也让"什么情况下才算候选"这件事有个可断言的名字。
+ */
+double imageSimilarity(const QVector<ImageItem> &images,int ia,int ib,
+                       const Options &opt,bool *outIdentical=nullptr);
 
 /* 一个顶层子目录 */
 struct DirEntry {

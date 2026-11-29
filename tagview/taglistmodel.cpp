@@ -515,11 +515,20 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     auto* core = index.data(TagListModel::TagCoreRole).value<teTag*>();
     const TagVisual visual = core ? tagVisualFor(*core)
                                   : TagVisual();
+    // Merge review: strike the rows that will NOT be written. `-` starts
+    // inactive and is kept until the user activates it, so "inactive" alone is
+    // not the rule (the old code struck exactly the rows that survive).
+    const bool inactiveMerge = core && !tagSurvivesMerge(core->mergeState,
+                                                         core->mergeActive);
     QFont font(appFontFamily(),15);
+    if (inactiveMerge)
+        font.setStrikeOut(true);
     const QFontMetrics metrics(font);
     const TagRowLayout layout = layoutTagRow(option.rect,visual,metrics);
 
     painter->save();
+    if (inactiveMerge)
+        painter->setOpacity(0.9);
     const QRect rect = option.rect;
 
     // Fill: the mark's colour / stripes / gradient when there is one. Selection

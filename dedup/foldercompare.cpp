@@ -15,6 +15,8 @@ int hamming64(quint64 x, quint64 y)
     return int(std::popcount(x ^ y));
 }
 
+} // namespace
+
 /*
  * 两张图片的相似度打分。
  *   >=3   : 二进制完全相同(最高优先,一个 A 只配一个 B)
@@ -25,7 +27,7 @@ int hamming64(quint64 x, quint64 y)
  * 不用"0..1 的连续相似度"是因为贪心匹配要优先用强证据占位:
  * 一张 A 已经被 identical 配走,就不该再被 ORB 抢去。
  */
-double similarityScore(const QVector<ImageItem> &images, int ia, int ib,
+double imageSimilarity(const QVector<ImageItem> &images, int ia, int ib,
                        const Options &opt, bool *outIdentical)
 {
     const ImageItem &x = images[ia];
@@ -44,11 +46,33 @@ double similarityScore(const QVector<ImageItem> &images, int ia, int ib,
     const bool dHit = dd <= opt.dHashThreshold;
 
     /*
-     * 便宜预筛:哈希至少得"接近"才值得算 ORB。
-     * 这里的 2 倍阈值只是省时间,不是判据 —— 真正的结论由后面的几何校验给。
+     * 便宜预筛:这一对值不值得算 ORB。
+     *
+     * 旧规则是"哈希至少得接近"(阈值 2 倍以内),那不是预筛而是判据:裁切/重编码
+     * 过的同一张图哈希可以差到 20+,于是 ORB 一次都不会跑,目录级判定就把它们当成
+     * 两张无关的图。现在预筛的第一条证据是**共享 ORB 指纹**:两个描述子只要有一段
+     * 32 位一样就投一票(与几何无关,和换分辨率无关),有共享就算候选;哈希接近只
+     * 是额外加分。指纹没提供时才退回旧的哈希预筛。
      */
-    if (opt.orbMatch && (pHit || dHit
-                         || (pd <= opt.pHashThreshold * 2 && dd <= opt.dHashThreshold * 2))) {
+    bool orbWorthTrying = pHit || dHit
+                          || (pd <= opt.pHashThreshold * 2
+                              && dd <= opt.dHashThreshold * 2);
+    if (!orbWorthTrying && !x.orbFingerprints.isEmpty() && !y.orbFingerprints.isEmpty()) {
+        const QVector<quint32>& left = x.orbFingerprints;
+        const QVector<quint32>& right = y.orbFingerprints;
+        size_t a = 0, b = 0;
+        while (a < size_t(left.size()) && b < size_t(right.size())) {
+            if (left[int(a)] == right[int(b)]) {
+                orbWorthTrying = true;
+                break;
+            }
+            if (left[int(a)] < right[int(b)])
+                ++a;
+            else
+                ++b;
+        }
+    }
+    if (opt.orbMatch && orbWorthTrying) {
         const OrbMatch om = opt.orbMatch(ia, ib);
         if (om.inliers >= opt.orbMinInliers && om.inlierRatio >= opt.orbMinRatio)
             return 2.0 + std::min(1.0, std::max(0.0, om.inlierRatio));
@@ -60,6 +84,8 @@ double similarityScore(const QVector<ImageItem> &images, int ia, int ib,
     const double score = std::max(1.0 - double(pd) / 64.0, 1.0 - double(dd) / 64.0);
     return 1.0 + std::min(1.0, std::max(0.0, score));
 }
+
+namespace {
 
 /*
  * 贪心一对一匹配:对 from 里的每张图,在 to 里找一张还没被占用的最相似的。
@@ -87,7 +113,7 @@ MatchStats matchDirs(const DirEntry &to, const DirEntry &from,
         for (int slot = 0; slot < to.images.size(); ++slot) {
             if (used[slot]) continue;
             bool identical = false;
-            const double score = similarityScore(images, to.images[slot], bi, opt, &identical);
+            const double score = imageSimilarity(images, to.images[slot], bi, opt, &identical);
             if (score > bestScore) {
                 bestScore = score;
                 bestSlot = slot;

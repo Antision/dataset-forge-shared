@@ -1,0 +1,28 @@
+<RCC>
+    <!-- 两个程序共用的小图标(Lucide 1.80,ISC)。
+         · scroll-chevron-* :datasetkit 的滚动条要用 TagListView 的那四个;
+           tqe 原来放在 :/icons/ 下,gi 没有,所以这里给一份 :/common/ 的副本。
+         · 其余是训练集窗口的工具栏 / 右键菜单 / 文件夹卡片用的。 -->
+    <qresource prefix="/common">
+        <file alias="scroll-chevron-up.svg">icons/scroll-chevron-up.svg</file>
+        <file alias="scroll-chevron-down.svg">icons/scroll-chevron-down.svg</file>
+        <file alias="scroll-chevron-left.svg">icons/scroll-chevron-left.svg</file>
+        <file alias="scroll-chevron-right.svg">icons/scroll-chevron-right.svg</file>
+        <file alias="folder.svg">icons/folder.svg</file>
+        <file alias="folder-open.svg">icons/folder-open.svg</file>
+        <file alias="folder-tree.svg">icons/folder-tree.svg</file>
+        <file alias="folder-input.svg">icons/folder-input.svg</file>
+        <file alias="folder-search.svg">icons/folder-search.svg</file>
+        <file alias="arrow-up.svg">icons/arrow-up.svg</file>
+        <file alias="arrow-right.svg">icons/arrow-right.svg</file>
+        <file alias="check.svg">icons/check.svg</file>
+        <file alias="check-white.svg">icons/check-white.svg</file>
+        <file alias="pen-line.svg">icons/pen-line.svg</file>
+        <file alias="trash.svg">icons/trash.svg</file>
+        <file alias="image.svg">icons/image.svg</file>
+        <file alias="list-tree.svg">icons/list-tree.svg</file>
+        <file alias="tags.svg">icons/tags.svg</file>
+        <file alias="x.svg">icons/x.svg</file>
+        <file alias="refresh-cw.svg">icons/refresh-cw.svg</file>
+    </qresource>
+</RCC>

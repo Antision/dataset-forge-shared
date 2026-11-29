@@ -5,6 +5,7 @@
 #include "foldercomparewidget.h"
 #include "folderscope.h"   // 目录级 remove / jump 的作用域判定(纯函数,有单测)
 #include "folderregionjump.h"   // 目录对比区域之间跳转的落点规则(纯函数,有单测)
+#include "paircandidates.h"  // 描述子指纹:ORB 候选不再由哈希否决
 #include "paircontextmenu.h" // 平铺分栏的右键菜单(列表行与操作按钮共用)
 #include "animations.h"
 #include "dupmove.h"
@@ -11278,6 +11279,8 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
         it.pHash = fe.pHash;
         it.dHash = fe.dHash;
         it.sha = QByteArray(fe.SHA256, sizeof(fe.SHA256));
+        // 共享描述子指纹 = "值得算 ORB"的第二条证据,哈希不再一票否决。
+        it.orbFingerprints = dedup::orbFingerprintKeys(fe.orbDescriptors);
 
         items << it;
         fileIdxOfItem << i;

@@ -461,9 +461,37 @@ teWord::~teWord(){
     // layout's children), so a word is data plus signals.
 }
 
+namespace {
+bool g_normalizeTagText=false;
+}
+
+void setTagTextNormalization(bool on)
+{
+    g_normalizeTagText=on;
+}
+
+bool tagTextNormalization()
+{
+    return g_normalizeTagText;
+}
+
+QString normalizeTagText(const QString& text)
+{
+    if(text.isEmpty())
+        return text;
+    QString out=text;
+    out.replace(QLatin1Char('_'),QLatin1Char(' '));
+    out.replace(QStringLiteral("\\("),QStringLiteral("("));
+    out.replace(QStringLiteral("\\)"),QStringLiteral(")"));
+    return out;
+}
+
 QList<ParsedPiece> splitTextToPieces(const QString& raw)
 {
     QList<ParsedPiece> out;
+    auto pieceText=[](QString text){
+        return g_normalizeTagText?normalizeTagText(text):text;
+    };
 
     QString text = raw;
     text.replace("\r\n", "\n");
@@ -544,7 +572,7 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
                 part = part.trimmed();
 
                 if (!part.isEmpty())
-                    out.push_back({part, false});
+                    out.push_back({pieceText(part), false});
             }
 
             continue;
@@ -576,7 +604,7 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
                         part = part.trimmed();
 
                         if (!part.isEmpty())
-                            out.push_back({part, false});
+                            out.push_back({pieceText(part), false});
                     }
                 }
 
@@ -587,7 +615,7 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
                 line.mid(start, dot - start + 1).trimmed();
 
             if (!piece.isEmpty())
-                out.push_back({piece, true});
+                out.push_back({pieceText(piece), true});
 
             start = dot + 1;
 

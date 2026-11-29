@@ -26,12 +26,18 @@ HEADERS     += $$PWD/log/log.h
 # 统一打开,两个消费方(tqe / gi)不用各自往 .pro 里加。
 INCLUDEPATH += $$PWD/ui
 SOURCES     += $$PWD/ui/fonts.cpp \
-               $$PWD/ui/animations.cpp
+               $$PWD/ui/animations.cpp \
+               $$PWD/ui/scrollbarstyle.cpp \
+               $$PWD/ui/revealfile.cpp
 HEADERS     += $$PWD/ui/fonts.h \
                $$PWD/ui/animations.h \
                $$PWD/ui/autopastelineedit.h \
                $$PWD/ui/nowheelcombobox.h \
+               $$PWD/ui/scrollbarstyle.h \
+               $$PWD/ui/menustyle.h \
+               $$PWD/ui/revealfile.h \
                $$PWD/ui/svgicon.h
+RESOURCES   += $$PWD/ui/commonui.qrc
 QT          += svg
 
 # --- task:可等待/可命名的后台任务 ---
@@ -58,12 +64,14 @@ SOURCES     += $$PWD/tagview/tag.cpp \
                $$PWD/tagview/suggestionedit.cpp \
                $$PWD/tagview/taglistmodel.cpp \
                $$PWD/tagview/tagmarks.cpp \
+               $$PWD/tagview/tagdecorationhost.cpp \
                $$PWD/tagview/taglistview.cpp
 HEADERS     += $$PWD/tagview/tag.h \
                $$PWD/tagview/tagviewcontracts.h \
                $$PWD/tagview/suggestionedit.h \
                $$PWD/tagview/taglistmodel.h \
                $$PWD/tagview/tagmarks.h \
+               $$PWD/tagview/tagdecorationhost.h \
                $$PWD/tagview/tagvisual.h \
                $$PWD/tagview/taglistview.h \
                $$PWD/tagview/type_search.h
@@ -109,14 +117,26 @@ SOURCES     += $$PWD/litewidget/litewidget.cpp \
                $$PWD/litewidget/litewindow.cpp \
                $$PWD/litewidget/litewidget2.cpp \
                $$PWD/litewidget/litewidget2geometry.cpp \
+               $$PWD/litewidget/windowsnap.cpp \
                $$PWD/litewidget/windowglyphbutton.cpp
 HEADERS     += $$PWD/litewidget/litewidget.h \
                $$PWD/litewidget/litewindow.h \
                $$PWD/litewidget/litewidget2.h \
                $$PWD/litewidget/litewidget2geometry.h \
+               $$PWD/litewidget/windowsnap.h \
                $$PWD/litewidget/windowglyphbutton.h
 
 # LiteWidget2 用 Get/SetWindowLongPtr + SetWindowPos 去掉非客户区并打开原生
 # 边缘缩放(user32)。放在这里而不是让每个消费方自己加:少了它 gi 会在链接
 # 阶段报三个 LNK2019(SetWindowPos / GetWindowLongPtrW / SetWindowLongPtrW)。
 win32: LIBS += -luser32
+
+# --- widgets:宿主侧小工具(保存闪边框) ---
+INCLUDEPATH += $$PWD/widgets
+SOURCES     += $$PWD/widgets/saveflash.cpp
+HEADERS     += $$PWD/widgets/saveflash.h
+
+# --- datasetkit:训练集文件管理(扫描/体检/改名/移动/回收站 + 目录浏览器) ---
+# 两个程序共用:gi 的 dataset manage window 与 tqe 的图片列表右键都走它。
+# 不依赖 OpenCV;回收站走 IFileOperation(ole32/shell32 在模块的 .pri 里)。
+include($$PWD/datasetkit/datasetkit.pri)

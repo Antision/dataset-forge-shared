@@ -2,6 +2,7 @@
 
 #include "litewidget2geometry.h"
 #include "windowglyphbutton.h"
+#include "windowsnap.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -279,6 +280,11 @@ void LiteWindow::changeEvent(QEvent* event)
 void LiteWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    // A window that blocks its owner must not come up behind it. Every dialog in
+    // both programs is a LiteWindow (message boxes, save prompts, the viewers), so
+    // this is the one place that has to get it right - the "Recover session" box
+    // was open and invisible, and the main window's X looked dead because of it.
+    liteRaiseOnTop(this);
     // 子控件(表格、列表、按钮)收到鼠标移动,窗口自己的 mouseMoveEvent 不会跑,
     // 边缘光标的复位只能靠一个应用级过滤器(见 eventFilter)。只在显示期间装。
     if (!m_cursorFilterInstalled) {
@@ -287,6 +293,8 @@ void LiteWindow::showEvent(QShowEvent* event)
     }
     if (m_maximized)
         return;
+    if (m_geometryManaged)
+        return;                       // the host places this window (see header)
 
     QScreen* screen = this->screen();
     if (!screen)
@@ -336,6 +344,8 @@ void LiteWindow::showEvent(QShowEvent* event)
 
 void LiteWindow::hideEvent(QHideEvent* event)
 {
+    if (m_snapPreview)
+        m_snapPreview->hideNow();
     QWidget::hideEvent(event);
     if (m_cursorFilterInstalled) {
         qApp->removeEventFilter(this);
@@ -355,8 +365,11 @@ void LiteWindow::closeEvent(QCloseEvent* event)
 
 void LiteWindow::requestClose()
 {
-    emit closed();
+    // Hide first, then tell the owner: a window with unsaved content may choose
+    // to show() itself again from the closed handler (Cancel), and an emit-first
+    // order would hide it right after that. LiteWidget2 already works this way.
     hide();
+    emit closed();
 }
 
 void LiteWindow::setMaximizedFlag(bool on)
@@ -526,6 +539,7 @@ void LiteWindow::mousePressEvent(QMouseEvent* event)
             m_dragOffset = m_pressGlobal - pos();
             m_dragSize = size();
             m_tornOff = false;
+            m_snapTarget = QRect();
             event->accept();
             return;
         }
@@ -558,17 +572,29 @@ void LiteWindow::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
-    const QPoint target = global - m_dragOffset;
     QScreen* screen = QGuiApplication::screenAt(global);
-    if (screen && target.y() <= screen->availableGeometry().top() + kSnapDistance) {
-        m_restoreGeometry = geometry();
-        applyMaximized(true, screen->availableGeometry());
+    if (screen && windowsnap::atTopEdge(global, screen, kSnapDistance)) {
+        /*
+         * 只显示"将要落在这里"的预览,松开鼠标才真的最大化。
+         *
+         * 以前一到顶边就 applyMaximized():窗口从光标下面跳走,而且最大化会
+         * 重建原生窗口句柄、丢掉这次拖拽的鼠标抓取 —— 表现就是"拖上去立刻放大,
+         * 想拖回来也拖不动"。原生窗口是拖动中给预览、松开才吸附。
+         */
+        m_snapTarget = windowsnap::maximizeRect(screen);
+        if (!m_snapPreview)
+            m_snapPreview = new windowsnap::Preview(this);
+        m_snapPreview->showFor(m_snapTarget);
         event->accept();
         return;
     }
+    if (m_snapPreview)
+        m_snapPreview->hideNow();
+    m_snapTarget = QRect();
 
     // 位置和尺寸一起写:跨屏时系统可能顺手改掉尺寸,这里每帧把按下时的尺寸
     // 也 assert 回去,窗口不会"越拖越小"。
+    const QPoint target = global - m_dragOffset;
     setGeometry(QRect(target, m_dragSize.isValid() ? m_dragSize : size()));
     event->accept();
 }
@@ -584,6 +610,14 @@ void LiteWindow::mouseReleaseEvent(QMouseEvent* event)
     }
     if (m_dragging) {
         m_dragging = false;
+        if (m_snapPreview)
+            m_snapPreview->hideNow();
+        if (m_snapTarget.isValid()) {
+            // Released at the top edge: this is the moment the window maximizes.
+            m_restoreGeometry = geometry();
+            applyMaximized(true, m_snapTarget);
+            m_snapTarget = QRect();
+        }
         event->accept();
         return;
     }

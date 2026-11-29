@@ -23,6 +23,8 @@ public:
     explicit ImageViewCanvas(QWidget *parent = nullptr);
 
     void setImageList(const QVector<QString> &list);
+    /// Same, but starting at `currentIndex` (one decode instead of two).
+    void setImageList(const QVector<QString> &list, int currentIndex);
     void setCurrentIndex(int idx);
 
     QString currentImagePath() const;
@@ -30,9 +32,14 @@ public:
     void prev();
 
 signals:
+    /// A click (not a drag) or a key asked for the next/previous picture. The
+    /// host decides whether it may change: a dirty caption has to be confirmed
+    /// before the canvas is allowed to load another image.
     void nextImageRequested();
     void prevImageRequested();
     void requestDeleteCurrent();
+    /// The canvas now shows `path` (empty when the list was cleared).
+    void imageChanged(const QString &path);
 
 protected:
     void paintEvent(QPaintEvent *) override;
