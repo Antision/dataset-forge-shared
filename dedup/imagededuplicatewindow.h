@@ -239,7 +239,6 @@ public:
      * 和 loadImportSession 一样是 Deferred:关窗前不碰磁盘。
      */
     void loadPairSession(const QVector<QPair<QString, QString>> &pairs);
-
     /*
      * 显式对会话的"带初始判定"版本(tag merge 用)。
      *
@@ -362,6 +361,11 @@ private slots:
     void computeAllPixelDiffsAndResort(int epoch);//外部加锁
     void onWorkerScanProgress(int done, int total);
     void onWorkerScanFinished(const QVector<FileEntry>& files,int epoch);
+    /*
+     * 扫描算完 SHA 后，把结果按输入根写回 current_sha256.json。
+     * 只增/更新图片条目；非图片由 build cache / 二进制去重负责。
+     */
+    void writeShaSnapshotsFromScan();
     void onWorkerLog(const QString &msg);
 
     void onDisplayImagePainted(quint64 serial);

@@ -38,6 +38,32 @@ bool isImageExtension(const QString& suffixOrName)
     return imageExtensions().contains(s, Qt::CaseInsensitive);
 }
 
+bool isCaptionExtension(const QString& suffixOrName)
+{
+    QString s = suffixOrName;
+    if (s.startsWith(QLatin1Char('.')))
+        s.remove(0, 1);
+    if (s.contains(QLatin1Char('.')))
+        s = s.mid(s.lastIndexOf(QLatin1Char('.')) + 1);
+    return s.compare(QStringLiteral("txt"), Qt::CaseInsensitive) == 0;
+}
+
+QString readTextPrefix(const QString& path, int maxChars)
+{
+    if (maxChars <= 0)
+        return QString();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QString();
+    // Four bytes per character is the UTF-8 worst case; the extra slack keeps a
+    // multi-byte character at the cut from being half-decoded.
+    const QByteArray bytes = file.read(qint64(maxChars) * 4 + 16);
+    QString text = QString::fromUtf8(bytes);
+    if (text.size() > maxChars)
+        text.truncate(maxChars);
+    return text;
+}
+
 bool hasJpegHeader(const QString& path)
 {
     QFile file(path);

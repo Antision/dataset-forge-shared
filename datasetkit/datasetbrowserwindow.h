@@ -105,10 +105,10 @@ private:
     void renameEntry(const DatasetEntry& entry);
     void renameFolderEntry(const DatasetFolder& folder);
     void moveEntries(const QStringList& imagePaths);
-    /// Removes image groups and (non-recursive) folders, with the recycle-bin
-    /// rules of DS-08: the bin is tried first, a refused bin is a red warning
-    /// and a second, explicit confirmation before anything is deleted for good.
-    void removePaths(const QStringList& imagePaths, const QStringList& folderPaths);
+    /// Removes image groups plus extra paths (folders and orphan captions),
+    /// with the recycle-bin rules of DS-08: the bin is tried first, a refused
+    /// bin is a red warning and a second confirmation before a permanent delete.
+    void removePaths(const QStringList& imagePaths, const QStringList& extraPaths);
     /// Removes every selected row: image groups and (non-recursive) folders.
     void removeSelection();
     void locateInExplorer(const QString& path);
@@ -120,7 +120,14 @@ private:
     void syncViewerPlaylist(const QString& keepPath);
     QStringList visiblePaths() const;
     QStringList selectedImagePaths() const;
+    QStringList selectedCaptionPaths() const;
     QStringList selectedFolderPaths() const;
+    /// Ctrl+C / Ctrl+X: image groups + orphan captions, as file URLs.
+    void copySelectionToClipboard(bool cut);
+    /// Ctrl+V: into the folder of the current selection (one folder only).
+    void pasteClipboard();
+    QString pasteTargetFolder(QString* error) const;
+    void flashStatus(const QString& text);
     int firstSelectedRow() const;
     void selectRow(int row);
     void updateSelectionStatus();
@@ -159,6 +166,11 @@ private:
     bool m_autoPaste = true;
     bool m_scanning = false;
     bool m_inCloseEvent = false;
+
+    /// Our own clipboard content: image groups stay grouped on paste.
+    QStringList m_clipboardImagePaths;
+    QStringList m_clipboardFiles;
+    bool m_clipboardCut = false;
 };
 
 } // namespace datasetkit

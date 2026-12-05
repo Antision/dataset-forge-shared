@@ -24,6 +24,7 @@
 class QLabel;
 class QPushButton;
 class QStackedWidget;
+class QTextEdit;
 class TagListView;
 class ImageViewCanvas;
 
@@ -53,6 +54,10 @@ public:
      * Returns false when the user cancelled an unsaved-changes prompt.
      */
     bool openImage(const QString& path, const QStringList& playlist);
+    /// Shows a caption-only .txt in the read-only text page of the preview.
+    bool openTextFile(const QString& path, const QStringList& playlist);
+    /// True when the preview shows a text file instead of a picture.
+    bool showingText() const;
     /// Replaces the playlist after the browser rescanned, keeping `keepPath`.
     void setPlaylist(const QStringList& playlist, const QString& keepPath);
     void clear();
@@ -105,6 +110,8 @@ private:
     void buildUi();
     void positionNextToOwner();
     void onCanvasImageChanged(const QString& path);
+    /// Shows `m_playlist[index]` on the right page (image or text).
+    void showPathAt(int index);
     void advance(int delta);
     void updateHeader();
     void updateButtons();
@@ -112,10 +119,13 @@ private:
     void moveCurrent();
     void removeCurrent();
     void discardEdits();
-    bool hasImage() const { return !m_currentPath.isEmpty(); }
+    bool hasImage() const { return !m_currentPath.isEmpty() && !showingText(); }
     int indexOfCurrent() const;
 
     ImageViewCanvas* m_canvas = nullptr;
+    /// Image page and read-only text page share the preview area.
+    QStackedWidget* m_previewStack = nullptr;
+    QTextEdit* m_textView = nullptr;
     TagListView* m_tags = nullptr;
     QWidget* m_tagPanel = nullptr;
     QStackedWidget* m_tagStack = nullptr;

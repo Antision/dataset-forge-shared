@@ -264,7 +264,17 @@ void buildHashGroups(ScanResult &res,
         Level::Info);
 
     // (2) 哈希(并发;这里的 I/O 是最耗时的一段)
+    std::atomic<int> shaReused{0};
     if (!toHash.isEmpty()) {
+        /*
+         * 先看看下载器留下的 current_sha256.json:那里面已经有"路径 + 大小 +
+         * 修改时间 + SHA-256"。三样都能对上就不必再读一遍文件 ——
+         * 大目录里这一步能省掉绝大部分 I/O。
+         * 只省 SHA,不代替 tscch 的视觉特征(pHash/ORB),所以视觉比较仍然照常。
+         */
+        const QHash<QString, dedup::ShaRecordEntry> shaRecords =
+            dedup::loadShaRecords(QStringList{res.rootA, res.rootB});
+
         QVector<QString> paths;
         paths.reserve(toHash.size());
         for (int idx : std::as_const(toHash))
@@ -274,8 +284,21 @@ void buildHashGroups(ScanResult &res,
         std::atomic<qint64> lastProgressMs{QDateTime::currentMSecsSinceEpoch()};
         const int totalToHash = paths.size();
         const QVector<QByteArray> digests = QtConcurrent::blockingMapped(
-            paths, [&done, &cancel, &log, &lastProgressMs, totalToHash](const QString &p) -> QByteArray {
+            paths, [&done, &cancel, &log, &lastProgressMs, totalToHash,
+                    &shaRecords, &shaReused](const QString &p) -> QByteArray {
                 if (cancel.load()) return QByteArray();
+
+                {
+                    const QFileInfo fi(p);
+                    QByteArray cached;
+                    if (dedup::shaRecordFor(shaRecords, p, fi.size(),
+                                            fi.lastModified().toMSecsSinceEpoch(), &cached)) {
+                        shaReused.fetch_add(1);
+                        done.fetch_add(1);
+                        return cached;
+                    }
+                }
+
                 bool ok = false;
                 const QByteArray d = dedup::fileSHA256(p, &ok);
                 const int d0 = done.fetch_add(1) + 1;
@@ -303,6 +326,12 @@ void buildHashGroups(ScanResult &res,
             else
                 ++res.hashFailures;
         }
+    }
+
+    if (shaReused.load() > 0) {
+        log(QStringLiteral("[阶段一] current_sha256.json 命中 %1 个文件(未读盘)")
+                .arg(shaReused.load()),
+            Level::Info);
     }
 
     // (3) 按 (大小, 哈希) 归组

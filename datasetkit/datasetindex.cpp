@@ -217,6 +217,28 @@ int DatasetIndex::emptyCaptionCount() const
     return count;
 }
 
+const DatasetEntry* DatasetIndex::captionAt(int index) const
+{
+    if (index < 0 || index >= m_captions.size())
+        return nullptr;
+    return &m_captions.at(index);
+}
+
+bool DatasetIndex::captionIsOrphan(const DatasetEntry& caption) const
+{
+    return caption.kind == EntryKind::Caption
+           && imageForCaption(caption.path) == nullptr;
+}
+
+int DatasetIndex::orphanCaptionCount() const
+{
+    int count = 0;
+    for (const DatasetEntry& caption : m_captions)
+        if (captionIsOrphan(caption))
+            ++count;
+    return count;
+}
+
 const DatasetEntry* DatasetIndex::imageAt(int index) const
 {
     if (index < 0 || index >= m_images.size())

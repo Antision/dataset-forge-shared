@@ -29,6 +29,17 @@ bool isNonStandardJpegExtension(const QString& suffix);
 /// True for any image extension, case insensitive, with or without the dot.
 bool isImageExtension(const QString& suffixOrName);
 
+/// True for a caption (.txt) name or suffix, case insensitive.
+bool isCaptionExtension(const QString& suffixOrName);
+
+/**
+ * @brief Reads a bounded prefix of a text file for previews.
+ *
+ * Captions are usually short, but a damaged file can be huge: only `maxChars`
+ * characters are decoded so the grid / viewer never pull the whole file in.
+ */
+QString readTextPrefix(const QString& path, int maxChars);
+
 /// True when the file starts with FF D8 FF (JPEG SOI + APP marker).
 bool hasJpegHeader(const QString& path);
 

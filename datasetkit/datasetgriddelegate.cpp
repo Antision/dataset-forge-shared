@@ -2,6 +2,7 @@
 
 #include "datasetgridmodel.h"
 #include "datasetthumbnailcache.h"
+#include "datasettypes.h"
 #include "fonts.h"
 #include "svgicon.h"
 
@@ -26,6 +27,10 @@ const QColor kHoverFill(0x24, 0x24, 0x24);
 const QColor kCardFill(0x1b, 0x1b, 0x1b);
 const QColor kHeaderLine(0x3f, 0x3f, 0x3f);
 const QColor kHeaderText(0x9a, 0x9a, 0x9a);
+// A caption has no picture: its tile is a dark page with white ink and frame.
+const QColor kTextTileFill(0x10, 0x10, 0x10);
+const QColor kTextTileBorder(0xff, 0xff, 0xff);
+const QColor kTextTileInk(0xf2, 0xf2, 0xf2);
 
 bool isNameSeparator(QChar ch)
 {
@@ -93,6 +98,62 @@ QFont headerFont()
 {
     static const QFont font(appFontFamily(), 10);
     return font;
+}
+
+/// Smaller tiles use a smaller face so more of the caption fits; bigger tiles
+/// stay readable instead of scaling the font without bound.
+QFont captionTileFont(int thumb)
+{
+    return QFont(appFontFamily(), qBound(7, thumb / 14, 16));
+}
+
+/// The first part of a caption, with line breaks folded into spaces so the tile
+/// shows words rather than indentation.
+QString captionTileText(const QString& path)
+{
+    QString text = readTextPrefix(path, 512);
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\t'), QLatin1Char(' '));
+    QString out;
+    out.reserve(text.size());
+    bool spacePending = false;
+    for (const QChar ch : text) {
+        if (ch.isSpace()) {
+            if (!out.isEmpty())
+                spacePending = true;
+            continue;
+        }
+        if (spacePending) {
+            out.append(QLatin1Char(' '));
+            spacePending = false;
+        }
+        out.append(ch);
+    }
+    return out;
+}
+
+/// Longest prefix whose wrapped height still fits the tile (with an ellipsis).
+QString fitTextInTile(const QString& text, const QFontMetrics& metrics,
+                      const QRect& box, int flags)
+{
+    if (text.isEmpty())
+        return text;
+    if (metrics.boundingRect(box, flags, text).height() <= box.height())
+        return text;
+    int low = 0;
+    int high = text.size();
+    while (low < high) {
+        const int mid = (low + high + 1) / 2;
+        const QString candidate = text.left(mid).trimmed() + kEllipsis;
+        if (metrics.boundingRect(box, flags, candidate).height() <= box.height())
+            low = mid;
+        else
+            high = mid - 1;
+    }
+    if (low <= 0)
+        return QString();
+    return text.left(low).trimmed() + kEllipsis;
 }
 
 /// Card background for the current state. One place so an image card and a
@@ -231,6 +292,10 @@ void DatasetGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
         paintFolderCard(painter, option, index);
         return;
     }
+    if (m_model->captionAt(index.row())) {
+        paintCaptionCard(painter, option, index);
+        return;
+    }
 
     const DatasetEntry* entry = m_model->entryAt(index.row());
     if (!entry)
@@ -293,6 +358,62 @@ void DatasetGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
         painter->drawRoundedRect(frame, 4, 4);
     }
 
+    painter->restore();
+}
+
+void DatasetGridDelegate::paintCaptionCard(QPainter* painter,
+                                           const QStyleOptionViewItem& option,
+                                           const QModelIndex& index) const
+{
+    const DatasetEntry* caption = m_model->captionAt(index.row());
+    if (!caption)
+        return;
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+
+    const QRect card = cardRect(option);
+    const int thumb = thumbnailSize();
+    paintCardBackground(painter, card,
+                        option.state & QStyle::State_Selected,
+                        option.state & QStyle::State_MouseOver);
+
+    const QRect tile(card.left() + m_padding, card.top() + m_padding, thumb, thumb);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(kTextTileFill);
+    painter->drawRect(tile);
+
+    const QFont font = captionTileFont(thumb);
+    const QFontMetrics metrics(font);
+    const int inset = qMax(4, thumb / 16);
+    const QRect textBox = tile.adjusted(inset, inset, -inset, -inset);
+    const int flags = Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap;
+    painter->setFont(font);
+    painter->setPen(kTextTileInk);
+    painter->drawText(textBox, flags,
+                      fitTextInTile(captionTileText(caption->path), metrics, textBox, flags));
+
+    QPen border(kTextTileBorder);
+    border.setWidth(1);
+    border.setCosmetic(true);
+    painter->setPen(border);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRect(tile.adjusted(0, 0, -1, -1));
+
+    const QFontMetrics nameMetrics(nameFont());
+    const int lineHeight = nameMetrics.height();
+    const QRect nameRect(tile.left(), tile.bottom() + 1 + m_gap,
+                         thumb, lineHeight * nameLineCount() + 2);
+    painter->setFont(nameFont());
+    painter->setPen(QColor(0xe8, 0xe8, 0xe8));
+    const DatasetNameLines lines = layoutDatasetName(caption->name, nameMetrics, thumb);
+    painter->drawText(QRect(nameRect.left(), nameRect.top(), nameRect.width(), lineHeight),
+                      Qt::AlignLeft | Qt::AlignVCenter, lines.first);
+    if (!lines.second.isEmpty()) {
+        painter->drawText(QRect(nameRect.left(), nameRect.top() + lineHeight,
+                                nameRect.width(), lineHeight),
+                          Qt::AlignLeft | Qt::AlignVCenter, lines.second);
+    }
     painter->restore();
 }
 

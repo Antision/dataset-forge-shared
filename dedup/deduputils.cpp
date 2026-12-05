@@ -7,6 +7,14 @@
 #include <QFileInfo>
 
 #include <climits>
+
+#include <QDir>
+#include <QSet>
+#include <QFile>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QJsonObject>
+#include <QJsonParseError>
 #if defined(_MSC_VER)
 #  include <nmmintrin.h>   // _mm_popcnt_u64:verifyOrbPair 的手写 Hamming 用
 #  define DEDUP_OPTIMIZE_ON()  __pragma(optimize("", on))
@@ -223,11 +231,48 @@ int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHin
     return -1;
 }
 
+namespace {
+
+/*
+ * 统一成 CV_8UC1 再算哈希。
+ *
+ * 崩溃根因：带 alpha 的 PNG 是 4 通道，原来的 `else gray = img.clone();`
+ * 把 4 通道直接丢给 cv::dct，OpenCV 抛 CV_Assert（单通道）——异常没人接，
+ * 直接 terminate/abort。16 位图也会让 dHash 的 ptr<uchar> 读错行。
+ */
+cv::Mat gray8ForHash(const cv::Mat &src)
+{
+    if (src.empty())
+        return {};
+    cv::Mat gray;
+    if (src.channels() == 1)
+        gray = src;
+    else if (src.channels() == 3)
+        cv::cvtColor(src, gray, cv::COLOR_BGR2GRAY);
+    else if (src.channels() == 4)
+        cv::cvtColor(src, gray, cv::COLOR_BGRA2GRAY);
+    else {
+        std::vector<cv::Mat> ch;
+        cv::split(src, ch);
+        gray = ch.empty() ? cv::Mat() : ch.front();
+    }
+    if (gray.empty())
+        return {};
+    if (gray.depth() != CV_8U) {
+        cv::Mat g8;
+        const double scale = (gray.depth() == CV_16U) ? (1.0 / 257.0) : 1.0;
+        gray.convertTo(g8, CV_8U, scale);
+        return g8;
+    }
+    return gray;
+}
+
+} // namespace
+
 uint64_t dedup::computePHash(const cv::Mat &img) {
     if (img.empty()) return 0;
-    cv::Mat gray;
-    if (img.channels() == 3) cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
-    else gray = img.clone();
+    cv::Mat gray = gray8ForHash(img);
+    if (gray.empty()) return 0;
     cv::Mat resized;
     cv::resize(gray, resized, cv::Size(32,32), 0,0, cv::INTER_AREA);
     resized.convertTo(resized, CV_32F);
@@ -460,12 +505,9 @@ uint64_t dedup::computeDHash(const cv::Mat &bgr)
     if (bgr.empty())
         return 0;
 
-    cv::Mat gray;
-    if (bgr.channels() == 3) {
-        cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
-    } else {
-        gray = bgr;
-    }
+    cv::Mat gray = gray8ForHash(bgr);
+    if (gray.empty())
+        return 0;
 
     // resize to 9x8
     cv::Mat resized;
@@ -989,4 +1031,169 @@ cv::Mat dedup::ensureBGR8(const cv::Mat &src) {
         }
     }
     return out;
+}
+
+/* ================================================================== */
+/*  current_sha256.json(下载器写的"当前目录 SHA 清单")                 */
+/* ================================================================== */
+
+QString dedup::shaRecordKey(const QString &absPath)
+{
+    QString key = QDir::fromNativeSeparators(absPath);
+    key = QDir::cleanPath(key);
+    while (key.startsWith(QLatin1String("./")))
+        key.remove(0, 2);
+    return key.toLower();
+}
+
+QHash<QString, dedup::ShaRecordEntry> dedup::loadShaRecords(const QStringList &roots)
+{
+    QHash<QString, ShaRecordEntry> out;
+    QSet<QString> visited;
+
+    for (const QString &root : roots) {
+        QString d = QDir::cleanPath(QDir::fromNativeSeparators(root));
+        if (d.isEmpty())
+            continue;
+        // root 自己是文件时退到它的目录
+        const QFileInfo rfi(d);
+        if (rfi.isFile())
+            d = rfi.absolutePath();
+
+        for (int level = 0; level < 4; ++level) {
+            const QString json = QDir(d).filePath(QStringLiteral("current_sha256.json"));
+            if (!visited.contains(json) && QFileInfo::exists(json)) {
+                visited.insert(json);
+
+                QFile f(json);
+                if (f.open(QIODevice::ReadOnly)) {
+                    QJsonParseError perr;
+                    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+                    f.close();
+                    if (perr.error == QJsonParseError::NoError) {
+                        QJsonObject obj = doc.object();
+                        if (obj.value(QStringLiteral("files")).isObject())
+                            obj = obj.value(QStringLiteral("files")).toObject();
+                        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                            if (!it.value().isObject())
+                                continue;
+                            const QJsonObject e = it.value().toObject();
+                            ShaRecordEntry rec;
+                            rec.size = e.value(QStringLiteral("size")).isDouble()
+                                           ? static_cast<qint64>(e.value(QStringLiteral("size")).toDouble())
+                                           : -1;
+                            rec.mtimeMs = e.value(QStringLiteral("mtimeMs")).isDouble()
+                                              ? static_cast<qint64>(e.value(QStringLiteral("mtimeMs")).toDouble())
+                                              : -1;
+                            rec.sha256 = QByteArray::fromHex(
+                                e.value(QStringLiteral("sha256")).toString().toLatin1());
+                            if (rec.sha256.size() != 32)
+                                continue;
+
+                            const QString abs = QDir::cleanPath(
+                                QDir(d).filePath(QDir::fromNativeSeparators(it.key())));
+                            const QString key = shaRecordKey(abs);
+                            if (!out.contains(key))       // 先找到的更近,优先
+                                out.insert(key, rec);
+                        }
+                    }
+                }
+            }
+
+            QDir up(d);
+            if (!up.cdUp())
+                break;
+            d = up.absolutePath();
+        }
+    }
+    return out;
+}
+
+int dedup::writeShaRecords(const QString &root, const QVector<ShaWriteItem> &items,
+                           QString *outErr)
+{
+    if (outErr) outErr->clear();
+    if (root.isEmpty())
+        return 0;
+
+    const QString dir = QDir::cleanPath(QDir::fromNativeSeparators(root));
+    if (dir.isEmpty() || !QDir().mkpath(dir)) {
+        if (outErr) *outErr = QStringLiteral("无法创建目录:%1").arg(root);
+        return -1;
+    }
+    const QString path = QDir(dir).filePath(QStringLiteral("current_sha256.json"));
+
+    QJsonObject files;
+    {
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly)) {
+            QJsonParseError perr;
+            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+            f.close();
+            if (perr.error == QJsonParseError::NoError) {
+                QJsonObject obj = doc.object();
+                if (obj.value(QStringLiteral("files")).isObject())
+                    files = obj.value(QStringLiteral("files")).toObject();
+            }
+        }
+    }
+
+    int n = 0;
+    for (const ShaWriteItem &item : items) {
+        if (item.rec.sha256.size() != 32)
+            continue;
+        QString rel = QDir::fromNativeSeparators(item.relPath);
+        while (rel.startsWith(QLatin1String("./")))
+            rel.remove(0, 2);
+        while (rel.startsWith(QLatin1Char('/')))
+            rel.remove(0, 1);
+        if (rel.isEmpty())
+            continue;
+
+        QJsonObject e;
+        e.insert(QStringLiteral("size"), static_cast<double>(item.rec.size));
+        e.insert(QStringLiteral("mtimeMs"), static_cast<double>(item.rec.mtimeMs));
+        e.insert(QStringLiteral("sha256"),
+                 QString::fromLatin1(item.rec.sha256.toHex()));
+        files.insert(rel, e);
+        ++n;
+    }
+
+    QJsonObject rootObj;
+    rootObj.insert(QStringLiteral("version"), 1);
+    rootObj.insert(QStringLiteral("generatedAt"),
+                   QDateTime::currentDateTime().toString(Qt::ISODate));
+    rootObj.insert(QStringLiteral("files"), files);
+
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) {
+        if (outErr) *outErr = out.errorString();
+        return -1;
+    }
+    const QByteArray data = QJsonDocument(rootObj).toJson(QJsonDocument::Indented);
+    if (out.write(data) != data.size() || !out.commit()) {
+        if (outErr) *outErr = out.errorString();
+        return -1;
+    }
+    return n;
+}
+
+bool dedup::shaRecordFor(const QHash<QString, dedup::ShaRecordEntry> &table,
+                         const QString &absPath, qint64 size, qint64 mtimeMs,
+                         QByteArray *outSha)
+{
+    if (table.isEmpty() || absPath.isEmpty())
+        return false;
+    const auto it = table.constFind(shaRecordKey(absPath));
+    if (it == table.constEnd())
+        return false;
+    if (it->sha256.size() != 32)
+        return false;
+    if (it->size >= 0 && size >= 0 && it->size != size)
+        return false;
+    if (it->mtimeMs >= 0 && mtimeMs >= 0 && it->mtimeMs != mtimeMs)
+        return false;
+    if (outSha)
+        *outSha = it->sha256;
+    return true;
 }

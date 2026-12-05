@@ -65,6 +65,9 @@ private:
                            const QModelIndex& index) const;
     void paintFolderCard(QPainter* painter, const QStyleOptionViewItem& option,
                          const QModelIndex& index) const;
+    /// A caption-only row: dark tile, white border, leading text as the icon.
+    void paintCaptionCard(QPainter* painter, const QStyleOptionViewItem& option,
+                          const QModelIndex& index) const;
 
     DatasetGridModel* m_model = nullptr;
     DatasetThumbnailCache* m_cache = nullptr;
