@@ -186,6 +186,14 @@ public:
     void ensureCoreVisible(std::shared_ptr<teTag> core);
     /// Scrolls back to the top of the list.
     void scrollToTop();
+    /**
+     * @brief Moves the current row by `delta` and selects it (↑ / ↓).
+     *
+     * The view never called the base class's key handler, so the arrow keys did
+     * nothing at all. Down/Up walk the list one tag at a time, clamped at both
+     * ends, and keep the row visible.
+     */
+    void moveCurrentRow(int delta);
 
     // -- the magnified popup ---------------------------------------------------
     /// TagDisplayOwner: the tag list currently shown.

@@ -1816,6 +1816,46 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
 }
 
 
+void ImageDeduplicateWindow::writeShaSnapshotsFromScan()
+{
+    QHash<QString, QVector<dedup::ShaWriteItem>> byRoot;
+    {
+        std::shared_lock<std::shared_mutex> lk(m_mutex);
+        for (const FileEntry &fe : std::as_const(m_files)) {
+            char zero[32]{};
+            if (std::memcmp(fe.SHA256, zero, 32) == 0)
+                continue;
+            const QString abs = fe.currentPath.isEmpty() ? fe.originalPath : fe.currentPath;
+            if (abs.isEmpty())
+                continue;
+            QString root = fe.rootInputFolder;
+            if (root.isEmpty())
+                root = QFileInfo(abs).absolutePath();
+            root = QDir::cleanPath(QDir::fromNativeSeparators(root));
+
+            dedup::ShaWriteItem it;
+            it.relPath = QDir::fromNativeSeparators(QDir(root).relativeFilePath(abs));
+            it.rec.size = fe.filesize;
+            it.rec.mtimeMs = fe.modTime;
+            it.rec.sha256 = QByteArray(fe.SHA256, 32);
+            byRoot[root] << it;
+        }
+    }
+
+    for (auto i = byRoot.constBegin(); i != byRoot.constEnd(); ++i) {
+        if (i.value().isEmpty())
+            continue;
+        QString err;
+        const int n = dedup::writeShaRecords(i.key(), i.value(), &err);
+        if (n >= 0)
+            logLine(QStringLiteral("[%1] [缓存] current_sha256.json 更新 %2 条: %3")
+                        .arg(nowStr()).arg(n).arg(QDir::toNativeSeparators(i.key())), true);
+        else
+            logLine(QStringLiteral("[%1] [缓存] current_sha256.json 写回失败: %2")
+                        .arg(nowStr()).arg(err), true);
+    }
+}
+
 void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& files,int epoch)
 {
     /*
@@ -1878,6 +1918,8 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
             buildPairsFromExplicitList(epoch);
         }
     }
+
+    writeShaSnapshotsFromScan();
     tBuildMs = stageTimer.restart();
 
     /*

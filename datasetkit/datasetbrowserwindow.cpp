@@ -20,14 +20,17 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QKeyEvent>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
@@ -36,6 +39,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QScreen>
+#include <QSet>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -157,12 +161,12 @@ void DatasetBrowserWindow::buildUi()
     m_filterCombo = new QComboBox;
     m_filterCombo->addItem(QStringLiteral("All images"),
                            int(DatasetGridModel::AllImages));
-    m_filterCombo->addItem(QStringLiteral("Missing caption"),
-                           int(DatasetGridModel::MissingCaptionFilter));
-    m_filterCombo->addItem(QStringLiteral("Empty caption"),
-                           int(DatasetGridModel::EmptyCaptionFilter));
+    m_filterCombo->addItem(QStringLiteral("No caption"),
+                           int(DatasetGridModel::NoCaptionFilter));
     m_filterCombo->addItem(QStringLiteral("Has caption"),
                            int(DatasetGridModel::HasCaptionFilter));
+    m_filterCombo->addItem(QStringLiteral("Caption only"),
+                           int(DatasetGridModel::CaptionOnlyFilter));
     toolsRow->addWidget(m_filterCombo);
 
     m_sortCombo = new QComboBox;
@@ -313,6 +317,27 @@ bool DatasetBrowserWindow::eventFilter(QObject* watched, QEvent* event)
             if (m_grid)
                 m_grid->doItemsLayout();
         });
+    }
+    if (watched == m_grid && event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->matches(QKeySequence::Copy)) {
+            copySelectionToClipboard(false);
+            return true;
+        }
+        if (key->matches(QKeySequence::Cut)) {
+            copySelectionToClipboard(true);
+            return true;
+        }
+        if (key->matches(QKeySequence::Paste)) {
+            pasteClipboard();
+            return true;
+        }
+        if (key->key() == Qt::Key_Delete && key->modifiers() == Qt::NoModifier) {
+            removeSelection();
+            return true;
+        }
+        // Arrow keys stay with QListView: its moveCursor() knows about the
+        // wrapped icon grid, Shift/Ctrl selection and scrolling.
     }
     return LiteWindow::eventFilter(watched, event);
 }
@@ -472,7 +497,9 @@ void DatasetBrowserWindow::refresh()
                                : -1;
     const QString oldPath = m_model->entryAt(currentRow)
                                 ? m_model->entryAt(currentRow)->path
-                                : QString();
+                                : (m_model->captionAt(currentRow)
+                                       ? m_model->captionAt(currentRow)->path
+                                       : QString());
     const int oldRow = firstSelectedRow();
 
     DatasetIndex fresh;
@@ -493,6 +520,8 @@ void DatasetBrowserWindow::refresh()
     QModelIndex restore;
     if (!oldPath.isEmpty())
         restore = m_model->indexForPath(oldPath);
+    if (!restore.isValid() && !oldPath.isEmpty())
+        restore = m_model->indexForCaption(oldPath);
     if (!restore.isValid() && oldRow >= 0 && oldRow < m_model->rowCount())
         restore = m_model->index(oldRow, 0);
     if (restore.isValid()) {
@@ -522,6 +551,8 @@ QStringList DatasetBrowserWindow::visiblePaths() const
     for (int row = 0; row < m_model->rowCount(); ++row) {
         if (const DatasetEntry* entry = m_model->entryAt(row))
             paths.append(entry->path);
+        else if (const DatasetEntry* caption = m_model->captionAt(row))
+            paths.append(caption->path);
     }
     return paths;
 }
@@ -536,6 +567,16 @@ QStringList DatasetBrowserWindow::selectedImagePaths() const
     return paths;
 }
 
+QStringList DatasetBrowserWindow::selectedCaptionPaths() const
+{
+    QStringList paths;
+    const QModelIndexList rows = m_grid->selectionModel()->selectedRows();
+    for (const QModelIndex& row : rows)
+        if (const DatasetEntry* caption = m_model->captionAt(row.row()))
+            paths.append(caption->path);
+    return paths;
+}
+
 QStringList DatasetBrowserWindow::selectedFolderPaths() const
 {
     QStringList paths;
@@ -544,6 +585,290 @@ QStringList DatasetBrowserWindow::selectedFolderPaths() const
         if (const DatasetFolder* folder = m_model->folderAt(row.row()))
             paths.append(folder->path);
     return paths;
+}
+
+void DatasetBrowserWindow::flashStatus(const QString& text)
+{
+    if (!m_status)
+        return;
+    m_status->setText(m_baseStatus + QStringLiteral(" · ") + text);
+    QTimer::singleShot(1800, this, [this] {
+        if (m_status && !m_baseStatus.isEmpty())
+            m_status->setText(m_baseStatus);
+    });
+}
+
+void DatasetBrowserWindow::copySelectionToClipboard(bool cut)
+{
+    const QStringList images = selectedImagePaths();
+    const QStringList captions = selectedCaptionPaths();
+    const QStringList folders = selectedFolderPaths();
+    if (!folders.isEmpty()) {
+        showWarning(this, QStringLiteral("Copy"),
+                    QStringLiteral("Folders cannot be copied or cut here."));
+        return;
+    }
+    if (images.isEmpty() && captions.isEmpty())
+        return;
+
+    QStringList files;
+    for (const QString& imagePath : images)
+        files.append(DatasetGroupOps::groupFilesForImage(imagePath));
+    files.append(captions);
+    files.removeDuplicates();
+    if (files.isEmpty())
+        return;
+
+    m_clipboardImagePaths = images;
+    m_clipboardFiles = files;
+    m_clipboardCut = cut;
+
+    auto* mime = new QMimeData;
+    QList<QUrl> urls;
+    urls.reserve(files.size());
+    for (const QString& file : files)
+        urls.append(QUrl::fromLocalFile(file));
+    mime->setUrls(urls);
+    mime->setData(QStringLiteral("application/x-dataset-forge-clipboard"),
+                  cut ? QByteArrayLiteral("cut") : QByteArrayLiteral("copy"));
+    QApplication::clipboard()->setMimeData(mime);
+    flashStatus(cut ? QStringLiteral("Cut %1 file(s)").arg(files.size())
+                    : QStringLiteral("Copied %1 file(s)").arg(files.size()));
+}
+
+QString DatasetBrowserWindow::pasteTargetFolder(QString* error) const
+{
+    QModelIndexList rows = m_grid->selectionModel()->selectedRows();
+    if (rows.isEmpty() && m_grid->currentIndex().isValid())
+        rows.append(m_grid->currentIndex());
+
+    QStringList folders;
+    QSet<QString> seen;
+    for (const QModelIndex& row : rows) {
+        QString folder;
+        if (const DatasetFolder* folderRow = m_model->folderAt(row.row())) {
+            folder = normalizedPath(folderRow->path);
+        } else if (const DatasetEntry* entry = m_model->entryAt(row.row())) {
+            folder = normalizedPath(QFileInfo(entry->path).absolutePath());
+        } else if (const DatasetEntry* caption = m_model->captionAt(row.row())) {
+            folder = normalizedPath(QFileInfo(caption->path).absolutePath());
+        }
+        if (folder.isEmpty())
+            continue;
+        const QString key = folder.toCaseFolded();
+        if (!seen.contains(key)) {
+            seen.insert(key);
+            folders.append(folder);
+        }
+    }
+    if (folders.size() == 1)
+        return folders.first();
+    if (error) {
+        *error = folders.isEmpty()
+                     ? QStringLiteral("Select a row in the destination folder first.")
+                     : QStringLiteral("Select files from one folder before pasting.");
+    }
+    return {};
+}
+
+void DatasetBrowserWindow::pasteClipboard()
+{
+    if (m_index.root().isEmpty())
+        return;
+    QString targetError;
+    const QString target = pasteTargetFolder(&targetError);
+    if (target.isEmpty()) {
+        if (!targetError.isEmpty())
+            showWarning(this, QStringLiteral("Paste"), targetError);
+        return;
+    }
+
+    const QMimeData* mime = QApplication::clipboard()->mimeData();
+    const bool ours = mime
+                      && mime->hasFormat(
+                          QStringLiteral("application/x-dataset-forge-clipboard"));
+    QStringList imagePaths;
+    QStringList plainFiles;
+    bool cut = false;
+    if (ours) {
+        imagePaths = m_clipboardImagePaths;
+        cut = m_clipboardCut;
+        QSet<QString> imageStems;
+        for (const QString& imagePath : imagePaths) {
+            imageStems.insert(normalizedPath(QFileInfo(imagePath).absolutePath())
+                                  .toCaseFolded()
+                              + QLatin1Char('\x1f')
+                              + stemKeyOf(QFileInfo(imagePath).fileName()));
+        }
+        for (const QString& file : m_clipboardFiles) {
+            if (isImageExtension(QFileInfo(file).suffix()))
+                continue;                       // copied with its group
+            const QString key = normalizedPath(QFileInfo(file).absolutePath())
+                                    .toCaseFolded()
+                                + QLatin1Char('\x1f')
+                                + stemKeyOf(QFileInfo(file).fileName());
+            if (!imageStems.contains(key))
+                plainFiles.append(file);
+        }
+    } else if (mime && mime->hasUrls()) {
+        QStringList urlPaths;
+        for (const QUrl& url : mime->urls()) {
+            if (!url.isLocalFile())
+                continue;
+            const QFileInfo info(url.toLocalFile());
+            if (info.isDir()) {
+                showWarning(this, QStringLiteral("Paste"),
+                            QStringLiteral("Folders cannot be pasted here."));
+                return;
+            }
+            urlPaths.append(info.absoluteFilePath());
+        }
+        QStringList captionPaths;
+        for (const QString& path : urlPaths) {
+            const QString suffix = QFileInfo(path).suffix();
+            if (isImageExtension(suffix))
+                imagePaths.append(path);
+            else if (isCaptionExtension(suffix))
+                captionPaths.append(path);
+            else
+                plainFiles.append(path);
+        }
+        // A caption that belongs to one of the copied images travels with its
+        // group; copying it again would create a stray `_1.txt`.
+        QSet<QString> imageStems;
+        for (const QString& imagePath : imagePaths) {
+            imageStems.insert(normalizedPath(QFileInfo(imagePath).absolutePath())
+                                  .toCaseFolded()
+                              + QLatin1Char('\x1f')
+                              + stemKeyOf(QFileInfo(imagePath).fileName()));
+        }
+        for (const QString& captionPath : captionPaths) {
+            const QString key = normalizedPath(QFileInfo(captionPath).absolutePath())
+                                    .toCaseFolded()
+                                + QLatin1Char('\x1f')
+                                + stemKeyOf(QFileInfo(captionPath).fileName());
+            if (!imageStems.contains(key))
+                plainFiles.append(captionPath);
+        }
+    } else {
+        return;
+    }
+    if (imagePaths.isEmpty() && plainFiles.isEmpty())
+        return;
+
+    QStringList pastedImages;
+    QString error;
+    bool ok = true;
+    int pastedCount = 0;
+    if (cut) {
+        QVector<MoveRequest> requests;
+        requests.reserve(imagePaths.size());
+        for (const QString& imagePath : imagePaths) {
+            MoveRequest request;
+            request.imagePath = imagePath;
+            request.targetDir = target;
+            requests.append(request);
+        }
+        if (!requests.isEmpty()) {
+            const GroupPlan plan = DatasetGroupOps::planMove(
+                m_index.root(), requests, ConflictPolicy::AppendSuffix, &error);
+            if (!plan.groups.isEmpty()) {
+                if (!DatasetGroupOps::apply(plan, nullptr, &error)) {
+                    ok = false;
+                } else {
+                    for (const GroupOperation& group : plan.groups)
+                        pastedImages.append(group.targetImage);
+                    pastedCount += plan.groups.size();
+                }
+            } else if (!error.isEmpty()) {
+                ok = false;
+            }
+            // An empty plan without an error means "already in this folder".
+        }
+        if (ok && !plainFiles.isEmpty()) {
+            for (const QString& file : plainFiles) {
+                const QString name = QFileInfo(file).fileName();
+                QString freeName;
+                for (int attempt = 0; attempt < 10000 && freeName.isEmpty(); ++attempt) {
+                    const QFileInfo info(name);
+                    const QString candidateBase =
+                        attempt == 0 ? info.completeBaseName()
+                                     : QStringLiteral("%1_%2")
+                                           .arg(info.completeBaseName())
+                                           .arg(attempt);
+                    const QString candidate = info.suffix().isEmpty()
+                                                  ? candidateBase
+                                                  : candidateBase + QLatin1Char('.')
+                                                        + info.suffix();
+                    if (!QFileInfo::exists(target + QLatin1Char('/') + candidate))
+                        freeName = candidate;
+                }
+                if (freeName.isEmpty()) {
+                    ok = false;
+                    error = QStringLiteral("Could not find a free name for %1").arg(name);
+                    break;
+                }
+                if (!DatasetGroupOps::moveFileNoReplace(
+                        file, target + QLatin1Char('/') + freeName, &error)) {
+                    ok = false;
+                    break;
+                }
+                ++pastedCount;
+            }
+        }
+        if (ok) {
+            // A cut is consumed by its paste; a second Ctrl+V must not move ghosts.
+            m_clipboardImagePaths.clear();
+            m_clipboardFiles.clear();
+            m_clipboardCut = false;
+        }
+    } else {
+        if (!imagePaths.isEmpty()
+            && !DatasetGroupOps::copyGroupsTo(imagePaths, target, &pastedImages,
+                                              nullptr, &error)) {
+            ok = false;
+        }
+        pastedCount += pastedImages.size();
+        if (ok && !plainFiles.isEmpty()) {
+            QStringList copiedFiles;
+            if (!DatasetGroupOps::copyFilesTo(plainFiles, target, &copiedFiles, &error)) {
+                ok = false;
+            } else {
+                pastedCount += copiedFiles.size();
+            }
+        }
+    }
+
+    if (!ok) {
+        showError(this, cut ? QStringLiteral("Move") : QStringLiteral("Paste"),
+                  error.isEmpty() ? QStringLiteral("The files could not be written.")
+                                  : error);
+        return;
+    }
+
+    refresh();
+    if (!pastedImages.isEmpty()) {
+        QItemSelection selection;
+        QModelIndex first;
+        for (const QString& imagePath : pastedImages) {
+            const QModelIndex index = m_model->indexForPath(imagePath);
+            if (!index.isValid())
+                continue;
+            selection.select(index, index);
+            if (!first.isValid())
+                first = index;
+        }
+        if (first.isValid()) {
+            m_grid->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
+            m_grid->setCurrentIndex(first);
+            m_grid->scrollTo(first, QAbstractItemView::EnsureVisible);
+        }
+    }
+    if (pastedCount == 0)
+        flashStatus(QStringLiteral("Nothing to paste"));
+    else
+        flashStatus(cut ? QStringLiteral("Moved %1 file(s)").arg(pastedCount)
+                        : QStringLiteral("Pasted %1 file(s)").arg(pastedCount));
 }
 
 void DatasetBrowserWindow::syncViewerPlaylist(const QString& keepPath)
@@ -618,6 +943,15 @@ void DatasetBrowserWindow::activateRow(const QModelIndex& index)
         return;
     if (const DatasetFolder* folder = m_model->folderAt(index.row())) {
         activateFolder(*folder);
+        return;
+    }
+    if (const DatasetEntry* caption = m_model->captionAt(index.row())) {
+        ensureViewer();
+        if (!m_viewer)
+            return;
+        m_viewer->setRoot(m_index.root());
+        m_viewer->setMultiSelection({}, {});
+        m_viewer->openTextFile(caption->path, visiblePaths());
         return;
     }
     const DatasetEntry* entry = m_model->entryAt(index.row());
@@ -695,6 +1029,12 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
     QMenu menu(this);
     menu.setStyleSheet(commonui::menuSheet());
 
+    // The cursor row is part of the selection: Remove acts on every selected
+    // row (images, folders and orphan captions), Rename stays single-item.
+    const QModelIndexList selectedRows = m_grid->selectionModel()->selectedRows();
+    const bool bulk = m_grid->selectionModel()->isSelected(index)
+                      && selectedRows.size() > 1;
+
     if (const DatasetFolder* folder = m_model->folderAt(index.row())) {
         QAction* openAction =
             menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/folder-open.svg")),
@@ -702,9 +1042,10 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
         QAction* renameAction =
             menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/pen-line.svg")),
                            QStringLiteral("Rename…"));
-        QAction* removeAction =
-            menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/trash.svg")),
-                           QStringLiteral("Remove"));
+        QAction* removeAction = menu.addAction(
+            svgicon::menuIcon(QStringLiteral(":/common/trash.svg")),
+            bulk ? QStringLiteral("Remove %1 items").arg(selectedRows.size())
+                 : QStringLiteral("Remove"));
         menu.addSeparator();
         QAction* locateAction =
             menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/folder-search.svg")),
@@ -716,10 +1057,51 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
             activateFolder(*folder);
         else if (chosen == renameAction)
             renameFolderEntry(*folder);
-        else if (chosen == removeAction)
-            removePaths({}, {folder->path});
+        else if (chosen == removeAction) {
+            if (bulk)
+                removeSelection();
+            else
+                removePaths({}, {folder->path});
+        }
         else if (chosen == locateAction)
             locateInExplorer(folder->path);
+        return;
+    }
+
+    if (const DatasetEntry* caption = m_model->captionAt(index.row())) {
+        // An orphan caption is a plain text file: no image group to rename or
+        // move with, so only the actions that make sense for a .txt are offered.
+        QAction* openAction =
+            menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/arrow-right.svg")),
+                           QStringLiteral("Open"));
+        QAction* removeAction = menu.addAction(
+            svgicon::menuIcon(QStringLiteral(":/common/trash.svg")),
+            bulk ? QStringLiteral("Remove %1 items").arg(selectedRows.size())
+                 : QStringLiteral("Remove"));
+        menu.addSeparator();
+        QAction* containingAction = nullptr;
+        if (!caption->folder.isEmpty())
+            containingAction = menu.addAction(
+                svgicon::menuIcon(QStringLiteral(":/common/folder-open.svg")),
+                QStringLiteral("Go to containing folder"));
+        QAction* locateAction =
+            menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/folder-search.svg")),
+                           QStringLiteral("Locate in Explorer"));
+        QAction* chosen = menu.exec(m_grid->viewport()->mapToGlobal(pos));
+        if (!chosen)
+            return;
+        if (chosen == openAction)
+            activateRow(index);
+        else if (chosen == removeAction) {
+            if (bulk)
+                removeSelection();
+            else
+                removePaths({}, {caption->path});
+        }
+        else if (chosen == containingAction)
+            openDirectory(QFileInfo(caption->path).absolutePath(), true);
+        else if (chosen == locateAction)
+            locateInExplorer(caption->path);
         return;
     }
 
@@ -727,17 +1109,12 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
     if (!entry)
         return;
 
-    // Multiple selection: the cursor row is part of it, so Move/Remove apply to
-    // the whole selection. Rename stays on the cursor row (single-item).
+    // Move applies to every selected image; Remove to every selected row.
     QStringList moveTargets{entry->path};
-    bool bulk = false;
-    if (m_grid->selectionModel()->isSelected(index)) {
+    if (bulk) {
         const QStringList selected = selectedImagePaths();
-        const int selectedRows = int(m_grid->selectionModel()->selectedRows().size());
-        if (selectedRows > 1) {
-            bulk = true;
+        if (!selected.isEmpty())
             moveTargets = selected;
-        }
     }
 
     QAction* renameAction =
@@ -749,7 +1126,7 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
                                : QStringLiteral("Move…"));
     QAction* removeAction = menu.addAction(
         svgicon::menuIcon(QStringLiteral(":/common/trash.svg")),
-        bulk ? QStringLiteral("Remove %1 images").arg(moveTargets.size())
+        bulk ? QStringLiteral("Remove %1 items").arg(selectedRows.size())
              : QStringLiteral("Remove"));
     menu.addSeparator();
     QAction* containingAction = nullptr;
@@ -882,15 +1259,15 @@ void DatasetBrowserWindow::moveEntries(const QStringList& imagePaths)
 }
 
 void DatasetBrowserWindow::removePaths(const QStringList& imagePaths,
-                                       const QStringList& folderPaths)
+                                       const QStringList& extraPaths)
 {
-    if (imagePaths.isEmpty() && folderPaths.isEmpty())
+    if (imagePaths.isEmpty() && extraPaths.isEmpty())
         return;
 
     QStringList files;
     for (const QString& path : imagePaths)
         files.append(DatasetGroupOps::groupFilesForImage(path));
-    files.append(folderPaths);
+    files.append(extraPaths);
     files.removeDuplicates();
     if (files.isEmpty())
         return;
@@ -905,9 +1282,13 @@ void DatasetBrowserWindow::removePaths(const QStringList& imagePaths,
         }
     }
 
-    QString detail = folderPaths.isEmpty()
-                         ? QString()
-                         : QStringLiteral("Folders are removed with everything inside them.");
+    QString detail;
+    for (const QString& path : extraPaths) {
+        if (QFileInfo(path).isDir()) {
+            detail = QStringLiteral("Folders are removed with everything inside them.");
+            break;
+        }
+    }
     if (m_viewer && m_viewer->isVisible() && m_viewer->tagView()->isDirty()) {
         const QString shown = m_viewer->currentImagePath();
         for (const QString& path : imagePaths) {
@@ -916,7 +1297,7 @@ void DatasetBrowserWindow::removePaths(const QStringList& imagePaths,
                 break;
             }
         }
-        for (const QString& folder : folderPaths) {
+        for (const QString& folder : extraPaths) {
             if (pathIsInside(shown, folder)) {
                 detail += QLatin1String("\nUnsaved tag changes of this image will be discarded.");
                 break;
@@ -976,7 +1357,8 @@ void DatasetBrowserWindow::removePaths(const QStringList& imagePaths,
 
 void DatasetBrowserWindow::removeSelection()
 {
-    removePaths(selectedImagePaths(), selectedFolderPaths());
+    removePaths(selectedImagePaths(),
+                selectedFolderPaths() + selectedCaptionPaths());
 }
 
 void DatasetBrowserWindow::locateInExplorer(const QString& path)
@@ -1053,8 +1435,15 @@ void DatasetBrowserWindow::syncMultiTagSelection()
             m_viewer->setRoot(m_index.root());
             m_viewer->openImage(entry->path, visiblePaths());
         }
+    } else if (m_viewer->showingText()) {
+        // The preview was on an orphan caption's text page. Selecting pictures
+        // brings back the picture + tag column (the multi tag page lives there).
+        const DatasetEntry* entry = m_model->entryAt(m_model->rowForPath(selection.first()));
+        if (entry)
+            m_viewer->openImage(entry->path, visiblePaths());
     }
-    m_viewer->setMultiSelection(selection, allImagePaths());
+    if (m_viewer)
+        m_viewer->setMultiSelection(selection, allImagePaths());
 }
 
 void DatasetBrowserWindow::updateStatus()
@@ -1066,18 +1455,22 @@ void DatasetBrowserWindow::updateStatus()
         return;
     }
     const int visible = m_model->visibleCount();
-    const int total = m_index.imageCount();
-    QString text = QStringLiteral("%1 image(s)").arg(total);
+    const int total = m_model->totalCount();
+    const bool captionOnly = m_model->filter() == DatasetGridModel::CaptionOnlyFilter;
+    QString text = captionOnly ? QStringLiteral("%1 caption(s)").arg(total)
+                               : QStringLiteral("%1 image(s)").arg(total);
     if (visible != total)
         text += QStringLiteral(" · %1 shown").arg(visible);
     if (!m_expanded)
         text += QStringLiteral(" · %1 folder(s)").arg(m_model->folderCount());
-    const int missing = m_index.missingCaptionCount();
-    const int empty = m_index.emptyCaptionCount();
-    if (missing > 0)
-        text += QStringLiteral(" · %1 missing caption").arg(missing);
-    if (empty > 0)
-        text += QStringLiteral(" · %1 empty caption").arg(empty);
+    // Missing and empty captions are one category in the filter and in the
+    // status line: neither one has any caption text to show.
+    const int noCaption = m_index.noCaptionCount();
+    if (noCaption > 0)
+        text += QStringLiteral(" · %1 without caption").arg(noCaption);
+    const int orphan = m_index.orphanCaptionCount();
+    if (orphan > 0)
+        text += QStringLiteral(" · %1 caption only").arg(orphan);
     if (m_issueCount > 0)
         text += QStringLiteral(" · %1 issue(s)%2")
                     .arg(m_issueCount)

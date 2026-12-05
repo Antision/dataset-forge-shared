@@ -98,6 +98,22 @@ public:
     static bool apply(const GroupPlan& plan, QJsonObject* manifest,
                       QString* error = nullptr);
 
+    /**
+     * @brief Copies image groups into `targetDir` without overwriting anything.
+     *
+     * The image keeps its same-stem `.txt`; a taken name gets `_1`, `_2`, ...
+     * for both files together. The batch is all-or-nothing: on any failure the
+     * files already copied by this call are removed again. `copiedImages`
+     * receives the *target* image paths (for selecting the pasted rows).
+     */
+    static bool copyGroupsTo(const QStringList& imagePaths, const QString& targetDir,
+                             QStringList* copiedImages, QStringList* skipped = nullptr,
+                             QString* error = nullptr);
+
+    /// Copies plain files (an orphan .txt, ...) with the same `_1` rule.
+    static bool copyFilesTo(const QStringList& filePaths, const QString& targetDir,
+                            QStringList* copiedFiles, QString* error = nullptr);
+
     /// One file, never overwriting, cross-volume allowed, verified afterwards.
     static bool moveFileNoReplace(const QString& source, const QString& target,
                                   QString* error = nullptr);

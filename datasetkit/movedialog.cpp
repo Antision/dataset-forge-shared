@@ -69,6 +69,13 @@ void MoveDialog::buildUi()
     m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_tree->setUniformRowHeights(true);
     m_tree->setAnimated(false);
+    /*
+     * 目录树只有一列，横向滚动毫无意义；选到三级/更深的目录时，Qt 为了让
+     * 带缩进的 item 整块可见会把横向滚动条往右拉，视图看着像"自己跑偏"。
+     * 直接关掉横向滚动条 + 让唯一一列拉开到视口宽度（长名字自己省略显示）。
+     */
+    m_tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     left->addWidget(m_tree, 1);
 
     auto* folderRow = new QHBoxLayout;

@@ -3,6 +3,7 @@
 #include "datasetmultitagpanel.h"
 
 #include "datasetcaptionsource.h"
+#include "datasettypes.h"
 #include "datasetops.h"
 #include "datasetprompt.h"
 #include "datasetstyle.h"
@@ -26,6 +27,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QStackedWidget>
+#include <QTextEdit>
 #include <QScreen>
 #include <QSet>
 #include <QShortcut>
@@ -75,9 +77,19 @@ void DatasetViewerWindow::buildUi()
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(1);
 
+    m_previewStack = new QStackedWidget;
     m_canvas = new ImageViewCanvas;
     m_canvas->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    body->addWidget(m_canvas, 1);
+    m_previewStack->addWidget(m_canvas);
+
+    // Caption-only items are text files; they get their own page so a .txt never
+    // goes through the image decoder (or the tag editor) at all.
+    m_textView = new QTextEdit;
+    m_textView->setObjectName(QStringLiteral("datasetTextPreview"));
+    m_textView->setReadOnly(true);
+    m_textView->setLineWrapMode(QTextEdit::WidgetWidth);
+    m_previewStack->addWidget(m_textView);
+    body->addWidget(m_previewStack, 1);
 
     m_tagPanel = new QWidget;
     m_tagPanel->setObjectName(QStringLiteral("datasetTagPanel"));
@@ -141,7 +153,9 @@ void DatasetViewerWindow::buildUi()
     sheet += QStringLiteral(
         "#datasetTagPanel{background:#161616;border-left:1px solid #333333;}"
         "#datasetTagPanel[saving=\"true\"]{border:1px solid #00d96d;}"
-        "#datasetButtonBar{background:#1b1b1b;border-top:1px solid #333333;}");
+        "#datasetButtonBar{background:#1b1b1b;border-top:1px solid #333333;}"
+        "#datasetTextPreview{background:#111111;color:#f0f0f0;border:0;"
+        "font-family:Consolas,'Courier New',monospace;font-size:12px;}");
     content->setStyleSheet(sheet);
     setContentWidget(content);
 
@@ -285,8 +299,60 @@ bool DatasetViewerWindow::openImage(const QString& path, const QStringList& play
     positionNextToOwner();
     show();
     liteRaiseOnTop(this);
+    m_previewStack->setCurrentWidget(m_canvas);
+    m_tagPanel->show();
     m_canvas->setImageList(m_playlist, index);
     return true;
+}
+
+bool DatasetViewerWindow::openTextFile(const QString& path, const QStringList& playlist)
+{
+    if (path.isEmpty() || !QFileInfo::exists(path)
+        || !isCaptionExtension(QFileInfo(path).suffix())) {
+        showError(this, QStringLiteral("Open text file"),
+                  QStringLiteral("The text file does not exist anymore:\n%1")
+                      .arg(QDir::toNativeSeparators(path)));
+        return false;
+    }
+    if (path.compare(m_currentPath, Qt::CaseInsensitive) == 0 && showingText()) {
+        positionNextToOwner();
+        show();
+        liteRaiseOnTop(this);
+        return true;
+    }
+    if (!m_currentPath.isEmpty()
+        && path.compare(m_currentPath, Qt::CaseInsensitive) != 0
+        && !confirmDiscard())
+        return false;
+
+    m_playlist.clear();
+    QSet<QString> seen;
+    for (const QString& item : playlist) {
+        const QString absolute = QFileInfo(item).absoluteFilePath();
+        if (seen.contains(absolute.toCaseFolded()))
+            continue;
+        seen.insert(absolute.toCaseFolded());
+        m_playlist.append(absolute);
+    }
+    if (!seen.contains(QFileInfo(path).absoluteFilePath().toCaseFolded()))
+        m_playlist.append(QFileInfo(path).absoluteFilePath());
+    const int index = m_playlist.indexOf(QFileInfo(path).absoluteFilePath());
+
+    // Keep the canvas list in step: arrow-key navigation also works when a
+    // playlist mixes pictures and text files.
+    m_canvas->setImageList(m_playlist, index < 0 ? 0 : index);
+
+    positionNextToOwner();
+    show();
+    liteRaiseOnTop(this);
+    showPathAt(index < 0 ? 0 : index);
+    return true;
+}
+
+bool DatasetViewerWindow::showingText() const
+{
+    return !m_currentPath.isEmpty()
+           && isCaptionExtension(QFileInfo(m_currentPath).suffix());
 }
 
 void DatasetViewerWindow::setPlaylist(const QStringList& playlist, const QString& keepPath)
@@ -318,6 +384,29 @@ void DatasetViewerWindow::setPlaylist(const QStringList& playlist, const QString
     if (index < 0)
         index = 0;
     m_canvas->setImageList(m_playlist, index);
+    showPathAt(index);
+}
+
+void DatasetViewerWindow::showPathAt(int index)
+{
+    if (index < 0 || index >= m_playlist.size())
+        return;
+    const QString path = m_playlist.at(index);
+    if (isCaptionExtension(QFileInfo(path).suffix())) {
+        // A bounded read: a damaged multi-megabyte caption must not hang the UI.
+        m_textView->setPlainText(readTextPrefix(path, 512 * 1024));
+        m_previewStack->setCurrentWidget(m_textView);
+        m_tagPanel->hide();              // no tag column for a text file
+        m_tags->closeCaption();
+        m_captionSource->clear();
+        m_currentPath = path;
+        updateHeader();
+        updateButtons();
+        return;
+    }
+    m_previewStack->setCurrentWidget(m_canvas);
+    m_tagPanel->show();
+    m_canvas->setCurrentIndex(index);
 }
 
 void DatasetViewerWindow::clear()
@@ -326,6 +415,9 @@ void DatasetViewerWindow::clear()
     m_currentPath.clear();
     m_tags->closeCaption();
     m_captionSource->clear();
+    m_textView->clear();
+    m_previewStack->setCurrentWidget(m_canvas);
+    m_tagPanel->show();
     m_canvas->setImageList({});
     updateHeader();
     updateButtons();
@@ -333,6 +425,8 @@ void DatasetViewerWindow::clear()
 
 void DatasetViewerWindow::onCanvasImageChanged(const QString& path)
 {
+    if (isCaptionExtension(QFileInfo(path).suffix()))
+        return;                       // the text page owns this list item
     m_currentPath = path;
     if (path.isEmpty()) {
         m_tags->closeCaption();
@@ -366,7 +460,7 @@ void DatasetViewerWindow::advance(int delta)
         return;
     if (!confirmDiscard())
         return;
-    m_canvas->setCurrentIndex(next);
+    showPathAt(next);
 }
 
 void DatasetViewerWindow::updateHeader()
@@ -377,6 +471,14 @@ void DatasetViewerWindow::updateHeader()
         return;
     }
     const QFileInfo info(m_currentPath);
+    if (showingText()) {
+        // No tag column for an orphan caption: the text *is* the whole item.
+        setWindowTitle(QStringLiteral("%1 — text").arg(info.fileName()));
+        m_status->setText(QStringLiteral("Text file · read-only   ·   %1")
+                              .arg(info.absolutePath().section(QLatin1Char('/'), -1)));
+        m_status->setToolTip(QDir::toNativeSeparators(m_currentPath));
+        return;
+    }
     const int tagCount = m_tags->showing_list ? int(m_tags->showing_list->size()) : 0;
     // The LiteWindow title bar carries the file name; a second header bar would
     // be exactly the double title the user rejected.
@@ -428,6 +530,8 @@ void DatasetViewerWindow::setMultiSelection(const QStringList& selection,const Q
         m_tagStack->setCurrentWidget(m_singleTagsPage);
         return;
     }
+    // A text page hides the tag column; the selection's tag list lives there.
+    m_tagPanel->show();
     if(!m_multiPanel){
         m_multiPanel=new DatasetMultiTagPanel;
         m_multiPanel->setObjectName(QStringLiteral("datasetMultiTagPanel"));
@@ -643,6 +747,8 @@ void DatasetViewerWindow::dropEvent(QDropEvent* event)
         return;
     event->acceptProposedAction();
     m_playlist = images;
+    m_previewStack->setCurrentWidget(m_canvas);
+    m_tagPanel->show();
     m_canvas->setImageList(m_playlist, 0);
     show();
     liteRaiseOnTop(this);

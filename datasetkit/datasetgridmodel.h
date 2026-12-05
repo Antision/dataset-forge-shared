@@ -33,9 +33,15 @@ class DatasetGridModel : public QAbstractListModel
 public:
     enum Filter {
         AllImages,
-        MissingCaptionFilter,
-        EmptyCaptionFilter,
-        HasCaptionFilter
+        /// Missing and empty captions are one category: neither has usable text.
+        NoCaptionFilter,
+        HasCaptionFilter,
+        /// .txt files without a same-stem image in the same folder.
+        CaptionOnlyFilter,
+        // Old names kept as aliases so downstream code keeps compiling; both
+        // now select the merged category.
+        MissingCaptionFilter = NoCaptionFilter,
+        EmptyCaptionFilter = NoCaptionFilter
     };
     enum Sort {
         SortByName,
@@ -45,10 +51,13 @@ public:
     enum CaptionState {
         CaptionPresent = 0,
         CaptionMissing = 1,
-        CaptionEmpty = 2
+        CaptionEmpty = 2,
+        /// The row itself is a caption file, not an image.
+        CaptionOnly = 3
     };
     enum Roles {
         ImageIndexRole = Qt::UserRole + 1,
+        CaptionIndexRole,
         CaptionStateRole,
         RelativePathRole,
         /// True for the full-width divider between two folders.
@@ -84,19 +93,24 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex& index) const override;
 
-    /// Entry shown at `row`, or nullptr (headers and folder cards).
+    /// Image entry shown at `row`, or nullptr (headers, folders, captions).
     const DatasetEntry* entryAt(int row) const;
+    /// Caption entry shown at `row` (Caption only filter), or nullptr.
+    const DatasetEntry* captionAt(int row) const;
     /// Subfolder shown at `row`, or nullptr.
     const DatasetFolder* folderAt(int row) const;
     int imageIndexAt(int row) const;
+    int captionIndexAt(int row) const;
     int folderIndexAt(int row) const;
     bool isHeaderRow(int row) const;
     int rowForPath(const QString& path) const;
+    int rowForCaption(const QString& path) const;
     int rowForFolder(const QString& path) const;
     QModelIndex indexForPath(const QString& path) const;
+    QModelIndex indexForCaption(const QString& path) const;
     QModelIndex indexForFolder(const QString& path) const;
-    /// Image rows only (headers / folder cards excluded).
-    int visibleCount() const { return m_imageRows; }
+    /// Visible image + caption rows (headers / folder cards excluded).
+    int visibleCount() const { return m_imageRows + m_captionRows; }
     int folderCount() const { return m_folderRows; }
     int totalCount() const;
 
@@ -106,12 +120,17 @@ signals:
 private:
     struct Row {
         int imageIndex = -1;
+        int captionIndex = -1;
         int folderIndex = -1;
         QString header;
-        bool isHeader() const { return imageIndex < 0 && folderIndex < 0; }
+        bool isHeader() const
+        {
+            return imageIndex < 0 && captionIndex < 0 && folderIndex < 0;
+        }
     };
 
     bool matchesFilter(const DatasetEntry& entry) const;
+    bool matchesCaptionFilter(const DatasetEntry& caption) const;
     bool matchesSearch(const DatasetEntry& entry) const;
     bool lessThan(const DatasetEntry& a, const DatasetEntry& b) const;
     QString folderLabel(const QString& relativeFolder) const;
@@ -124,6 +143,7 @@ private:
     QString m_search;
     int m_thumbnailSize = 128;
     int m_imageRows = 0;
+    int m_captionRows = 0;
     int m_folderRows = 0;
     QCollator m_collator;
 };

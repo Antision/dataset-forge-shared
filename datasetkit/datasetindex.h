@@ -53,9 +53,17 @@ public:
     int imageCount() const { return m_images.size(); }
     int missingCaptionCount() const;
     int emptyCaptionCount() const;
+    /// Images whose caption is either absent or has no visible text.
+    int noCaptionCount() const { return missingCaptionCount() + emptyCaptionCount(); }
+    /// Captions with no image of the same stem in the same folder.
+    int orphanCaptionCount() const;
+    /// True when this caption has no matching image ("Caption only" filter).
+    bool captionIsOrphan(const DatasetEntry& caption) const;
 
     /// Image at an index of images(), or nullptr.
     const DatasetEntry* imageAt(int index) const;
+    /// Caption at an index of captions(), or nullptr.
+    const DatasetEntry* captionAt(int index) const;
     /// Index of an image path inside images(), or -1.
     int imageIndexForPath(const QString& path) const;
 

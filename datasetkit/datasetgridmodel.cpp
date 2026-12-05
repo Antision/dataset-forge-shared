@@ -79,7 +79,10 @@ void DatasetGridModel::setSort(Sort sort)
 
 int DatasetGridModel::totalCount() const
 {
-    return m_index ? m_index->imageCount() : 0;
+    if (!m_index)
+        return 0;
+    return m_filter == CaptionOnlyFilter ? m_index->orphanCaptionCount()
+                                         : m_index->imageCount();
 }
 
 bool DatasetGridModel::matchesFilter(const DatasetEntry& entry) const
@@ -87,14 +90,22 @@ bool DatasetGridModel::matchesFilter(const DatasetEntry& entry) const
     switch (m_filter) {
     case AllImages:
         return true;
-    case MissingCaptionFilter:
-        return entry.captionPath.isEmpty();
-    case EmptyCaptionFilter:
-        return entry.hasCaption() && entry.captionEmpty;
+    case NoCaptionFilter:
+        // Missing and empty captions used to be two entries in the filter
+        // combo; both mean "there is no caption text to show".
+        return entry.captionPath.isEmpty() || entry.captionEmpty;
     case HasCaptionFilter:
         return entry.hasCaption() && !entry.captionEmpty;
+    case CaptionOnlyFilter:
+        return false;                      // this mode only lists caption files
     }
     return true;
+}
+
+bool DatasetGridModel::matchesCaptionFilter(const DatasetEntry& caption) const
+{
+    return m_filter == CaptionOnlyFilter && m_index
+           && m_index->captionIsOrphan(caption);
 }
 
 bool DatasetGridModel::matchesSearch(const DatasetEntry& entry) const
@@ -142,54 +153,52 @@ void DatasetGridModel::rebuild()
     beginResetModel();
     m_rows.clear();
     m_imageRows = 0;
+    m_captionRows = 0;
     m_folderRows = 0;
     if (m_index) {
         const QVector<DatasetEntry>& images = m_index->images();
-        QVector<int> visible;
-        visible.reserve(images.size());
+        QVector<int> visibleImages;
+        visibleImages.reserve(images.size());
         for (int i = 0; i < images.size(); ++i) {
             const DatasetEntry& entry = images.at(i);
             if (matchesFilter(entry) && matchesSearch(entry))
-                visible.append(i);
+                visibleImages.append(i);
         }
-        std::stable_sort(visible.begin(), visible.end(), [this](int lhs, int rhs) {
+        std::stable_sort(visibleImages.begin(), visibleImages.end(),
+                         [this](int lhs, int rhs) {
             return lessThan(*m_index->imageAt(lhs), *m_index->imageAt(rhs));
         });
 
-        if (!m_index->recursive()) {
-            // Folder cards first, then the images that sit directly here.
-            QVector<int> folders;
-            const QVector<DatasetFolder>& all = m_index->folders();
-            folders.reserve(all.size());
-            for (int i = 0; i < all.size(); ++i)
-                folders.append(i);
-            std::stable_sort(folders.begin(), folders.end(), [this](int lhs, int rhs) {
-                return m_collator.compare(m_index->folders().at(lhs).name,
-                                          m_index->folders().at(rhs).name) < 0;
+        // "Caption only" is a separate list of orphan .txt files, not a second
+        // filter on images: the two kinds of rows never mix in one rebuild.
+        QVector<int> visibleCaptions;
+        if (m_filter == CaptionOnlyFilter) {
+            const QVector<DatasetEntry>& captions = m_index->captions();
+            visibleCaptions.reserve(captions.size());
+            for (int i = 0; i < captions.size(); ++i) {
+                const DatasetEntry& caption = captions.at(i);
+                if (matchesCaptionFilter(caption) && matchesSearch(caption))
+                    visibleCaptions.append(i);
+            }
+            std::stable_sort(visibleCaptions.begin(), visibleCaptions.end(),
+                             [this](int lhs, int rhs) {
+                return lessThan(*m_index->captionAt(lhs), *m_index->captionAt(rhs));
             });
-            for (int folderIndex : folders) {
-                Row row;
-                row.folderIndex = folderIndex;
-                m_rows.append(row);
-                ++m_folderRows;
-            }
-            for (int imageIndex : visible) {
-                Row row;
-                row.imageIndex = imageIndex;
-                m_rows.append(row);
-                ++m_imageRows;
-            }
-        } else {
-            // Group by folder, keep the folder order deterministic.
+        }
+
+        // One grouping rule for both kinds of file, so a caption-only view
+        // keeps the same folder dividers as the picture view.
+        auto appendGrouped = [this](const QVector<DatasetEntry>& all,
+                                    const QVector<int>& visible, bool captions) {
             QHash<QString, QVector<int>> byFolder;
             QStringList order;
-            for (int imageIndex : visible) {
-                const QString folder = images.at(imageIndex).folder;
+            for (int itemIndex : visible) {
+                const QString folder = all.at(itemIndex).folder;
                 if (!byFolder.contains(folder)) {
                     order.append(folder);
                     byFolder.insert(folder, {});
                 }
-                byFolder[folder].append(imageIndex);
+                byFolder[folder].append(itemIndex);
             }
             std::stable_sort(order.begin(), order.end(), [this](const QString& a,
                                                                 const QString& b) {
@@ -205,26 +214,71 @@ void DatasetGridModel::rebuild()
                     header.header = folderLabel(folder);
                     m_rows.append(header);
                 }
-                for (int imageIndex : byFolder.value(folder)) {
+                for (int itemIndex : byFolder.value(folder)) {
                     Row row;
-                    row.imageIndex = imageIndex;
+                    if (captions)
+                        row.captionIndex = itemIndex;
+                    else
+                        row.imageIndex = itemIndex;
                     m_rows.append(row);
-                    ++m_imageRows;
+                    if (captions)
+                        ++m_captionRows;
+                    else
+                        ++m_imageRows;
                 }
             }
+        };
+
+        if (!m_index->recursive()) {
+            // Folder cards first, then the files that sit directly here.
+            QVector<int> folders;
+            const QVector<DatasetFolder>& all = m_index->folders();
+            folders.reserve(all.size());
+            for (int i = 0; i < all.size(); ++i)
+                folders.append(i);
+            std::stable_sort(folders.begin(), folders.end(), [this](int lhs, int rhs) {
+                return m_collator.compare(m_index->folders().at(lhs).name,
+                                          m_index->folders().at(rhs).name) < 0;
+            });
+            for (int folderIndex : folders) {
+                Row row;
+                row.folderIndex = folderIndex;
+                m_rows.append(row);
+                ++m_folderRows;
+            }
+            if (m_filter == CaptionOnlyFilter)
+                appendGrouped(m_index->captions(), visibleCaptions, true);
+            else
+                appendGrouped(images, visibleImages, false);
+        } else if (m_filter == CaptionOnlyFilter) {
+            appendGrouped(m_index->captions(), visibleCaptions, true);
+        } else {
+            appendGrouped(images, visibleImages, false);
         }
     }
     endResetModel();
-    emit countChanged(m_imageRows, totalCount());
+    emit countChanged(visibleCount(), totalCount());
 }
 
 void DatasetGridModel::refreshPath(const QString& path)
 {
-    const int imageIndex = m_index ? m_index->imageIndexForPath(path) : -1;
-    if (imageIndex < 0)
+    if (!m_index)
+        return;
+    const int imageIndex = m_index->imageIndexForPath(path);
+    const QString key = normalizedPath(path).toCaseFolded();
+    int captionIndex = -1;
+    for (int i = 0; i < m_index->captions().size(); ++i) {
+        if (m_index->captions().at(i).path.toCaseFolded() == key) {
+            captionIndex = i;
+            break;
+        }
+    }
+    if (imageIndex < 0 && captionIndex < 0)
         return;
     for (int row = 0; row < m_rows.size(); ++row) {
-        if (m_rows.at(row).imageIndex == imageIndex) {
+        const Row& candidate = m_rows.at(row);
+        if ((imageIndex >= 0 && candidate.imageIndex == imageIndex)
+            || (captionIndex >= 0 && candidate.captionIndex == captionIndex)) {
             emit dataChanged(index(row, 0), index(row, 0));
             return;
         }
@@ -243,6 +297,20 @@ int DatasetGridModel::imageIndexAt(int row) const
     if (row < 0 || row >= m_rows.size())
         return -1;
     return m_rows.at(row).imageIndex;
+}
+
+int DatasetGridModel::captionIndexAt(int row) const
+{
+    if (row < 0 || row >= m_rows.size())
+        return -1;
+    return m_rows.at(row).captionIndex;
+}
+
+const DatasetEntry* DatasetGridModel::captionAt(int row) const
+{
+    if (!m_index)
+        return nullptr;
+    return m_index->captionAt(captionIndexAt(row));
 }
 
 int DatasetGridModel::folderIndexAt(int row) const
@@ -285,6 +353,26 @@ int DatasetGridModel::rowForPath(const QString& path) const
     return -1;
 }
 
+int DatasetGridModel::rowForCaption(const QString& path) const
+{
+    if (!m_index)
+        return -1;
+    const QString key = normalizedPath(path).toCaseFolded();
+    int captionIndex = -1;
+    for (int i = 0; i < m_index->captions().size(); ++i) {
+        if (m_index->captions().at(i).path.toCaseFolded() == key) {
+            captionIndex = i;
+            break;
+        }
+    }
+    if (captionIndex < 0)
+        return -1;
+    for (int row = 0; row < m_rows.size(); ++row)
+        if (m_rows.at(row).captionIndex == captionIndex)
+            return row;
+    return -1;
+}
+
 int DatasetGridModel::rowForFolder(const QString& path) const
 {
     if (!m_index)
@@ -301,6 +389,12 @@ int DatasetGridModel::rowForFolder(const QString& path) const
 QModelIndex DatasetGridModel::indexForPath(const QString& path) const
 {
     const int row = rowForPath(path);
+    return row >= 0 ? index(row, 0) : QModelIndex();
+}
+
+QModelIndex DatasetGridModel::indexForCaption(const QString& path) const
+{
+    const int row = rowForCaption(path);
     return row >= 0 ? index(row, 0) : QModelIndex();
 }
 
@@ -342,6 +436,23 @@ QVariant DatasetGridModel::data(const QModelIndex& index, int role) const
             return folder->path;
         case RelativePathRole:
             return folder->relPath;
+        default:
+            return QVariant();
+        }
+    }
+
+    if (const DatasetEntry* caption = captionAt(index.row())) {
+        switch (role) {
+        case Qt::DisplayRole:
+            return caption->name;
+        case Qt::ToolTipRole:
+            return QDir::toNativeSeparators(caption->relPath);
+        case CaptionIndexRole:
+            return row.captionIndex;
+        case RelativePathRole:
+            return caption->relPath;
+        case CaptionStateRole:
+            return CaptionOnly;
         default:
             return QVariant();
         }

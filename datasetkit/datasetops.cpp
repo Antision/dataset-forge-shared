@@ -134,6 +134,40 @@ bool pathFits(const QString& path, QString* reason)
     return false;
 }
 
+/// QFile::copy() plus a size check; a half-written target is removed again so a
+/// failed paste never leaves a truncated picture behind.
+bool copyFileVerified(const QString& source, const QString& target, QString* error)
+{
+    const QFileInfo sourceInfo(source);
+    if (!sourceInfo.exists() || !sourceInfo.isFile()) {
+        if (error)
+            *error = QStringLiteral("Source does not exist: %1")
+                         .arg(QDir::toNativeSeparators(source));
+        return false;
+    }
+    if (QFileInfo::exists(target)) {
+        if (error)
+            *error = QStringLiteral("Target already exists: %1")
+                         .arg(QDir::toNativeSeparators(target));
+        return false;
+    }
+    if (!QFile::copy(source, target)) {
+        if (error)
+            *error = QStringLiteral("Could not copy %1 to %2")
+                         .arg(QDir::toNativeSeparators(source),
+                              QDir::toNativeSeparators(target));
+        return false;
+    }
+    const QFileInfo targetInfo(target);
+    if (targetInfo.exists() && targetInfo.size() == sourceInfo.size())
+        return true;
+    QFile::remove(target);
+    if (error)
+        *error = QStringLiteral("Verification failed after copying %1")
+                     .arg(QDir::toNativeSeparators(source));
+    return false;
+}
+
 /// Builds one group, resolving target-name conflicts according to `policy`.
 bool buildGroup(const QString& imagePath, const QString& captionPath,
                 const QString& requestedBase, const QString& requestedSuffix,
@@ -609,6 +643,217 @@ bool DatasetGroupOps::moveFileNoReplace(const QString& source, const QString& ta
                               QDir::toNativeSeparators(target));
         return false;
     }
+    return true;
+}
+
+bool DatasetGroupOps::copyGroupsTo(const QStringList& imagePaths, const QString& targetDir,
+                                   QStringList* copiedImages, QStringList* skipped,
+                                   QString* error)
+{
+    const QFileInfo targetInfo(QDir::cleanPath(QDir::fromNativeSeparators(targetDir)));
+    if (!targetInfo.exists() || !targetInfo.isDir()) {
+        if (error)
+            *error = QStringLiteral("Target folder does not exist: %1")
+                         .arg(QDir::toNativeSeparators(targetDir));
+        return false;
+    }
+
+    QStringList unique;
+    QSet<QString> seen;
+    for (const QString& path : imagePaths) {
+        const QString absolute = QFileInfo(path).absoluteFilePath();
+        const QString key = absolute.toCaseFolded();
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        unique.append(absolute);
+    }
+    if (unique.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("No image was selected");
+        return false;
+    }
+    if (unique.size() > kMaxGroupsPerBatch) {
+        if (error)
+            *error = QStringLiteral("Only %1 groups can be copied at once")
+                         .arg(kMaxGroupsPerBatch);
+        return false;
+    }
+
+    QStringList copiedTargets;
+    QStringList copiedFiles;
+    QSet<QString> planned;
+    const QString dir = targetInfo.absoluteFilePath();
+    auto rollback = [&copiedFiles] {
+        for (const QString& file : copiedFiles)
+            if (QFileInfo::exists(file))
+                QFile::remove(file);
+    };
+
+    for (const QString& imagePath : unique) {
+        const QFileInfo image(imagePath);
+        if (!image.exists() || !image.isFile()) {
+            rollback();
+            if (error)
+                *error = QStringLiteral("Image does not exist: %1")
+                             .arg(QDir::toNativeSeparators(imagePath));
+            return false;
+        }
+        const QStringList captions = captionFilesFor(imagePath);
+        if (captions.size() > 1 && skipped)
+            skipped->append(QStringLiteral("%1 has %2 captions; only %3 is copied")
+                                .arg(image.fileName())
+                                .arg(captions.size())
+                                .arg(QFileInfo(captions.first()).fileName()));
+        const QString caption = captions.isEmpty() ? QString() : captions.first();
+        const QString base = image.completeBaseName();
+        const QString suffix = image.suffix();
+
+        QString targetImage;
+        QString targetCaption;
+        for (int attempt = 0; attempt < 10000; ++attempt) {
+            const QString candidate =
+                attempt == 0 ? base : QStringLiteral("%1_%2").arg(base).arg(attempt);
+            const QString candidateImage = joinPath(dir, withSuffix(candidate, suffix));
+            const QString candidateCaption =
+                caption.isEmpty() ? QString()
+                                  : joinPath(dir, candidate + QStringLiteral(".txt"));
+            if (!pathFits(candidateImage, nullptr))
+                continue;
+            if (!candidateCaption.isEmpty() && !pathFits(candidateCaption, nullptr))
+                continue;
+            if (planned.contains(QDir::cleanPath(candidateImage).toCaseFolded()))
+                continue;
+            if (!candidateCaption.isEmpty()
+                && planned.contains(QDir::cleanPath(candidateCaption).toCaseFolded()))
+                continue;
+            if (QFileInfo::exists(candidateImage))
+                continue;
+            if (!candidateCaption.isEmpty() && QFileInfo::exists(candidateCaption))
+                continue;
+            targetImage = candidateImage;
+            targetCaption = candidateCaption;
+            break;
+        }
+        if (targetImage.isEmpty()) {
+            rollback();
+            if (error)
+                *error = QStringLiteral("Could not find a free name for %1")
+                             .arg(QDir::toNativeSeparators(imagePath));
+            return false;
+        }
+
+        QString copyError;
+        if (!copyFileVerified(imagePath, targetImage, &copyError)) {
+            rollback();
+            if (error)
+                *error = copyError;
+            return false;
+        }
+        copiedFiles.append(targetImage);
+        planned.insert(QDir::cleanPath(targetImage).toCaseFolded());
+        if (!targetCaption.isEmpty()) {
+            if (!copyFileVerified(caption, targetCaption, &copyError)) {
+                rollback();
+                if (error)
+                    *error = copyError;
+                return false;
+            }
+            copiedFiles.append(targetCaption);
+            planned.insert(QDir::cleanPath(targetCaption).toCaseFolded());
+        }
+        copiedTargets.append(targetImage);
+    }
+
+    if (copiedImages)
+        *copiedImages = copiedTargets;
+    return true;
+}
+
+bool DatasetGroupOps::copyFilesTo(const QStringList& filePaths, const QString& targetDir,
+                                  QStringList* copiedFiles, QString* error)
+{
+    const QFileInfo targetInfo(QDir::cleanPath(QDir::fromNativeSeparators(targetDir)));
+    if (!targetInfo.exists() || !targetInfo.isDir()) {
+        if (error)
+            *error = QStringLiteral("Target folder does not exist: %1")
+                         .arg(QDir::toNativeSeparators(targetDir));
+        return false;
+    }
+
+    QStringList unique;
+    QSet<QString> seen;
+    for (const QString& path : filePaths) {
+        const QString absolute = QFileInfo(path).absoluteFilePath();
+        const QString key = absolute.toCaseFolded();
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        unique.append(absolute);
+    }
+    if (unique.isEmpty())
+        return true;
+    if (unique.size() > kMaxGroupsPerBatch) {
+        if (error)
+            *error = QStringLiteral("Only %1 files can be copied at once")
+                         .arg(kMaxGroupsPerBatch);
+        return false;
+    }
+
+    QStringList written;
+    QSet<QString> planned;
+    const QString dir = targetInfo.absoluteFilePath();
+    auto rollback = [&written] {
+        for (const QString& file : written)
+            if (QFileInfo::exists(file))
+                QFile::remove(file);
+    };
+
+    for (const QString& filePath : unique) {
+        const QFileInfo file(filePath);
+        if (!file.exists() || !file.isFile()) {
+            rollback();
+            if (error)
+                *error = QStringLiteral("File does not exist: %1")
+                             .arg(QDir::toNativeSeparators(filePath));
+            return false;
+        }
+        const QString base = file.completeBaseName();
+        const QString suffix = file.suffix();
+        QString target;
+        for (int attempt = 0; attempt < 10000; ++attempt) {
+            const QString candidate =
+                attempt == 0 ? base : QStringLiteral("%1_%2").arg(base).arg(attempt);
+            const QString candidatePath = joinPath(dir, withSuffix(candidate, suffix));
+            if (!pathFits(candidatePath, nullptr))
+                continue;
+            if (planned.contains(QDir::cleanPath(candidatePath).toCaseFolded()))
+                continue;
+            if (QFileInfo::exists(candidatePath))
+                continue;
+            target = candidatePath;
+            break;
+        }
+        if (target.isEmpty()) {
+            rollback();
+            if (error)
+                *error = QStringLiteral("Could not find a free name for %1")
+                             .arg(QDir::toNativeSeparators(filePath));
+            return false;
+        }
+        QString copyError;
+        if (!copyFileVerified(filePath, target, &copyError)) {
+            rollback();
+            if (error)
+                *error = copyError;
+            return false;
+        }
+        written.append(target);
+        planned.insert(QDir::cleanPath(target).toCaseFolded());
+    }
+
+    if (copiedFiles)
+        *copiedFiles = written;
     return true;
 }
 

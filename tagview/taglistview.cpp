@@ -56,6 +56,29 @@ void TagListView::selectAllRows()
         this->selectAll();
 }
 
+void TagListView::moveCurrentRow(int delta)
+{
+    if(!this||!m_model||m_model->rowCount()<=0)
+        return;
+    const QModelIndex current=this->currentIndex();
+    if(!current.isValid()){
+        // Nothing is current yet: the first arrow press lands on an end row.
+        const int row=delta>0?0:m_model->rowCount()-1;
+        const QModelIndex index=m_model->index(row,0);
+        this->setCurrentIndex(index);
+        this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        this->scrollTo(index,QAbstractItemView::EnsureVisible);
+        return;
+    }
+    const int row=qBound(0,current.row()+delta,m_model->rowCount()-1);
+    if(row==current.row())
+        return;                             // already at that end
+    const QModelIndex index=m_model->index(row,0);
+    this->setCurrentIndex(index);
+    this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+    this->scrollTo(index,QAbstractItemView::EnsureVisible);
+}
+
 // --------------------------------------------------------------- selection
 
 void TagListView::setSelectCurrentCore(std::shared_ptr<teTag> core,bool ifclear)
@@ -363,6 +386,11 @@ void TagListView::keyPressEvent(QKeyEvent *event) {
         tagErase();
         if(this)
             this->setFocus();
+    } else if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
+        // ↑ / ↓ walk the list. The base handler is never called (this override
+        // does not delegate), so without this the arrows did nothing at all.
+        moveCurrentRow(event->key() == Qt::Key_Up ? -1 : 1);
+        event->accept();
     } else if (event->key() == Qt::Key_Enter||event->key() == Qt::Key_Return) {
         tagEditCore(currentCore());
     } else if ((event->key() == Qt::Key_E && event->modifiers() == Qt::ControlModifier)||event->key() == Qt::Key_F2) {

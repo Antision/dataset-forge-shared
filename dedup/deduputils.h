@@ -47,6 +47,49 @@ void computeSHA256(const QByteArray &data, char *outRaw32);
 QString sha256ToHex(const char *raw32);
 /* 计算文件的SHA-256并返回“文件内容指纹”;读取失败时返回全0摘要,outOk(可选)表示是否成功 */
 QByteArray fileSHA256(const QString &path, bool *outOk = nullptr);
+
+/* ------------------------------------------------------------------ */
+/* current_sha256.json:下载器维护的"当前目录 SHA 清单"                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 一条来自 current_sha256.json 的记录。
+ * 它只有 SHA(没有 pHash/ORB),所以只能省掉"算 SHA"这一步,
+ * 需要视觉特征的流程仍然要自己算 —— 别把它当 tscch 用。
+ */
+struct ShaRecordEntry {
+    qint64     size    = -1;
+    qint64     mtimeMs = -1;
+    QByteArray sha256;            // 32 字节原始摘要
+};
+
+/*
+ * 沿 roots 各自的父链(最多 3 层,和 tscch 的查找规则一致)收集
+ * current_sha256.json,合并成一张 "绝对路径(小写、正斜杠) -> 记录" 的表。
+ * 同一个路径出现多次时,以离 root 更近(先找到)的那份为准。
+ */
+QHash<QString, ShaRecordEntry> loadShaRecords(const QStringList &roots);
+
+/* 写回 current_sha256.json 的一条(relPath 相对 root,统一 '/') */
+struct ShaWriteItem {
+    QString        relPath;
+    ShaRecordEntry rec;
+};
+
+/*
+ * 把一批 SHA 记录合并写进 <root>/current_sha256.json(只增/更新,不删)。
+ * 去重窗口算完 SHA 后调用,让下次 binary/import dedupe 少读盘。
+ * 返回写入/更新的条数;失败返回 -1 并写 outErr。
+ */
+int writeShaRecords(const QString &root, const QVector<ShaWriteItem> &items,
+                    QString *outErr = nullptr);
+
+/* 路径规范化键(小写 + 正斜杠 + 去掉 ./ 与重复分隔符) */
+QString shaRecordKey(const QString &absPath);
+
+/* 命中且 size/mtime 都对得上 -> 返回 true 并写出摘要 */
+bool shaRecordFor(const QHash<QString, ShaRecordEntry> &table, const QString &absPath,
+                  qint64 size, qint64 mtimeMs, QByteArray *outSha);
 /* 便捷判断:两个32字节摘要是否相同 */
 inline bool sameSHA256(const char *a, const char *b) { return std::memcmp(a, b, 32) == 0; }
 
