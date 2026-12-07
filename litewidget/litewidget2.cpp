@@ -48,6 +48,15 @@ LiteWidget2::LiteWidget2(QWidget* parent)
     m_content->setObjectName(QStringLiteral("litewidget2Content"));
     m_content->setAutoFillBackground(false);
 
+    /*
+     * 内容面板的统一底色(见 kPanelColor)。规则写在窗口上、按 objectName
+     * 选中面板:消费方的 setupUi(contentWidget()) 不改名字,面板默认就是这一种
+     * 深色;面板自己的样式表仍然可以覆盖。以前没这条规则时,面板不画底,
+     * 宿主的 `QWidget{background: rgb(15,31,23)}` 会直接漏进来。
+     */
+    setStyleSheet(QStringLiteral(
+        "QWidget#litewidget2Content { background-color: rgb(14, 14, 14); }"));
+
     m_closeButton = new WindowGlyphButton(WindowGlyphButton::Glyph::Close, this);
     m_toggleButton = new WindowGlyphButton(WindowGlyphButton::Glyph::Restore, this);
     m_minimizeButton = new WindowGlyphButton(WindowGlyphButton::Glyph::Minimize, this);
@@ -278,11 +287,14 @@ void LiteWidget2::paintEvent(QPaintEvent* event)
     // 三层填充:浅灰外框 → 条灰内框 → body。不用描边,所以 150%/200% 缩放下
     // 四条边的粗细一致(描边会被摊到两个设备像素上,上边框看着就细一半)。
     const QRectF outer = QRectF(rect());
+    // 任务进行中:内框(标题条那一圈)和玻璃层都换成暗绿。
+    const QColor& strip = m_busy ? litewidget2::kStripColorBusy
+                                 : litewidget2::kStripColor;
 
     // 内缩量按"垂直于边"算,cos^2 过渡段才和直边一样宽。
     painter.fillPath(litewidget2::outlinePath(outer, m_maximized, 0), kOutlineColor);   // 1
     painter.fillPath(litewidget2::outlinePath(outer, m_maximized, litewidget2::kStroke),
-                     kStripColor);                                                     // 2
+                     strip);                                                           // 2
     painter.fillPath(litewidget2::bodyPath(outer, kContentInset, !m_maximized), kBodyColor); // 3
 
     // 4. 玻璃标题栏:把顶部这一条(平的 + cos² 过渡)的像素**换成**半透明色。
@@ -294,7 +306,8 @@ void LiteWidget2::paintEvent(QPaintEvent* event)
                         Qt::IntersectClip);
     painter.setCompositionMode(QPainter::CompositionMode_Source);
     painter.fillRect(QRectF(0, 0, outer.width(), litewidget2::kStripHeight),
-                     litewidget2::kStripGlassColor);
+                     m_busy ? litewidget2::kStripGlassColorBusy
+                            : litewidget2::kStripGlassColor);
     painter.restore();
 
     // 5. 标题直接画在凸起条的拖拽区上。LiteWidget2 没有整宽的标题栏,再让宿主
@@ -412,6 +425,7 @@ void LiteWidget2::mouseReleaseEvent(QMouseEvent* event)
         m_resizing = false;
         m_resizeEdges = EdgeNone;
         updateResizeCursor(EdgeNone);
+        applyResizeSnapOnRelease();
         event->accept();
         return;
     }
@@ -499,6 +513,14 @@ void LiteWidget2::setMaximizedFlag(bool on)
             setGeometry(restored);
         updateChrome();
     }
+}
+
+void LiteWidget2::setBusy(bool on)
+{
+    if (m_busy == on)
+        return;
+    m_busy = on;
+    update();
 }
 
 void LiteWidget2::applyMaximized(bool on, const QRect& available)
@@ -594,12 +616,35 @@ void LiteWidget2::beginResize(int edges, const QPoint& global)
     m_resizeEdges = edges;
     m_resizeStartGeometry = geometry();
     m_resizeStartGlobal = global;
+    m_resizeSnapTarget = QRect();
 }
 
 void LiteWidget2::performResize(const QPoint& global)
 {
     if (!m_resizing)
         return;
+
+    /*
+     * 拖 body 顶边拉高度、一路拉到屏幕顶端 = 竖向最大化(普通窗口的行为):
+     * 宽度和左边保持不动,高度铺满工作区;拖动中只显示预览,松开才落位。
+     * 只有纯顶边(不含左右角)才吸附,角上拉是改宽度的操作。
+     */
+    if (m_resizeEdges == EdgeTop) {
+        QScreen* screen = QGuiApplication::screenAt(global);
+        if (screen && windowsnap::atTopEdge(global, screen, kSnapDistance)) {
+            const QRect available = screen->availableGeometry();
+            m_resizeSnapTarget = QRect(m_resizeStartGeometry.x(), available.top(),
+                                       m_resizeStartGeometry.width(), available.height());
+            if (!m_snapPreview)
+                m_snapPreview = new windowsnap::Preview(this);
+            m_snapPreview->showFor(m_resizeSnapTarget);
+            return;
+        }
+        if (m_snapPreview)
+            m_snapPreview->hideNow();
+        m_resizeSnapTarget = QRect();
+    }
+
     const QPoint delta = global - m_resizeStartGlobal;
     QRect rect = m_resizeStartGeometry;
     const int minWidth = minimumWidth();
@@ -616,6 +661,20 @@ void LiteWidget2::performResize(const QPoint& global)
 
     if (rect != geometry())
         setGeometry(rect);
+}
+
+/*
+ * 拉高度到屏幕顶端后的落位:松开鼠标时如果吸附目标还有效,就竖向最大化
+ * (宽度/左边保持不动,高度铺满工作区),并清掉预览。
+ */
+void LiteWidget2::applyResizeSnapOnRelease()
+{
+    if (m_snapPreview)
+        m_snapPreview->hideNow();
+    if (m_resizeSnapTarget.isValid()) {
+        setGeometry(m_resizeSnapTarget);
+        m_resizeSnapTarget = QRect();
+    }
 }
 
 bool LiteWidget2::eventFilter(QObject* watched, QEvent* event)
@@ -667,6 +726,7 @@ bool LiteWidget2::eventFilter(QObject* watched, QEvent* event)
                 m_resizing = false;
                 m_resizeEdges = EdgeNone;
                 updateResizeCursor(EdgeNone);
+                applyResizeSnapOnRelease();
                 event->accept();
                 return true;
             }

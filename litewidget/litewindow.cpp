@@ -50,6 +50,16 @@ LiteWindow::LiteWindow(QWidget* parent)
     m_content->setObjectName(QStringLiteral("litewindowContent"));
     m_content->setAutoFillBackground(false);
 
+    /*
+     * 内容面板的统一底色。规则写在窗口上、按 objectName 选中内容面板:
+     * 消费方的 ui->setupUi(contentWidget()) 不会改掉这个名字,面板因此默认
+     * 就是 kPanelColor;面板自己带样式表时(QSS 优先级按"自己的表更高")
+     * 仍然可以覆盖。没这条规则时面板不画底,直接透出宿主窗口的 QSS ——
+     * 主窗口那把 `QWidget{background: rgb(15,31,23)}` 就是这么漏进日志窗口的。
+     */
+    setStyleSheet(QStringLiteral(
+        "QWidget#litewindowContent { background-color: rgb(14, 14, 14); }"));
+
     m_closeButton = new WindowGlyphButton(WindowGlyphButton::Glyph::Close, this);
     m_toggleButton = new WindowGlyphButton(WindowGlyphButton::Glyph::Maximize, this);
     m_minimizeButton = new WindowGlyphButton(WindowGlyphButton::Glyph::Minimize, this);
@@ -221,8 +231,11 @@ void LiteWindow::paintEvent(QPaintEvent* event)
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     // 三层填充:浅灰外框 → 条灰内框 → body,和 LiteWidget2 同一套。
+    // 任务进行中时,内框(也就是标题栏那一条)换成暗绿色。
+    const QColor& strip = m_busy ? litewidget2::kStripColorBusy
+                                 : litewidget2::kStripColor;
     painter.fillPath(silhouette(0), litewidget2::kOutlineColor);
-    painter.fillPath(silhouette(litewidget2::kStroke), litewidget2::kStripColor);
+    painter.fillPath(silhouette(litewidget2::kStroke), strip);
     painter.fillPath(litewidget2::bodyPath(QRectF(rect()), litewidget2::kContentInset, false),
                      litewidget2::kBodyColor);
 
@@ -390,6 +403,14 @@ void LiteWindow::setMaximizedFlag(bool on)
     }
 }
 
+void LiteWindow::setBusy(bool on)
+{
+    if (m_busy == on)
+        return;
+    m_busy = on;
+    update();
+}
+
 void LiteWindow::applyMaximized(bool on, const QRect& available)
 {
     if (on) {
@@ -500,12 +521,35 @@ void LiteWindow::beginResize(int edges, const QPoint& global)
     m_resizeEdges = edges;
     m_resizeStartGeometry = geometry();
     m_resizeStartGlobal = global;
+    m_resizeSnapTarget = QRect();
 }
 
 void LiteWindow::performResize(const QPoint& global)
 {
     if (!m_resizing)
         return;
+
+    /*
+     * 拖上边拉高度,光标一路拉到屏幕顶端 = 竖向最大化(普通窗口都这样):
+     * 宽度和左边不动,高度铺满工作区。这里只显示预览,松开鼠标才落位。
+     * 拖回来离开顶边就取消。
+     */
+    if (m_resizeEdges == EdgeTop) {
+        QScreen* screen = QGuiApplication::screenAt(global);
+        if (screen && windowsnap::atTopEdge(global, screen, kSnapDistance)) {
+            const QRect available = screen->availableGeometry();
+            m_resizeSnapTarget = QRect(m_resizeStartGeometry.x(), available.top(),
+                                       m_resizeStartGeometry.width(), available.height());
+            if (!m_snapPreview)
+                m_snapPreview = new windowsnap::Preview(this);
+            m_snapPreview->showFor(m_resizeSnapTarget);
+            return;
+        }
+        if (m_snapPreview)
+            m_snapPreview->hideNow();
+        m_resizeSnapTarget = QRect();
+    }
+
     const QPoint delta = global - m_resizeStartGlobal;
     QRect rect = m_resizeStartGeometry;
     const int minWidth = minimumWidth();
@@ -605,6 +649,13 @@ void LiteWindow::mouseReleaseEvent(QMouseEvent* event)
         m_resizing = false;
         m_resizeEdges = EdgeNone;
         updateResizeCursor(EdgeNone);
+        if (m_snapPreview)
+            m_snapPreview->hideNow();
+        if (m_resizeSnapTarget.isValid()) {
+            // 拉高度拉到屏幕顶端:松开这一刻竖向最大化(宽度/左边保持不动)。
+            setGeometry(m_resizeSnapTarget);
+            m_resizeSnapTarget = QRect();
+        }
         event->accept();
         return;
     }

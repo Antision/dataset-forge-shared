@@ -251,12 +251,47 @@ static const int kPixelDiffMaxSerialRetries = 60;
 static const qint64 kPixelDiffRepairBudgetMs = 20000;
 
 ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
-    : QWidget(parent)
+    : LiteWindow(parent)
 {
-    ui.setupUi(this);
-    // in ctor after ui.setupUi(this);
+    /*
+     * .ui 装到 LiteWindow 的内容面板(整宽标题栏下面那块)。
+     *
+     * 面板必须先改名为 "ImageDeduplicateWindow":.ui 里 A/B 侧提示色的规则是
+     * QWidget#ImageDeduplicateWindow[abSide="A|B"],按 objectName 选中窗口自己。
+     * setupUi(contentWidget()) 时面板已经有名字("litewindowContent"),
+     * uic 不会改名,那条规则就永远匹配不上 —— 面板会退回默认底色。
+     */
+    contentWidget()->setObjectName(QStringLiteral("ImageDeduplicateWindow"));
+    ui.setupUi(contentWidget());
+    /*
+     * uic 的 setupUi() 末尾会对"传入的那个 widget"调 connectSlotsByName ——
+     * 现在传的是 contentWidget(),而 on_btn_xxx_clicked 这些槽全在窗口类上,
+     * 面板上没有,于是所有按钮的自动连接都断了(按钮能按、点了没反应)。
+     * 这里补一次,让自动槽在真正的窗口对象上找。
+     */
+    QMetaObject::connectSlotsByName(this);
+    // in ctor after ui.setupUi(...)
     setFocusPolicy(Qt::StrongFocus);
     ::dedupenv::enableDarkTitleBar((void*)winId());//暗色模式
+    setWindowTitle(QStringLiteral("image deduplicate"));
+    // 首次显示按 sizeHint(.ui 设计尺寸)定大小;之后由 geometryKey 记住用户摆的位置
+    resize(1346, 781);
+
+    /*
+     * LiteWindow 的关闭按钮不走 closeEvent(hide + emit closed):
+     * 会话收尾必须一起挂到 closed() 上,否则用户点 X 时"执行计划 / 结束这一轮"
+     * 全都不会发生。KeepOpen 时把窗口重新 show() 出来。
+     */
+    connect(this, &LiteWindow::closed, this, [this]() {
+        if (m_closeSequenceDone) {       // closeEvent 那条路已经收过尾了
+            m_closeSequenceDone = false;
+            return;
+        }
+        if (!runCloseSequence()) {
+            show();
+            raise();
+        }
+    });
 
     m_pixelThreadPool = new QThreadPool(this);
     int ideal = QThread::idealThreadCount();
@@ -322,8 +357,18 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
 
     ui.lb_path_a->installEventFilter(this);
     ui.lb_path_b->installEventFilter(this);
-    // 只读日志框会吃掉 ←/→(见 eventFilter),这里接上让 previous/next 始终可用
-    if (ui.pte_log) ui.pte_log->installEventFilter(this);
+    /*
+     * Qt6 的 windowsvista 样式下,QPlainTextEdit 自己的 stylesheet(.ui 里那条
+     * `background-color: rgb(18,15,25)`)只作用到外框,画文字的 viewport 是它
+     * 内部的独立 QWidget,不吃父控件的 stylesheet / palette —— 结果就是日志框
+     * 一片白底白字。实测(见 build/_probe_logbg.cpp):只有把 stylesheet 直接
+     * 设在 viewport() 上,文字区才会真正变深色。
+     */
+    if (ui.pte_log) {
+        auto *vp = ui.pte_log->viewport();
+        vp->setStyleSheet(QStringLiteral(
+            "QWidget { background-color: rgb(18, 15, 25); color: rgb(255, 255, 255); }"));
+    }
     /* 大图控件的过滤器:导航键(Ctrl+A / ← / →)必须和焦点无关,见 handleNavigationShortcut */
     if (m_display) m_display->installEventFilter(this);
 
@@ -626,6 +671,22 @@ void ImageDeduplicateWindow::selectAllPairsInList()
 
 void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
 {
+    if (m_closeSequenceDone) {
+        ev->accept();
+        return;
+    }
+    if (!runCloseSequence()) {
+        ev->ignore();
+        return;
+    }
+    m_closeSequenceDone = true;
+    // accept 之后 LiteWindow::closeEvent 会再发一次 closed() —— 那边看到
+    // m_closeSequenceDone 就直接返回,不会把收尾跑两遍。
+    LiteWindow::closeEvent(ev);
+}
+
+bool ImageDeduplicateWindow::runCloseSequence()
+{
     /*
      * ===== 关窗 = 本轮会话结束:立刻让批量 pix diff 收手 =====
      *
@@ -680,8 +741,7 @@ void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
     if (m_importSessionActive && m_importCloseHandler) {
         switch (m_importCloseHandler()) {
         case ImportCloseResult::KeepOpen:
-            ev->ignore();
-            return;
+            return false;
 
         case ImportCloseResult::AbortSession:
             /*
@@ -702,8 +762,7 @@ void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
             emit importSessionAborted();
             emit windowClosed();
             finishSessionAndPump();
-            QWidget::closeEvent(ev);
-            return;
+            return true;
 
         case ImportCloseResult::Execute:
             break;
@@ -738,8 +797,7 @@ void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
     if (!m_importSessionActive) {
         emit windowClosed();
         finishSessionAndPump();
-        QWidget::closeEvent(ev);
-        return;
+        return true;
     }
 
     /*
@@ -750,7 +808,7 @@ void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
     emit importSessionClosed();
     emit windowClosed();
     finishSessionAndPump();
-    QWidget::closeEvent(ev);
+    return true;
 }
 
 QVector<ImageDeduplicateWindow::ImportPairResult> ImageDeduplicateWindow::importPairResults()
@@ -6041,12 +6099,19 @@ void ImageDeduplicateWindow::updateWindowTitleAndBackground(bool showingAisLeft)
      * 这里每次图片画完都会被调用，属性没变就直接返回，避免反复重算（实测整轮 9.1ms -> 1.6ms）。
      */
     const QString side = showingAisLeft ? QStringLiteral("A") : QStringLiteral("B");
-    if (property("abSide").toString() == side) return;
+    /*
+     * 属性挂在内容面板上:换成 LiteWindow 后,.ui 里的 QWidget#ImageDeduplicateWindow
+     * 规则选中的是内容面板(ctor 里把它的 objectName 改成了这个名字),
+     * 属性挂到窗口自己身上就匹配不上了。
+     */
+    QWidget *panel = contentWidget();
+    if (!panel) panel = this;
+    if (panel->property("abSide").toString() == side) return;
 
-    setProperty("abSide", side);
-    this->style()->unpolish(this);
-    this->style()->polish(this);
-    this->update();
+    panel->setProperty("abSide", side);
+    panel->style()->unpolish(panel);
+    panel->style()->polish(panel);
+    panel->update();
 }
 
 /*
