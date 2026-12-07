@@ -15,7 +15,8 @@
   </property>
   <property name="styleSheet">
    <string notr="true">QWidget#LogWidget {
-    background-color: rgb(11, 11, 11);
+    /* 和 LiteWindow / LiteWidget2 内容面板统一的深色(比标题栏 26,26,26 深) */
+    background-color: rgb(14, 14, 14);
     color: #C8C8C8;
     border: none;
     font-size: 11px;

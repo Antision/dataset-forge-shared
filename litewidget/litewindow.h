@@ -63,6 +63,17 @@ public:
     /// 上一次还原时的矩形(没最大化过就是空的)。
     QRect restoreGeometry() const { return m_restoreGeometry; }
 
+    /**
+     * @brief Marks the window as bound to a running task (title bar turns dark green).
+     *
+     * The windows that drive long jobs (clear file, sync-creator) are the only
+     * place a user can see "this is still working" without reading the log. The
+     * bar is tinted a muted green while the task runs and goes back to the
+     * normal near-black when it ends.
+     */
+    void setBusy(bool on);
+    bool isBusy() const { return m_busy; }
+
     void setGeometryKey(const QString& key);
     /**
      * @brief The host positions this window itself, on every show.
@@ -144,11 +155,14 @@ private:
 
     bool m_maximized = false;
     QRect m_restoreGeometry;
+    bool m_busy = false;
 
     bool m_resizing = false;
     int m_resizeEdges = EdgeNone;
     QRect m_resizeStartGeometry;
     QPoint m_resizeStartGlobal;
+    /// 拖上边拉高度、光标到达屏幕顶部时:松开后要落到的"竖向最大化"矩形。
+    QRect m_resizeSnapTarget;
 
     bool m_dragging = false;
     QPoint m_dragOffset;      // 按下时:光标 - 窗口左上角

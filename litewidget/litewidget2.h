@@ -67,6 +67,16 @@ public:
     /// 最大化时记下来的还原矩形(未最大化时为空)。
     QRect restoreGeometry() const { return m_restoreGeometry; }
 
+    /**
+     * @brief Marks the window as bound to a running task (strip turns dark green).
+     *
+     * Same semantics as LiteWindow::setBusy: the green strip is the "this window
+     * is still working" cue for task windows (clear file, sync-creator) and goes
+     * back to near-black when the task ends.
+     */
+    void setBusy(bool on);
+    bool isBusy() const { return m_busy; }
+
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -118,6 +128,7 @@ private:
 
     void applyMaximized(bool on, const QRect& available);
     void restoreFromMaximized(const QPoint& globalCursor);
+    void applyResizeSnapOnRelease();
     void layoutChildren();
     void updateChrome();
     void requestClose();
@@ -129,11 +140,14 @@ private:
 
     bool m_maximized = false;
     QRect m_restoreGeometry;
+    bool m_busy = false;
 
     bool m_resizing = false;
     int m_resizeEdges = EdgeNone;
     QRect m_resizeStartGeometry;
     QPoint m_resizeStartGlobal;
+    /// 拉上边到屏幕顶端时,松开后要落到的"竖向最大化"矩形。
+    QRect m_resizeSnapTarget;
 
     bool m_dragging = false;
     Qt::MouseButton m_dragButton = Qt::NoButton;

@@ -10,6 +10,7 @@
 #include "duplicatepairlistview.h"
 #include "foldercompare.h"
 #include "foldergroup.h"
+#include "litewindow.h"         // 窗口框架:整宽标题栏 + 三颗按钮 + 四边缩放
 
 #include <deque>
 #include <QSet>
@@ -128,7 +129,7 @@ struct ActionRecord {
     QString movedB_to;
 };
 
-class ImageDeduplicateWindow : public QWidget {
+class ImageDeduplicateWindow : public LiteWindow {
     Q_OBJECT
 public:
     explicit ImageDeduplicateWindow(QWidget* parent = nullptr);
@@ -344,6 +345,20 @@ protected:
      * 普通去重模式下不做任何额外动作,保持原来的关闭行为。
      */
     void closeEvent(QCloseEvent *ev) override;
+
+private:
+    /*
+     * 关窗收尾(原 closeEvent 的全部逻辑,不含 accept/ignore 决定)。
+     * 返回 false = 导入整理会话要求"留在窗口里"(KeepOpen)。
+     *
+     * 两条关闭路径都走这里:
+     *   · close()/Alt+F4  -> closeEvent;
+     *   · LiteWindow 的关闭按钮(requestClose -> hide + closed) -> closed 信号,
+     *     此时窗口已经藏起来了,KeepOpen 要自己 show() 回来。
+     */
+    bool runCloseSequence();
+    /* closeEvent 已经跑过收尾时,避免 closed() 再跑一遍 */
+    bool m_closeSequenceDone = false;
 
 private slots:
     // Designer slots

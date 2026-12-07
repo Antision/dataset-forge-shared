@@ -61,9 +61,20 @@ inline const QColor kStripColor(0x18, 0x18, 0x18, 250);
 /// 背景,拖窗口找不到可以抓的地方(用户报的就是这个)。225 仍然透一点光,但
 /// 标题栏本身已经能看清边界。
 inline const QColor kStripGlassColor(0x18, 0x18, 0x18, 225);
+/// 任务进行中(和某个正在跑的任务绑定的窗口)的标题栏:暗绿,能一眼认出
+/// "这个窗口还在干活",亮度刻意压住,不和内容抢注意力。
+inline const QColor kStripColorBusy(0x0e, 0x2c, 0x1e, 250);
+/// 任务态玻璃层(LiteWidget2 的标题条);同样保持不透明,绿色才看得出来。
+inline const QColor kStripGlassColorBusy(0x0e, 0x2c, 0x1e, 235);
 /// body 底色。标题栏保持 0x18,内容区压到个位数:同一片黑里靠这一点差值,
 /// 标题栏才读成"抬起来的一条"。
 inline const QColor kBodyColor(0x03, 0x03, 0x03, 250);
+/// 内容面板的统一底色:比标题栏(0x18 = 24)更深一些。
+/// 所有 LiteWindow / LiteWidget2 的内容面板都用这一种颜色 —— 以前内容面板
+/// 不自己画底,直接透出宿主窗口的 QSS(主窗口的深绿就漏进了日志窗口),
+/// 或者各自写一种深色,同一个程序里窗口反差不一致。消费方仍可以用自己的
+/// QSS 覆盖(面板自己的样式表优先级更高),但默认必须是这一种。
+inline const QColor kPanelColor(0x0e, 0x0e, 0x0e);
 /// 内容面板相对窗口边缘让出来的距离(外框 + 内框)。
 inline constexpr int kContentInset = kStroke + kInnerStroke;
 /// 拖动把手的宽度(关闭按钮左边那一段,普通状态下只占 strip 的一格)。

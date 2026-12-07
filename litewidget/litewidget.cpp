@@ -9,7 +9,12 @@
 
 namespace {
 const QColor kBorderColor(74, 74, 82);     // 深灰边框
-const QColor kBodyColor(27, 27, 31, 250);  // 与 LiteWidget2 的 body 同色
+/*
+ * 内容底色:和 LiteWindow / LiteWidget2 的 kPanelColor 统一(比标题栏 26,26,26
+ * 更深)。原来这里是 27,27,31 —— 比 LiteWidget2 的标题条还亮一点,菜单弹出来
+ * 显得"底比标题还浅"。
+ */
+const QColor kBodyColor(14, 14, 14, 250);
 constexpr int kBorder = 1;
 } // namespace
 

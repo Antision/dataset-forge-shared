@@ -32,8 +32,18 @@ LogWidget::LogWidget(QWidget *parent)
     : LiteWindow(parent)
     , ui(new Ui::LogWidget)
 {
+    /*
+     * .ui 的样式表里有一条 QWidget#LogWidget{...}(面板底色 + 继承给全部
+     * 子控件的文字颜色/字号),按 objectName 选中"窗口自己"。setupUi 不会改
+     * 面板的名字(它叫 litewindowContent,uic 只在名字为空时才写),这条规则
+     * 于是永远匹配不上 —— 面板底色只能靠 LiteWindow 的默认规则兜底,而
+     * color/font-size 那些要级联给子控件的属性就整个丢了。先把面板改名。
+     */
+    contentWidget()->setObjectName(QStringLiteral("LogWidget"));
     // 内容是 LiteWindow 标题栏下面那块面板,.ui 的布局装到它身上。
     ui->setupUi(contentWidget());
+    // uic 的 connectSlotsByName 打在 contentWidget 上,槽在本类,补连一次
+    QMetaObject::connectSlotsByName(this);
     setWindowTitle(QStringLiteral("Log"));
 
     // 日志只读,但保留选中/复制的能力
