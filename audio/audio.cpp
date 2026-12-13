@@ -76,9 +76,13 @@ const SoundEntry kSoundTable[] = {
 
 constexpr int kSoundCount = int(appaudio::Sound::Count);
 
-/* 归一化的目标峰值与增益上限:素材普遍偏轻,+6dB 足够,再高就是失真换响度 */
+/*
+ * 归一化的目标峰值与增益上限。+6dB(2.0)实测仍然偏轻:短促音效峰值高、
+ * 能量(RMS)低,峰值归一化救不了"听起来轻"。提到 +12dB(4.0)让安静素材
+ * 也顶到目标峰值 —— 增益按峰值算,结果永远 <= kTargetPeak,不会削波。
+ */
 constexpr qreal kTargetPeak = 0.98;
-constexpr qreal kMaxGain = 2.0;
+constexpr qreal kMaxGain = 4.0;
 
 int soundIndex(appaudio::Sound kind)
 {

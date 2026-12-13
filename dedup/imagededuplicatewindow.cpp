@@ -1482,10 +1482,30 @@ void ImageDeduplicateWindow::on_btn_stop_clicked()
     if (m_pixelThreadPool) m_pixelThreadPool->waitForDone();
     if (m_fileOpPool)      m_fileOpPool->waitForDone();
 
-    std::unique_lock<std::shared_mutex> lk(m_mutex);
-    MMutexScope mScope(g_iwdMMutexDepth);
-    m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
-    clearState();
+    {
+        std::unique_lock<std::shared_mutex> lk(m_mutex);
+        MMutexScope mScope(g_iwdMMutexDepth);
+        m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
+        clearState();
+    }
+
+    /*
+     * 会话模式下 Stop = 结束当前任务(和 btn_next_task 同一条路):
+     * 扫描阶段点 Stop 只 cancel+清状态的话,m_sessionActive 仍是 true,
+     * 外层会话(clear file / 导入整理)等不到 windowClosed/importSessionClosed
+     * 就永远停在等待里,按钮还写着"结束当前任务" —— 用户必须再手动点一下。
+     * 现在直接 close(),由 closeEvent -> runCloseSequence 走完整的收尾语义
+     * (导入整理的关窗询问、windowClosed/importSessionClosed、pump 下一轮队列);
+     * 会话的 closeHandler 选"继续比较"(KeepOpen)时 close 被忽略 —— 那是用户自己的选择。
+     *
+     * 注意两点:
+     *   - close() 必须在排他锁释放之后调:runCloseSequence 自己要拿共享 m_mutex,
+     *     持排他锁再调就是同线程 SRWLock 死锁;
+     *   - 普通去重等非会话场景(m_sessionActive == false)保持原行为:
+     *     停止扫描、清状态、窗口留着,不发任何会话信号。
+     */
+    if (m_sessionActive)
+        close();
 }
 
 
@@ -2023,7 +2043,12 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
     rebuildPairList();
 
     if (!m_pairs.empty()) {
-        std::lock_guard<std::mutex> lk(currentIndexMutex);
+        /*
+         * 锁序约定:displayPairByIndex 内部要拿 m_mutex 共享锁,不能在
+         * currentIndexMutex 之内调用(后台排序线程是"先 m_mutex 再
+         * currentIndexMutex",反着拿就是锁序反转死锁)。这里 index 是常量 0,
+         * 外层锁本来就没有保护任何东西,直接去掉。
+         */
         displayPairByIndex(0,epoch);
     } else {
         logLine("No candidate duplicate pairs found.");
@@ -4746,11 +4771,86 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
              *   · remove both / jump:拒绝(会碰上已经被别人处理掉的那一侧)。
              */
             if (removable) {
-                if (!sideAlive) { ++skippedInvalid; continue; }
                 bool ok = false;
                 {
                     std::lock_guard<std::mutex> lkState(p->stateMutex);
-                    ok = removeSideOfPair(p, type == ActionRecord::RemoveA);
+                    const bool targetA = (type == ActionRecord::RemoveA);
+                    const int keepIdx = targetA ? p->idxB : p->idxA;
+                    const quint8 keepBit = targetA ? SideBitB : SideBitA;
+                    const quint8 targetBit = targetA ? SideBitA : SideBitB;
+
+                    /*
+                     * 批量改判成单侧删除时，先把"本对删过、但这次要保留的那一侧"
+                     * 搬回原位。否则经典的批量链会卡出僵尸复合态：
+                     *   A-B 与 A-C 共用 A；先在两对上 remove B，
+                     *   再批量 remove A -> B-C 变成 RemovedB + InvalidA，
+                     *   到它时 A 已经不在，旧逻辑直接 skip，B 就永远留在 duplicate。
+                     *
+                     * 只搬"本对自己删过"的那一侧；invalidMask 里那一侧是别的对
+                     * 删的，不能替别的对做主。
+                     */
+                    bool restoredKeep = false;
+                    if (keepIdx >= 0 && keepIdx < (int)m_files.size()
+                        && (ownRemovalBits(p->state, p->removedMask) & keepBit)
+                        && !(p->invalidMask & keepBit)) {
+                        if (restoreFromDuplicate(keepIdx, p)) {
+                            markRelatedPairsValidState(m_files[keepIdx], p, true);
+                            restoredKeep = true;
+
+                            /*
+                             * 状态收口:
+                             *   · Invalid 状态/Skipped 的 own removal 在 removedMask 里,
+                             *     只清掉保留侧的位(Invalid 显示状态按剩余
+                             *     invalidMask 收敛,Skipped 本身保留);
+                             *   · Removed 状态的 own removal 在 state 里,按剩余位收敛;
+                             *     剩 0 时按 invalidMask 落回对应的 Invalid 状态。
+                             */
+                            p->invalidMask = quint8(p->invalidMask & ~keepBit);
+                            if (targetA) p->invalidCauseForB = 0;
+                            else         p->invalidCauseForA = 0;
+
+                            if (p->state == PairState::Skipped
+                                || isInvalidPairState(p->state)) {
+                                p->removedMask = quint8(p->removedMask & ~keepBit);
+                                if (isInvalidPairState(p->state))
+                                    p->state = invalidStateFromMask(p->invalidMask);
+                            } else {
+                                const quint8 rest =
+                                    quint8(ownRemovalBits(p->state, p->removedMask)
+                                           & ~keepBit);
+                                if ((rest & (SideBitA | SideBitB))
+                                        == (SideBitA | SideBitB))
+                                    p->state = PairState::RemovedBoth;
+                                else if (rest & targetBit)
+                                    p->state = targetA ? PairState::RemovedA
+                                                       : PairState::RemovedB;
+                                else if (rest & keepBit)
+                                    p->state = targetA ? PairState::RemovedB
+                                                       : PairState::RemovedA;
+                                else
+                                    p->state = invalidStateFromMask(p->invalidMask);
+                                p->removedMask = 0;
+                            }
+
+                            logLine(QStringLiteral("[%1] 批量改判:先恢复保留侧 %2 (pair %3)")
+                                        .arg(nowStr(),
+                                             QDir::toNativeSeparators(
+                                                 m_files[keepIdx].currentPath),
+                                             QString::number(pairIndex)),
+                                    true);
+                        }
+                    }
+
+                    if (sideAlive) {
+                        ok = removeSideOfPair(p, targetA);
+                    } else if (restoredKeep) {
+                        /*
+                         * 目标侧本来就不在(常见:它刚被同一批前面的 pair 弄失效),
+                         * 但保留侧已经按本次意图搬回来了 —— 这一步就是成功,
+                         * 不能再按旧逻辑 skip 成"什么都没做"。
+                         */
+                        ok = true;
+                    }
                 }
                 if (ok) ++applied;
                 else    ++skippedInvalid;
@@ -8170,7 +8270,11 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             const int k = c.cause;
             e.trigger = [this, k]() {
                 if (k < 0 || k >= (int)m_pairs.size()) return;
-                std::lock_guard<std::mutex> lk(currentIndexMutex);
+                /*
+                 * 锁序约定:displayPairByIndex 内部拿 m_mutex 共享锁,必须在
+                 * currentIndexMutex 之外调用(后台排序线程"先 m_mutex 再
+                 * currentIndexMutex",反着拿就是锁序反转死锁)。
+                 */
                 displayPairByIndex(k, m_dataEpoch);
             };
         }
@@ -11602,20 +11706,27 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
     rebuildPairList();
 
     if (!m_pairs.empty()) {
-        std::lock_guard<std::mutex> lk(currentIndexMutex);
         /*
-         * 保持在用户原来看着的那一对上,不要跳。
+         * 锁序约定(见 displayPairByIndex 内部注释):后台 pix diff 收尾的
+         * sortPairsFromIndex 是"先 m_mutex(排他)再 currentIndexMutex";
+         * displayPairByIndex 内部要拿 m_mutex 共享锁 —— 所以它【必须】在
+         * currentIndexMutex 之外调用,持 currentIndexMutex 去等 m_mutex
+         * 就是锁序反转。半选模式里用户选方向期间 pix diff 一直在后台跑,
+         * 选完最后一个方向的收尾恰好和后台重排相撞 -> 双线程永久互等,
+         * 界面彻底卡死(2026-12-13 定位的"文件夹方向选择后卡死"根因)。
          *
-         * 这里以前是 findNextPending():它从 m_currentIndex + 1 开始往后找第一个
-         * Pending,所以"目录选完之后列表总是跳到一个中间的索引位置"。
-         * 重排已经按 shared_ptr 把 m_currentIndex 跟到同一个对上了,
-         * 直接显示它即可 —— 浏览位置不该被"定目录方向"这件事挪走。
+         * 这里只把"读当前下标 + 兜底找 Pending"放进短作用域,
+         * displayPairByIndex 本身拿到锁外去。
          */
-        int start = m_currentIndex;
-        if (start < 0 || start >= (int)m_pairs.size()) {
-            start = findNextPending();   // 还没有当前对(理论上不会发生)
-            if (start < 0 || start >= (int)m_pairs.size())
-                start = 0;
+        int start = -1;
+        {
+            std::lock_guard<std::mutex> lk(currentIndexMutex);
+            start = m_currentIndex;
+            if (start < 0 || start >= (int)m_pairs.size()) {
+                start = findNextPending();   // 还没有当前对(理论上不会发生)
+                if (start < 0 || start >= (int)m_pairs.size())
+                    start = 0;
+            }
         }
         displayPairByIndex(start, epoch);
         logLine(QStringLiteral("[%1] 目录方向已应用: %2 个目录对,仍定位在 pair %3")

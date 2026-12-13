@@ -228,17 +228,9 @@ void ImageViewCanvas::mouseReleaseEvent(QMouseEvent *ev)
 {
     if (ev->button() == Qt::LeftButton) {
         m_dragging = false;
-
-        const QPoint releasePos = ev->pos();
-        const int dx = releasePos.x() - m_mousePressPos.x();
-        const int dy = releasePos.y() - m_mousePressPos.y();
-
-        // 没有发生明显拖拽，视为点击：请求下一张。真正切换由宿主决定
-        // (未保存的 caption 必须先确认，画布不能在提示框之前就换图)。
-        if (qAbs(dx) <= m_clickThreshold && qAbs(dy) <= m_clickThreshold) {
-            emit nextImageRequested();
-        }
-
+        // A click no longer asks for the next picture: the viewers open a picture
+        // from their lists, and an accidental click flipping the image was in
+        // the way (asked for by the user 2026-12-08). The arrow keys still walk.
         ev->accept();
         return;
     }

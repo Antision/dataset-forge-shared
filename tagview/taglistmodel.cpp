@@ -14,7 +14,9 @@
 namespace {
 
 /// Colours of one tag widget state, taken from the sheets teTagBase::setStyle()
-/// applies to the widget based list (teTagBase::normal / select / select_current).
+/// applies to the widget based list (teTag_selectStyle / teTag_selectCurrentStyle).
+/// The main selection (current) and the additional selection use the two shades
+/// the ref tag lists use, so the model/view list reads the same way.
 struct TagColors{
     QColor border;
     QColor background;
@@ -507,10 +509,17 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
         return;
 
     const bool selected = option.state&QStyle::State_Selected;
-    const bool current  = selected&&(option.state&QStyle::State_HasFocus);
+    // Keyboard selection model: the anchor (Shift range start) and the Ctrl
+    // cursor row carry the main-selection colours, the other selected rows the
+    // additional-selection ones. The cursor row shows the look even when it is
+    // not selected - that is how the user sees where Ctrl+↑/↓ moved to while
+    // the selection itself stays where it was.
+    const bool anchor   = index.row()==m_anchorRow;
+    const bool cursor   = index.row()==m_cursorRow;
+    const bool mainLook = anchor||cursor;
     // The row does not light up as a whole: the hover frame belongs to one word
     // and is drawn below (the old widget based list had a widget per word).
-    const TagColors colors = colorsFor(selected,current,false);
+    const TagColors colors = colorsFor(selected,mainLook,false);
 
     auto* core = index.data(TagListModel::TagCoreRole).value<teTag*>();
     const TagVisual visual = core ? tagVisualFor(*core)
@@ -531,10 +540,19 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
         painter->setOpacity(0.9);
     const QRect rect = option.rect;
 
+    // Selection wins over the decoration, exactly like the widget based list:
+    // a selected row is painted the reftaglist green (background, border and
+    // white text) and the tag's own colour comes back when deselected. The
+    // cursor/anchor row gets the same treatment even when it is not selected.
+    if(selected||mainLook){
+        painter->setBrush(colors.background);
+        painter->setPen(Qt::NoPen);
+        painter->drawRect(rect);
+    }
     // Fill: the mark's colour / stripes / gradient when there is one. Selection
     // never fills the row - it only changes the border below, so a selected tag
     // and a coloured tag cannot be mistaken for each other.
-    if(visual.streaked&&!visual.gradientStops.isEmpty()){
+    else if(visual.streaked&&!visual.gradientStops.isEmpty()){
         const int streaks=visual.gradientStops.size();
         int cells=12;
         if(streaks+2>cells)
@@ -649,10 +667,10 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     // keeps its own colour while unselected; white-dominant tags get a white
     // border so the black text has a frame to sit in.
     painter->setBrush(Qt::NoBrush);
-    if(current){
-        painter->setPen(QPen(QColor(0x00,0xd9,0x6d),1));
+    if(mainLook){
+        painter->setPen(QPen(colors.border,1));
     }else if(selected){
-        painter->setPen(QPen(QColor(0x2a,0x6b,0x45),1));
+        painter->setPen(QPen(colors.border,1));
     }else if(visual.whiteDominant){
         painter->setPen(QPen(QColor(0xf2,0xf2,0xf2),1));
     }else if(visual.gradient&&visual.gradientStops.size()>=2){
@@ -678,11 +696,13 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     // was edited (and it stayed blank even after switching images).
     if(!(m_activeEditor&&m_activeEditor->isVisible()&&m_editingRow==index.row())){
         painter->setFont(font);
-        QColor textInk=selected?QColor(0x00,0xd9,0x6d)
+        // Selected (and cursor/anchor) rows carry the reftaglist look: white
+        // words on the green fill, whatever decoration the tag has.
+        QColor textInk=(selected||mainLook)?QColor(255,255,255)
                               :(visual.whiteDominant?QColor(0,0,0):Qt::white);
         // MERGE-06: while a merge is reviewed the row says what it is - green
         // added, red removed, yellow rewritten. Selection keeps its own green.
-        if(!selected&&visual.textColor.isValid())
+        if(!selected&&!mainLook&&visual.textColor.isValid())
             textInk=visual.textColor;
         painter->setPen(textInk);
         const QString elided=metrics.elidedText(text,Qt::ElideMiddle,
