@@ -1071,13 +1071,33 @@ QHash<QString, dedup::ShaRecordEntry> dedup::loadShaRecords(const QStringList &r
                     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
                     f.close();
                     if (perr.error == QJsonParseError::NoError) {
-                        QJsonObject obj = doc.object();
-                        if (obj.value(QStringLiteral("files")).isObject())
-                            obj = obj.value(QStringLiteral("files")).toObject();
-                        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
-                            if (!it.value().isObject())
+                        const QJsonObject top = doc.object();
+                        const bool hasFilesObj = top.value(QStringLiteral("files")).isObject();
+                        const QJsonObject filesObj = hasFilesObj
+                            ? top.value(QStringLiteral("files")).toObject() : top;
+
+                        /*
+                         * 这是"当前目录快照",不是历史:磁盘上已经不存在/被移走的
+                         * 路径不能再当缓存命中。读的时候顺手清掉并写回(写回失败
+                         * 也不影响本次结果,只是下次还会再清一次)。
+                         */
+                        QJsonObject cleanFiles;
+                        bool changed = false;
+                        for (auto it = filesObj.constBegin(); it != filesObj.constEnd(); ++it) {
+                            const QJsonValue value = it.value();
+                            if (!value.isObject()) {
+                                cleanFiles.insert(it.key(), value);
                                 continue;
-                            const QJsonObject e = it.value().toObject();
+                            }
+                            const QString abs = QDir::cleanPath(
+                                QDir(d).filePath(QDir::fromNativeSeparators(it.key())));
+                            if (!QFileInfo(abs).isFile()) {
+                                changed = true;
+                                continue;
+                            }
+                            cleanFiles.insert(it.key(), value);
+
+                            const QJsonObject e = value.toObject();
                             ShaRecordEntry rec;
                             rec.size = e.value(QStringLiteral("size")).isDouble()
                                            ? static_cast<qint64>(e.value(QStringLiteral("size")).toDouble())
@@ -1090,11 +1110,18 @@ QHash<QString, dedup::ShaRecordEntry> dedup::loadShaRecords(const QStringList &r
                             if (rec.sha256.size() != 32)
                                 continue;
 
-                            const QString abs = QDir::cleanPath(
-                                QDir(d).filePath(QDir::fromNativeSeparators(it.key())));
                             const QString key = shaRecordKey(abs);
                             if (!out.contains(key))       // 先找到的更近,优先
                                 out.insert(key, rec);
+                        }
+                        if (changed && hasFilesObj) {
+                            QJsonObject outTop = top;
+                            outTop.insert(QStringLiteral("files"), cleanFiles);
+                            QSaveFile outFile(json);
+                            if (outFile.open(QIODevice::WriteOnly)) {
+                                outFile.write(QJsonDocument(outTop).toJson(QJsonDocument::Indented));
+                                outFile.commit();
+                            }
                         }
                     }
                 }

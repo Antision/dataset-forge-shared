@@ -112,7 +112,6 @@ private:
     /// Removes every selected row: image groups and (non-recursive) folders.
     void removeSelection();
     void locateInExplorer(const QString& path);
-    void revealContainingFolder(const DatasetEntry& entry);
     void showMultiTags(bool activate = true);
     void syncMultiTagSelection();
     QStringList allImagePaths() const;

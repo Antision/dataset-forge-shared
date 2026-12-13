@@ -312,6 +312,13 @@ void DatasetGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
 
     paintCardBackground(painter, card, selected, hovered);
 
+    // A cut card fades like Explorer's cut icon: everything inside (thumbnail,
+    // file name) drops to partial opacity until the cut is pasted or cancelled.
+    if (!m_cutImages.isEmpty()
+        && m_cutImages.contains(entry->path.toCaseFolded())) {
+        painter->setOpacity(0.45);
+    }
+
     const QRect thumbRect(card.left() + m_padding, card.top() + m_padding, thumb, thumb);
     painter->setBrush(QColor(0x11, 0x11, 0x11));
     painter->setPen(Qt::NoPen);

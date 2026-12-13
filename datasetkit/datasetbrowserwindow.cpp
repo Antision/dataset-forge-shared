@@ -222,6 +222,10 @@ void DatasetBrowserWindow::buildUi()
     connect(m_goButton, &QPushButton::clicked, this, &DatasetBrowserWindow::openFromEdit);
     connect(m_upButton, &QToolButton::clicked, this, [this] { goUp(); });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, &DatasetBrowserWindow::openFromEdit);
+    // The Open button enables/disables with the typed path: without this the
+    // button stays grey until something else calls updateNavigationState().
+    connect(m_pathEdit, &QLineEdit::textChanged, this,
+            [this] { updateNavigationState(); });
     connect(m_expandButton, &QToolButton::toggled, this, [this](bool on) {
         if (on != m_expanded)
             setExpanded(on);
@@ -259,7 +263,15 @@ void DatasetBrowserWindow::buildUi()
         activateRow(index);
     });
     connect(m_grid, &QListView::doubleClicked, this,
-            [this](const QModelIndex& index) { activateRow(index); });
+            [this](const QModelIndex& index) {
+                // One click already opens the viewer; a double click on an image
+                // means "where is this file" instead (the viewer is up anyway).
+                if (const DatasetEntry* entry = m_model->entryAt(index.row())) {
+                    locateInExplorer(entry->path);
+                    return;
+                }
+                activateRow(index);
+            });
     connect(m_grid, &QListView::customContextMenuRequested, this,
             &DatasetBrowserWindow::showContextMenu);
     connect(m_grid->selectionModel(), &QItemSelectionModel::selectionChanged, this,
@@ -281,7 +293,10 @@ void DatasetBrowserWindow::buildUi()
 
     // F2 / Delete work on the grid only: a Delete while the search box has the
     // focus must edit text, not delete files.
-    auto* renameShortcut = new QShortcut(QKeySequence(Qt::Key_F2), m_grid);
+    // F2 sits on the whole window (not just the grid): clicking an image raises
+    // the viewer window and the grid loses focus, so a grid-only F2 was dead
+    // exactly when the user had just clicked the picture they want to rename.
+    auto* renameShortcut = new QShortcut(QKeySequence(Qt::Key_F2), this);
     renameShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(renameShortcut, &QShortcut::activated, this, [this] {
         const QModelIndex current = m_grid->currentIndex();
@@ -349,6 +364,8 @@ void DatasetBrowserWindow::setPathText(const QString& path)
     const QSignalBlocker blocker(m_pathEdit);
     m_pathEdit->setText(QDir::toNativeSeparators(path));
     m_pathEdit->setToolTip(QDir::toNativeSeparators(path));
+    // The blocker keeps textChanged silent, so refresh the Open button here.
+    updateNavigationState();
 }
 
 void DatasetBrowserWindow::openFromEdit()
@@ -623,6 +640,17 @@ void DatasetBrowserWindow::copySelectionToClipboard(bool cut)
     m_clipboardFiles = files;
     m_clipboardCut = cut;
 
+    // The delegate fades every cut image until the cut is pasted or replaced.
+    QSet<QString> cutSet;
+    if (cut) {
+        for (const QString& imagePath : images)
+            cutSet.insert(imagePath.toCaseFolded());
+    }
+    if (m_delegate)
+        m_delegate->setCutImages(cutSet);
+    if (m_grid)
+        m_grid->viewport()->update();
+
     auto* mime = new QMimeData;
     QList<QUrl> urls;
     urls.reserve(files.size());
@@ -821,6 +849,10 @@ void DatasetBrowserWindow::pasteClipboard()
             m_clipboardImagePaths.clear();
             m_clipboardFiles.clear();
             m_clipboardCut = false;
+            if (m_delegate)
+                m_delegate->setCutImages({});
+            if (m_grid)
+                m_grid->viewport()->update();
         }
     } else {
         if (!imagePaths.isEmpty()
@@ -1016,6 +1048,22 @@ void DatasetBrowserWindow::ensureViewer()
                 m_autoPaste = on;
                 emit autoPastePreferenceChanged(on);
             });
+
+    // F2 while the viewer has the focus renames the image shown in it (the one
+    // the user just clicked). The tag list keeps tag editing on Ctrl+E and
+    // Enter; F2 belongs to file rename everywhere in the manage window.
+    auto* viewerRename = new QShortcut(QKeySequence(Qt::Key_F2), m_viewer);
+    viewerRename->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(viewerRename, &QShortcut::activated, this, [this] {
+        const QString path = m_viewer ? m_viewer->currentImagePath() : QString();
+        if (path.isEmpty())
+            return;
+        const int row = m_model->rowForPath(path);
+        if (row < 0)
+            return;
+        if (const DatasetEntry* entry = m_model->entryAt(row))
+            renameEntry(*entry);
+    });
 }
 
 void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
@@ -1046,10 +1094,21 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
             svgicon::menuIcon(QStringLiteral(":/common/trash.svg")),
             bulk ? QStringLiteral("Remove %1 items").arg(selectedRows.size())
                  : QStringLiteral("Remove"));
+        // Paste into this folder: the clicked folder becomes the paste target
+        // regardless of what the current selection says.
+        const bool pasteEnabled =
+            QApplication::clipboard()->mimeData()
+            && (QApplication::clipboard()->mimeData()->hasUrls()
+                || QApplication::clipboard()->mimeData()->hasFormat(
+                    QStringLiteral("application/x-dataset-forge-clipboard")));
+        QAction* pasteAction = menu.addAction(
+            svgicon::menuIcon(QStringLiteral(":/common/folder-input.svg")),
+            QStringLiteral("Paste"));
+        pasteAction->setEnabled(pasteEnabled);
         menu.addSeparator();
         QAction* locateAction =
             menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/folder-search.svg")),
-                           QStringLiteral("Locate in Explorer"));
+                           QStringLiteral("Show in Explorer"));
         QAction* chosen = menu.exec(m_grid->viewport()->mapToGlobal(pos));
         if (!chosen)
             return;
@@ -1062,6 +1121,13 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
                 removeSelection();
             else
                 removePaths({}, {folder->path});
+        }
+        else if (chosen == pasteAction) {
+            // Make the clicked folder the sole selection so pasteTargetFolder()
+            // resolves to it, then run the shared paste path.
+            m_grid->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect
+                                                        | QItemSelectionModel::Rows);
+            pasteClipboard();
         }
         else if (chosen == locateAction)
             locateInExplorer(folder->path);
@@ -1079,14 +1145,9 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
             bulk ? QStringLiteral("Remove %1 items").arg(selectedRows.size())
                  : QStringLiteral("Remove"));
         menu.addSeparator();
-        QAction* containingAction = nullptr;
-        if (!caption->folder.isEmpty())
-            containingAction = menu.addAction(
-                svgicon::menuIcon(QStringLiteral(":/common/folder-open.svg")),
-                QStringLiteral("Go to containing folder"));
         QAction* locateAction =
             menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/folder-search.svg")),
-                           QStringLiteral("Locate in Explorer"));
+                           QStringLiteral("Show in Explorer"));
         QAction* chosen = menu.exec(m_grid->viewport()->mapToGlobal(pos));
         if (!chosen)
             return;
@@ -1098,8 +1159,6 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
             else
                 removePaths({}, {caption->path});
         }
-        else if (chosen == containingAction)
-            openDirectory(QFileInfo(caption->path).absolutePath(), true);
         else if (chosen == locateAction)
             locateInExplorer(caption->path);
         return;
@@ -1129,16 +1188,9 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
         bulk ? QStringLiteral("Remove %1 items").arg(selectedRows.size())
              : QStringLiteral("Remove"));
     menu.addSeparator();
-    QAction* containingAction = nullptr;
-    if (entry->folder.compare(QStringLiteral("."), Qt::CaseInsensitive) != 0
-        && !entry->folder.isEmpty()) {
-        containingAction = menu.addAction(
-            svgicon::menuIcon(QStringLiteral(":/common/folder-open.svg")),
-            QStringLiteral("Go to containing folder"));
-    }
     QAction* locateAction =
         menu.addAction(svgicon::menuIcon(QStringLiteral(":/common/folder-search.svg")),
-                       QStringLiteral("Locate in Explorer"));
+                       QStringLiteral("Show in Explorer"));
 
     QAction* chosen = menu.exec(m_grid->viewport()->mapToGlobal(pos));
     if (!chosen)
@@ -1153,8 +1205,6 @@ void DatasetBrowserWindow::showContextMenu(const QPoint& pos)
         else
             removePaths({entry->path}, {});
     }
-    else if (chosen == containingAction)
-        revealContainingFolder(*entry);
     else if (chosen == locateAction)
         locateInExplorer(entry->path);
 }
@@ -1364,15 +1414,6 @@ void DatasetBrowserWindow::removeSelection()
 void DatasetBrowserWindow::locateInExplorer(const QString& path)
 {
     commonui::revealInExplorer(path);
-}
-
-void DatasetBrowserWindow::revealContainingFolder(const DatasetEntry& entry)
-{
-    // Imports often land in subfolders; "where did this one come from" is a jump
-    // to that folder (the path box and the title follow it).
-    if (entry.path.isEmpty())
-        return;
-    openDirectory(QFileInfo(entry.path).absolutePath(), true);
 }
 
 QStringList DatasetBrowserWindow::allImagePaths() const

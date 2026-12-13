@@ -343,8 +343,11 @@ void teTag::read(const QString &str, bool ifclear, bool forceSentence)
         return;
     }
 
-    // Manually adding a tag: if it ends with a period, treat it as a sentence
-    if (text.endsWith('.')) {
+    // Manually adding a tag: if it ends with a period right after a word
+    // character, treat it as a sentence. ". ." and friends end in '.' too,
+    // but their last dot is isolated (space before it) - a danbooru symbol
+    // tag, not a sentence.
+    if (text.endsWith('.') && text.size() >= 2 && text[text.size() - 2] != ' ') {
         words.push_back(new teWord(text));
         type = sentence;
 
@@ -515,6 +518,7 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
     //   "d..."       -> 找不到
     //   "..."        -> 找不到
     //   "abc...,def" -> 找不到
+    //   ". ."        -> 找不到（danbooru 符号 tag，点前后都是空格）
     auto findSentenceDot =
         [&](const QString& line, int start) -> int
     {
@@ -529,6 +533,13 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
             // "...": 整组三个点跳过去
             if (isEllipsis(line, pos)) {
                 pos += 3;
+                continue;
+            }
+
+            // '.' 前必须是词字符（非空格）才是句号：". ." 这类符号 tag
+            // 的点是孤立的，前面是空格或行首，绝不能当句子结尾。
+            if (pos == 0 || line[pos - 1] == ' ') {
+                ++pos;
                 continue;
             }
 

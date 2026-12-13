@@ -186,6 +186,16 @@ public:
         m_editorInitialized=false;
     }
 
+    /// Row painted with the main-selection (Shift range start) colours; -1 when
+    /// there is none. The view keeps this in step with its own anchor.
+    int anchorRow() const { return m_anchorRow; }
+    void setAnchorRow(int row){ m_anchorRow=row; }
+    /// Row the keyboard cursor (Ctrl+↑/↓) sits on. It is painted with the
+    /// selection look even when it is not selected - that is how the user sees
+    /// where the cursor went without the selection moving with it.
+    int cursorRow() const { return m_cursorRow; }
+    void setCursorRow(int row){ m_cursorRow=row; }
+
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index) const override;
 
@@ -287,6 +297,10 @@ private:
     /// words (or off the row). The frame is drawn on that word alone.
     int m_hoverWordRow=-1;
     int m_hoverWordStart=-1;
+    /// Main-selection (anchor) and keyboard-cursor rows, kept in step by the
+    /// view; see anchorRow()/cursorRow().
+    int m_anchorRow=-1;
+    int m_cursorRow=-1;
     /// Selection to apply the next time the inline editor opens (see
     /// setPendingWordSelection()).
     mutable int m_pendingSelectionStart=-1;

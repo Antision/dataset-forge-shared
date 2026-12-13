@@ -77,6 +77,83 @@ void TagListView::moveCurrentRow(int delta)
     this->setCurrentIndex(index);
     this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     this->scrollTo(index,QAbstractItemView::EnsureVisible);
+    setAnchorRow(row);                      // a plain move restarts the range
+}
+
+void TagListView::setAnchorRow(int row)
+{
+    if(!m_delegate||!m_model||row==m_anchorRow)
+        return;
+    const int old=m_anchorRow;
+    m_anchorRow=row;
+    m_delegate->setAnchorRow(row);
+    repaintRow(old);
+    repaintRow(row);
+}
+
+void TagListView::repaintRow(int row)
+{
+    if(m_model&&row>=0&&row<m_model->rowCount())
+        update(m_model->index(row,0));
+}
+
+/**
+ * @brief Ctrl+↑/↓: the cursor walks, the selection stays where it was.
+ *
+ * The row that was selected before the move keeps its selection; only the
+ * *current* row moves, so a following Shift+↑/↓ extends from the new position.
+ * The anchor follows the cursor here: Ctrl jumps to a spot, Shift then selects
+ * from there - and the previous cursor row just loses its highlight ("Ctrl
+ * neither deselects the selected tags nor selects the one it left").
+ */
+void TagListView::moveCursorRow(int delta)
+{
+    if(!this||!m_model||m_model->rowCount()<=0)
+        return;
+    const QModelIndex current=this->currentIndex();
+    int row;
+    if(!current.isValid())
+        row=delta>0?0:m_model->rowCount()-1;
+    else
+        row=qBound(0,current.row()+delta,m_model->rowCount()-1);
+    const QModelIndex index=m_model->index(row,0);
+    // Current command only: no row is selected or deselected by the move.
+    this->selectionModel()->setCurrentIndex(index,QItemSelectionModel::Current);
+    this->scrollTo(index,QAbstractItemView::EnsureVisible);
+    setAnchorRow(row);
+}
+
+/**
+ * @brief Shift+↑/↓: every row from the main selection to the new row joins in.
+ *
+ * Rows are added, never removed: holding the key walks a contiguous block, the
+ * same way the widget based list's setSelectRange() behaves when it is fed one
+ * row at a time.
+ */
+void TagListView::extendCurrentRow(int delta)
+{
+    if(!this||!m_model||m_model->rowCount()<=0)
+        return;
+    const QModelIndex current=this->currentIndex();
+    if(!current.isValid()){
+        moveCurrentRow(delta);              // no anchor yet: act like a plain move
+        return;
+    }
+    if(m_anchorRow<0)
+        setAnchorRow(current.row());        // first Shift press: anchor is here
+    const int row=qBound(0,current.row()+delta,m_model->rowCount()-1);
+    if(row==current.row())
+        return;                             // already at that end
+    const int step=delta>0?1:-1;
+    QItemSelection added;
+    for(int i=current.row()+step;i!=row+step;i+=step)
+        added.select(m_model->index(i,0),m_model->index(i,0));
+    this->selectionModel()->select(added,QItemSelectionModel::Select|QItemSelectionModel::Rows);
+    const QModelIndex index=m_model->index(row,0);
+    this->selectionModel()->setCurrentIndex(index,QItemSelectionModel::Current);
+    this->scrollTo(index,QAbstractItemView::EnsureVisible);
+    // The anchor stays where the range started: the main-selection look must
+    // not walk to the moving end of the range.
 }
 
 // --------------------------------------------------------------- selection
@@ -99,10 +176,21 @@ void TagListView::setSelectCurrentCore(std::shared_ptr<teTag> core,bool ifclear)
     if(row<0)
         return;                         // not in this list: leave the selection alone
     const QModelIndex index = m_model->index(row,0);
-    if(ifclear)
+    if(ifclear){
         this->clearSelection();
-    this->setCurrentIndex(index);
-    this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        this->setCurrentIndex(index);
+        this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+    }else{
+        // Same meaning as the widget based list: the old current becomes an
+        // additional selection, the new one is current, and the rest of the
+        // selection is kept (Shift/Ctrl navigation depends on this).
+        const QModelIndex old=this->currentIndex();
+        if(old.isValid()&&old!=index)
+            this->selectionModel()->select(old,QItemSelectionModel::Select|QItemSelectionModel::Rows);
+        this->setCurrentIndex(index);
+        this->selectionModel()->select(index,QItemSelectionModel::Select|QItemSelectionModel::Rows);
+    }
+    setAnchorRow(row);                  // the new current row is the new anchor
     this->scrollTo(index,QAbstractItemView::EnsureVisible);
 }
 
@@ -259,8 +347,11 @@ void TagListView::tagErase(std::shared_ptr<teTag>tag){
             telog(QString("[teTagListWidget] erased %1 tag(s): %2")
                       .arg(erased.size()).arg(erased.join(QStringLiteral(", "))));
         const int left = m_model->rowCount();
-        if(left>0)
-            setSelectCurrentCore(showing_list->shareAt(std::clamp(current<0?0:current-1,0,left-1)));
+        if(left>0){
+            // 删除后优先选中下面的 tag:被删行下方的邻居会顶上来,落在同一个
+            // 行号上;只有删到列表末尾(下面没有了)才落到上面的行。
+            setSelectCurrentCore(showing_list->shareAt(std::clamp(current<0?0:current,0,left-1)));
+        }
         // The viewport keeps its offset (see tagErase(int)).
         return;
     }
@@ -351,8 +442,15 @@ void TagListView::tagInsertAbove(bool edit,std::shared_ptr<teTag>newtag,int remo
     if(inserted<0)
         return;                                 // merged away: nothing to select
     setSelectCurrentCore(newtag);
-    if(edit)
+    if(edit){
         startEditingRow(inserted);
+        // The empty tag only earns its place while it is being typed into. If
+        // the editor refused to open (another editor was up, the delegate
+        // declined), nothing would ever finish the row and Ctrl+W Esc left an
+        // empty tag sitting in the list - drop it right here.
+        if(state()!=QAbstractItemView::EditingState)
+            finishRowEdit(inserted);
+    }
 }
 
 void TagListView::tagInsertBelow(bool edit,std::shared_ptr<teTag>newtag,int removeDuplicate){
@@ -370,14 +468,33 @@ void TagListView::tagInsertBelow(bool edit,std::shared_ptr<teTag>newtag,int remo
     if(inserted<0)
         return;                                 // merged away: nothing to select
     setSelectCurrentCore(newtag);
-    if(edit)
+    if(edit){
         startEditingRow(inserted);
+        if(state()!=QAbstractItemView::EditingState)
+            finishRowEdit(inserted);            // see tagInsertAbove
+    }
 }
 
 void TagListView::keyPressEvent(QKeyEvent *event) {
     if(!showing_list) return;
     if(handleTagDisplayEscape(event))
         return;
+    if(event->key()==Qt::Key_Escape){
+        // Esc with no editor up: an empty current row (a Ctrl+W whose editor
+        // went away without finishing) is not worth keeping. The editor takes
+        // its own Esc - this only sees the view once the editor is gone.
+        if(state()!=QAbstractItemView::EditingState){
+            const QModelIndex current=currentIndex();
+            if(current.isValid()){
+                const auto core=showing_list->shareAt(current.row());
+                if(core&&static_cast<QString>(*core).trimmed().isEmpty()){
+                    finishRowEdit(current.row());
+                    event->accept();
+                    return;
+                }
+            }
+        }
+    }
     if (event->matches(QKeySequence::SelectAll)) {
         selectAllRows();
     } else if ((event->key() == Qt::Key_W && event->modifiers() == Qt::ControlModifier)||event->key() == Qt::Key_F4) {
@@ -389,7 +506,16 @@ void TagListView::keyPressEvent(QKeyEvent *event) {
     } else if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
         // ↑ / ↓ walk the list. The base handler is never called (this override
         // does not delegate), so without this the arrows did nothing at all.
-        moveCurrentRow(event->key() == Qt::Key_Up ? -1 : 1);
+        // Shift extends the selection from the main selection point; Ctrl moves
+        // the cursor and keeps the selection where it was.
+        const int delta=event->key()==Qt::Key_Up?-1:1;
+        const Qt::KeyboardModifiers modifiers=event->modifiers();
+        if(modifiers&Qt::ControlModifier)
+            moveCursorRow(delta);
+        else if(modifiers&Qt::ShiftModifier)
+            extendCurrentRow(delta);
+        else
+            moveCurrentRow(delta);
         event->accept();
     } else if (event->key() == Qt::Key_Enter||event->key() == Qt::Key_Return) {
         tagEditCore(currentCore());
@@ -545,6 +671,11 @@ void TagListView::clear(teTagList *in){
         }
         showing_list=nullptr;
         m_currentCoreBeforeReset.reset();
+        m_anchorRow=-1;                     // no rows: the range start is gone too
+        if(m_delegate){
+            m_delegate->setAnchorRow(-1);
+            m_delegate->setCursorRow(-1);
+        }
         // The editors hold the list they last read (their own connectedList) and
         // touch it on the next read. Clearing the view is the moment they have to
         // let go: the picture may delete its list right after this, and the next
@@ -989,8 +1120,25 @@ void TagListView::createModelAndDelegate()
     connect(this,&QListView::clicked,this,&TagListView::onViewClicked);
     connect(this,&QListView::doubleClicked,this,&TagListView::onViewDoubleClicked);
     connect(this,&QListView::customContextMenuRequested,this,&TagListView::onViewContextMenu);
-    if(QItemSelectionModel* selection = selectionModel())
+    if(QItemSelectionModel* selection = selectionModel()){
         connect(selection,&QItemSelectionModel::currentChanged,this,&TagListView::onViewCurrentChanged);
+        // A range start (anchor) that lost its selection must stop wearing the
+        // main-selection look. ClearAndSelect arrives from many places that do
+        // not know about the anchor (type-to-locate, a plain mouse press, the
+        // context menu) - only the Shift walk keeps the anchor row inside the
+        // selection, so "anchor no longer selected" means the range is over and
+        // the anchor follows the current row (or goes away with it).
+        connect(selection,&QItemSelectionModel::selectionChanged,this,[this]{
+            if(m_anchorRow<0||!m_model)
+                return;
+            const QModelIndexList rows=selectionModel()->selectedRows();
+            for(const QModelIndex& index:rows)
+                if(index.row()==m_anchorRow)
+                    return;             // still selected: an active Shift range
+            const QModelIndex current=selectionModel()->currentIndex();
+            setAnchorRow(current.isValid()?current.row():-1);
+        });
+    }
     connect(m_model,&QAbstractItemModel::modelAboutToBeReset,this,[this]{
         m_currentCoreBeforeReset = currentCore();
     });
@@ -1051,21 +1199,53 @@ bool TagListView::dropRowsAt(const QPoint& viewportPos)
     const QPoint pos(viewportPos.x(),viewportPos.y()+rowHeight/2);
     const QModelIndex target = indexAt(pos);
     const int dropRow = target.isValid()?target.row():tagModel->rowCount();
+    // Cores must be captured before the move: the rows they live in shift under
+    // it, and the editors react to the move asynchronously (a re-read can reset
+    // the model afterwards, which would rebuild the selection as "current row
+    // only" and look like the drop lost the selection of every dragged tag but
+    // the first).
+    QVector<std::shared_ptr<teTag>> movedCores;
+    movedCores.reserve(rows.size());
+    for(int row:rows)
+        if(teTag* raw=tagModel->tagAt(row))
+            movedCores.append(showing_list?showing_list->shareAt(row)
+                                          :std::shared_ptr<teTag>());
     if(!tagModel->moveTags(rows,dropRow))
         return false;
-    // Keep the moved rows selected.
-    sortRows(rows);
-    selectionModel()->clearSelection();
-    int first = dropRow;
-    for(int row:rows)
-        if(row<dropRow)
-            --first;
-    first = std::clamp(first,0,tagModel->rowCount()-1);
-    for(int i=0;i<int(rows.size())&&first+i<tagModel->rowCount();++i)
-        selectionModel()->select(tagModel->index(first+i,0),
-                                 QItemSelectionModel::Select|QItemSelectionModel::Rows);
-    setCurrentIndex(tagModel->index(first,0));
+    const int first=selectMovedCores(movedCores,dropRow);
+    // The editor cascade settles after this event: re-assert the selection once
+    // the queue is quiet, so a late reset cannot strip it down again.
+    if(!movedCores.isEmpty())
+        QTimer::singleShot(0,this,[this,movedCores]{ selectMovedCores(movedCores,-1); });
     return true;
+}
+
+/// Selects the rows the moved tags live in now, first one current and anchor.
+/// Returns the row of the first moved tag, or -1.
+int TagListView::selectMovedCores(const QVector<std::shared_ptr<teTag>>& cores,int fallbackRow)
+{
+    auto* tagModel=qobject_cast<TagListModel*>(model());
+    if(!tagModel||!showing_list)
+        return fallbackRow<0?-1:fallbackRow;
+    QVector<int> now;
+    now.reserve(cores.size());
+    for(const std::shared_ptr<teTag>& core:cores)
+        if(core){
+            const int row=showing_list->find(core);
+            if(row>=0&&row<tagModel->rowCount())
+                now.append(row);
+        }
+    if(now.isEmpty())
+        return fallbackRow<0?-1:std::clamp(fallbackRow,0,tagModel->rowCount()-1);
+    std::sort(now.begin(),now.end());
+    now.erase(std::unique(now.begin(),now.end()),now.end());
+    selectionModel()->clearSelection();
+    for(int row:now)
+        selectionModel()->select(tagModel->index(row,0),
+                                 QItemSelectionModel::Select|QItemSelectionModel::Rows);
+    setCurrentIndex(tagModel->index(now.front(),0));
+    setAnchorRow(now.front());
+    return now.front();
 }
 
 void TagListView::sortRows(QVector<int>& rows)
@@ -1123,6 +1303,11 @@ void TagListView::onViewClicked(const QModelIndex& index)
     // The popup opens on a click (and on the selection it makes), not on hover.
     if(!index.isValid()||!showing_list)
         return;
+    // A plain click starts a new selection: it is also where a later Shift
+    // range extends from. A Shift click extends Qt's own range; the anchor the
+    // keyboard works with must not move to the clicked end.
+    if(!(QGuiApplication::keyboardModifiers()&Qt::ShiftModifier))
+        setAnchorRow(index.row());
     const int row=index.row();
     if(row<0||row>=int(showing_list->size()))
         return;
@@ -1222,6 +1407,19 @@ void TagListView::leaveEvent(QEvent* event)
 bool TagListView::edit(const QModelIndex& index,EditTrigger trigger,QEvent* event)
 {
     if(m_delegate&&index.isValid()){
+        // A sentence is edited in the long-text window, never inline: the base
+        // class would open the reused SuggestionEdit here (the double click
+        // path runs before onViewDoubleClicked), leaving the inline editor and
+        // an empty suggestion box behind the sentence window. Hosts without a
+        // long-text window keep the old inline behaviour.
+        if(m_viewHost&&showing_list){
+            if(const auto* core=index.data(TagListModel::TagCoreRole).value<teTag*>()){
+                if(core->type==teTag::sentence){
+                    startEditingRow(index.row());
+                    return true;
+                }
+            }
+        }
         int wordStart=-1;
         int wordLength=0;
         const bool doubleClick=(trigger==DoubleClicked)
@@ -1271,7 +1469,17 @@ void TagListView::mouseDoubleClickEvent(QMouseEvent* event)
 
 void TagListView::onViewCurrentChanged(const QModelIndex& current,const QModelIndex& previous)
 {
-    Q_UNUSED(previous);
+    // The delegate paints the cursor row with the selection look; keep its row
+    // in step with the current index (mouse clicks and keyboard moves alike).
+    if(m_delegate){
+        const int old=previous.isValid()?previous.row():-1;
+        const int now=current.isValid()?current.row():-1;
+        if(now!=m_delegate->cursorRow()){
+            m_delegate->setCursorRow(now);
+            repaintRow(old);
+            repaintRow(now);
+        }
+    }
     if(current.isValid())
         m_pendingSelectionIndex=current.row();
 }
@@ -1297,15 +1505,31 @@ void TagListView::eraseSelectedRows()
 }
 void TagListView::finishRowEdit(int row)
 {
-    if(!m_model||row<0||row>=m_model->rowCount())
+    if(!m_model)
         return;
+    if(row<0||row>=m_model->rowCount()){
+        // The edited tag was merged away (or the row vanished) while the editor
+        // was up: nothing to reselect.
+        return;
+    }
     teTag* raw = m_model->index(row,0).data(TagListModel::TagCoreRole).value<teTag*>();
     if(raw&&static_cast<QString>(*raw).trimmed().isEmpty()){
         // An empty tag is not worth keeping: this is how the old inline editor
         // behaved for a freshly inserted tag.
         telog("[teTagListWidget] dropping an empty tag");
         m_model->eraseTag(row);
+        // The empty row is gone; land on the row that took its place (the one
+        // below) so the next Ctrl+W keeps going from there.
+        const int left=m_model->rowCount();
+        if(left>0&&showing_list)
+            setSelectCurrentCore(showing_list->shareAt(std::clamp(row,0,left-1)));
+        return;
     }
+    // 输入完毕后焦点回到这条 tag 上:连续 Ctrl+W 时下一条插在它旁边,
+    // Ctrl+D / Tab 也从它开始。
+    const QModelIndex index=m_model->index(row,0);
+    if(this->currentIndex()!=index||!this->selectionModel()->isSelected(index))
+        setSelectCurrentCore(showing_list?showing_list->shareAt(row):nullptr);
 }
 
 void TagListView::onViewContextMenu(const QPoint& pos)

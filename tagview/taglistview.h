@@ -194,6 +194,18 @@ public:
      * ends, and keep the row visible.
      */
     void moveCurrentRow(int delta);
+    /**
+     * @brief Ctrl+↑/↓: the cursor moves, the selection stays where it was.
+     */
+    void moveCursorRow(int delta);
+    /**
+     * @brief Shift+↑/↓: every row from the main selection to the new one is
+     *        added to the selection (rows are added, never removed).
+     */
+    void extendCurrentRow(int delta);
+    /// Row the Shift range starts at (painted with the main-selection colours).
+    int anchorRow() const { return m_anchorRow; }
+    void setAnchorRow(int row);
 
     // -- the magnified popup ---------------------------------------------------
     /// TagDisplayOwner: the tag list currently shown.
@@ -302,6 +314,10 @@ protected:
     void startDrag(Qt::DropActions supportedActions) override;
 private:
     static void sortRows(QVector<int>& rows);
+    /// Selects the rows the moved tags live in now (drop bookkeeping): every
+    /// moved core back into the selection, first one current and anchor.
+    /// Returns the row of the first moved tag, or -1.
+    int selectMovedCores(const QVector<std::shared_ptr<teTag>>& cores,int fallbackRow);
     /// Creates the model, delegate, menu, plain text window and popup.
     void createModelAndDelegate();
     /// Builds the context menu.
@@ -316,6 +332,8 @@ private:
     void clearHoverWord();
     /// Erases every selected row.
     void eraseSelectedRows();
+    /// Repaints one row (delegate row-state changes do not repaint themselves).
+    void repaintRow(int row);
     /// Drops a row that was left empty by the inline editor.
     void finishRowEdit(int row);
     /// Scrolls the popup away when the pointer left it (grace period).
@@ -351,6 +369,8 @@ private:
     /// Set while the destructor runs: clear() must not emit dirtyChanged any more
     /// (the host may already be half destroyed and still connected).
     bool m_destructing=false;
+    /// Row the Shift range starts at; painted with the main-selection colours.
+    int m_anchorRow=-1;
     /// Where the last double click landed (viewport coordinates); (-1,-1) when
     /// there was none. Read by onViewDoubleClicked to preselect a word.
     QPoint m_doubleClickPos{-1,-1};

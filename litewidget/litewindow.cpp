@@ -267,6 +267,20 @@ void LiteWindow::resizeEvent(QResizeEvent* event)
     layoutChildren();
 }
 
+bool LiteWindow::event(QEvent* event)
+{
+    /*
+     * 标题栏是 self-paint 的(paintEvent 直接读 windowTitle())。Qt 只为原生
+     * 标题栏处理 QEvent::WindowTitleChange,frameless 窗口不会因此自动重绘,
+     * 于是 setWindowTitle() 后文字要等到焦点/点击带来下一次 paint 才变。
+     * 这里显式 update(),让所有 "A 12" / "B 11" 这类即时标题立即刷新。
+     */
+    const bool handled = QWidget::event(event);
+    if (event && event->type() == QEvent::WindowTitleChange)
+        update();
+    return handled;
+}
+
 void LiteWindow::changeEvent(QEvent* event)
 {
     const bool dpiChange = event->type() == QEvent::ScreenChangeInternal

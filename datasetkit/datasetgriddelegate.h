@@ -46,6 +46,10 @@ public:
     void setThumbnailCache(DatasetThumbnailCache* cache) { m_cache = cache; }
     DatasetThumbnailCache* thumbnailCache() const { return m_cache; }
 
+    /// Images waiting to be moved by a clipboard cut are painted faded.
+    void setCutImages(const QSet<QString>& paths) { m_cutImages = paths; }
+    const QSet<QString>& cutImages() const { return m_cutImages; }
+
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
                const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option,
@@ -71,6 +75,7 @@ private:
 
     DatasetGridModel* m_model = nullptr;
     DatasetThumbnailCache* m_cache = nullptr;
+    QSet<QString> m_cutImages;          // case-folded paths of cut (faded) cards
     int m_padding = 8;
     int m_gap = 5;
 };
