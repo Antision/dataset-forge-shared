@@ -43,8 +43,15 @@ void liteCenterOnFirstShow(QWidget* window);
  *
  * Used by LiteWindow::showEvent (every dialog) and by the viewers that have to
  * come forward on *every* double click, when show() is already a no-op.
+ *
+ * `activate` = false brings the window forward *without* taking the keyboard.
+ * The image preview uses it: it is a viewer that appears next to the window the
+ * user is working in, and taking the focus there silently moved every arrow key
+ * (and Ctrl+C) to the preview until the user clicked back into the main window -
+ * reported as "after the image display window is open the tag list arrows stop
+ * working" (2026-12-14).
  */
-void liteRaiseOnTop(QWidget* window);
+void liteRaiseOnTop(QWidget* window, bool activate = true);
 
 class LiteWidget : public QWidget
 {

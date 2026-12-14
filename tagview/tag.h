@@ -25,6 +25,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <functional>
 #include <QTimer>
 #include <QVector>
 
@@ -956,6 +957,16 @@ QString serializePieces(int count, Getter getter, bool includeSentence = true)
 
     return out;
 }
+
+/**
+ * @brief The program's tag table, asked by the caption splitter.
+ *
+ * A '.' inside a tag the table knows ("ssss.gridman", ". .", "...") is not the
+ * end of a sentence; the comma-separated piece is simply a tag. Installed by the
+ * program (tqe: the `ctags` index). Null keeps the old dot heuristics only.
+ */
+using TagLookup = std::function<bool(const QString&)>;
+void setTagLookup(TagLookup lookup);
 
 // 文本 -> [tag / sentence]
 QList<ParsedPiece> splitTextToPieces(const QString& raw);

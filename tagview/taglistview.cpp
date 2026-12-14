@@ -1146,6 +1146,12 @@ void TagListView::createModelAndDelegate()
     // An empty row left behind by the inline editor disappears.
     connect(m_delegate,&QAbstractItemDelegate::closeEditor,this,[this](QWidget*,QAbstractItemDelegate::EndEditHint){
         finishRowEdit(this->currentIndex().row());
+        // Typing a tag ends with the keyboard back in the list: the next tag is
+        // one Ctrl+W away, without clicking the list again (2026-12-14).
+        QTimer::singleShot(0,this,[this]{
+            if(isVisible()&&!hasFocus())
+                setFocus(Qt::OtherFocusReason);
+        });
     });
     // Merge review chips (MERGE-07/10): the delegate owns the geometry, the view
     // only maps it to the screen and forwards it to the host.
@@ -1406,13 +1412,21 @@ void TagListView::leaveEvent(QEvent* event)
 
 bool TagListView::edit(const QModelIndex& index,EditTrigger trigger,QEvent* event)
 {
+    // QAbstractItemView::mouseMoveEvent() asks `edit(index, NoEditTriggers, event)`
+    // on *every* mouse move, and a current-row change asks with `CurrentChanged`.
+    // Neither is an edit gesture: they must reach the delegate (that is how the
+    // decoration chips are pressed) but may never open an editor. Answering yes
+    // for a sentence is what opened a new long-text window on every hover move
+    // ("several sentence editor windows"); the view's own edit triggers are
+    // double click and the edit key, so only those (or a forced edit) open it.
+    const bool explicitEdit=trigger!=NoEditTriggers&&trigger!=CurrentChanged;
     if(m_delegate&&index.isValid()){
         // A sentence is edited in the long-text window, never inline: the base
         // class would open the reused SuggestionEdit here (the double click
         // path runs before onViewDoubleClicked), leaving the inline editor and
         // an empty suggestion box behind the sentence window. Hosts without a
         // long-text window keep the old inline behaviour.
-        if(m_viewHost&&showing_list){
+        if(explicitEdit&&m_viewHost&&showing_list){
             if(const auto* core=index.data(TagListModel::TagCoreRole).value<teTag*>()){
                 if(core->type==teTag::sentence){
                     startEditingRow(index.row());
