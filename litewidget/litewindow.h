@@ -93,6 +93,16 @@ public:
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
+    /**
+     * @brief Whether showing this window should also take the keyboard focus.
+     *
+     * Dialogs and prompts must (a window that blocks its owner may not come up
+     * behind it); the image preview must not - it is a viewer next to the window
+     * the user is working in, and taking the focus there sent every arrow key to
+     * the preview (2026-12-14). Override to return false.
+     */
+    virtual bool activatesOnShow() const { return true; }
+
 signals:
     void closed();
 

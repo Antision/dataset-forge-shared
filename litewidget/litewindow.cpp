@@ -311,7 +311,9 @@ void LiteWindow::showEvent(QShowEvent* event)
     // both programs is a LiteWindow (message boxes, save prompts, the viewers), so
     // this is the one place that has to get it right - the "Recover session" box
     // was open and invisible, and the main window's X looked dead because of it.
-    liteRaiseOnTop(this);
+    // The image preview opts out: it is a viewer, not a prompt (see
+    // activatesOnShow()).
+    liteRaiseOnTop(this, activatesOnShow());
     // 子控件(表格、列表、按钮)收到鼠标移动,窗口自己的 mouseMoveEvent 不会跑,
     // 边缘光标的复位只能靠一个应用级过滤器(见 eventFilter)。只在显示期间装。
     if (!m_cursorFilterInstalled) {

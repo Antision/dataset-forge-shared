@@ -5,6 +5,16 @@
 
 #include <algorithm>
 
+namespace {
+TagLookup g_tagLookup;
+}
+
+void setTagLookup(TagLookup lookup)
+{
+    g_tagLookup=std::move(lookup);
+}
+
+
 int teTagList::initialize_push_back(const QString& str, bool forceSentence)
 {
     return initialize_push_back(std::make_shared<teTag>(str, forceSentence));
@@ -343,11 +353,15 @@ void teTag::read(const QString &str, bool ifclear, bool forceSentence)
         return;
     }
 
+    // A tag the program's table knows is a tag, whatever dots it contains
+    // (". .", "...", "ssss.gridman").
+    const bool knownTag = g_tagLookup && g_tagLookup(text);
+
     // Manually adding a tag: if it ends with a period right after a word
     // character, treat it as a sentence. ". ." and friends end in '.' too,
     // but their last dot is isolated (space before it) - a danbooru symbol
     // tag, not a sentence.
-    if (text.endsWith('.') && text.size() >= 2 && text[text.size() - 2] != ' ') {
+    if (!knownTag && text.endsWith('.') && text.size() >= 2 && text[text.size() - 2] != ' ') {
         words.push_back(new teWord(text));
         type = sentence;
 
@@ -519,6 +533,44 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
     //   "..."        -> 找不到
     //   "abc...,def" -> 找不到
     //   ". ."        -> 找不到（danbooru 符号 tag，点前后都是空格）
+    // The comma-separated piece a dot sits in, trimmed. If that piece is a tag
+    // the program knows, the dot is part of the tag and must not end a sentence.
+    auto pieceAround = [](const QString& line, int pos) -> QString {
+        int from = line.lastIndexOf(',', pos) + 1;
+        int to = line.indexOf(',', pos);
+        if (to < 0)
+            to = line.size();
+        return line.mid(from, to - from).trimmed();
+    };
+
+    // The word around a dot (a space-delimited run, punctuation at its ends
+    // dropped) and whether the dot sits *inside* it. A tag may also appear in a
+    // sentence ("she is looking at ssss.gridman."): there the last dot is the
+    // sentence end while the dot inside the tag is not.
+    auto wordAround = [](const QString& line, int pos) -> QPair<QString,bool> {
+        int from = pos, to = pos;
+        while (from > 0 && !line[from - 1].isSpace())
+            --from;
+        while (to < line.size() && !line[to].isSpace())
+            ++to;
+        QString run = line.mid(from, to - from);
+        auto isPunct = [](QChar c) {
+            return c == '.' || c == ',' || c == '(' || c == ')' || c == '\\';
+        };
+        auto inside = false;
+        for (int i = pos - from + 1; i < run.size(); ++i)
+            if (!isPunct(run[i])) {
+                inside = true;
+                break;
+            }
+        int a = 0, b = run.size();
+        while (a < b && isPunct(run[a]))
+            ++a;
+        while (b > a && isPunct(run[b - 1]))
+            --b;
+        return {run.mid(a, b - a), inside};
+    };
+
     auto findSentenceDot =
         [&](const QString& line, int start) -> int
     {
@@ -528,6 +580,21 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
             if (line[pos] != '.') {
                 ++pos;
                 continue;
+            }
+
+            // "ssss.gridman", ". .", "...": the piece is a tag of the table, so
+            // none of its dots is a sentence end (2026-12-14).
+            if (g_tagLookup && g_tagLookup(pieceAround(line, pos))) {
+                ++pos;
+                continue;
+            }
+            // A known tag in the middle of a sentence keeps its inner dot.
+            if (g_tagLookup) {
+                const QPair<QString,bool> word = wordAround(line, pos);
+                if (word.second && g_tagLookup(word.first)) {
+                    ++pos;
+                    continue;
+                }
             }
 
             // "...": 整组三个点跳过去

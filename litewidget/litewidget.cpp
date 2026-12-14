@@ -72,7 +72,7 @@ void liteCenterOnFirstShow(QWidget* window)
     window->setGeometry(frame);
 }
 
-void liteRaiseOnTop(QWidget* window)
+void liteRaiseOnTop(QWidget* window, bool activate)
 {
     if (!window)
         return;
@@ -84,19 +84,21 @@ void liteRaiseOnTop(QWidget* window)
     if (window->isHidden())
         window->show();
     window->raise();
-    window->activateWindow();
+    if (activate)
+        window->activateWindow();
     // Windows finishes activating the window that was clicked *after* the click
     // handler returns, so the raise above is often undone again. Repeating it on
     // the next event-loop turn is what makes the window stay in front.
     QPointer<QWidget> guard(window);
-    QTimer::singleShot(0, window, [guard] {
+    QTimer::singleShot(0, window, [guard, activate] {
         if (!guard)
             return;
         if (guard->isMinimized())
             guard->setWindowState((guard->windowState() & ~Qt::WindowMinimized)
                                   | Qt::WindowActive);
         guard->raise();
-        guard->activateWindow();
+        if (activate)
+            guard->activateWindow();
     });
 }
 
