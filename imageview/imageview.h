@@ -25,6 +25,9 @@ public:
     void setImageList(const QVector<QString> &list);
     /// Same, but starting at `currentIndex` (one decode instead of two).
     void setImageList(const QVector<QString> &list, int currentIndex);
+    /// Shows an in-memory image (the tag wiki post preview). The path list is
+    /// cleared so the image cannot be mistaken for a dataset picture.
+    void setImage(const QImage& image);
     void setCurrentIndex(int idx);
 
     QString currentImagePath() const;
@@ -83,6 +86,8 @@ public:
     void keyPressEvent(QKeyEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void setImage(const QString &path);
+    void setImage(const QImage &image,const QString &title=QString());
+    QString currentImagePath() const;
 signals:
     void nextImage();
     void prevImage();
