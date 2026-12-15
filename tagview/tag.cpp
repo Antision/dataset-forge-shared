@@ -306,6 +306,7 @@ teTag::teTag(teTag &&in):words(std::move(in.words)){
     markOrder=std::move(in.markOrder);
     decoration=std::move(in.decoration);
     decorationSet=in.decorationSet;
+    tailChips=std::move(in.tailChips);
     mergeOrigin=std::move(in.mergeOrigin);
     mergeState=in.mergeState;
     mergeActive=in.mergeActive;
@@ -325,6 +326,7 @@ teTag &teTag::operator=(const teTag &in){
     markOrder=in.markOrder;
     decoration=in.decoration;
     decorationSet=in.decorationSet;
+    tailChips=in.tailChips;
     mergeOrigin=in.mergeOrigin;
     mergeState=in.mergeState;
     mergeActive=in.mergeActive;

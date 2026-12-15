@@ -3,6 +3,7 @@
 #include "tagmarks.h"
 
 #include <QCoreApplication>
+#include <QCursor>
 #include <QFileInfo>
 #include <QLinearGradient>
 #include <QPersistentModelIndex>
@@ -538,7 +539,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     if (inactiveMerge)
         font.setStrikeOut(true);
     const QFontMetrics metrics(font);
-    const TagRowLayout layout = layoutTagRow(option.rect,visual,metrics);
+    const TagRowLayout layout = layoutTagRow(option.rect,visual,font);
 
     painter->save();
     if (inactiveMerge)
@@ -614,7 +615,30 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
 
     // Chips (MARK-05): the same layoutTagRow() the hit test uses.
     painter->setFont(font);
+    auto* chipView=qobject_cast<QAbstractItemView*>(parent());
+    const QPoint cursorPos=chipView
+        ?chipView->viewport()->mapFromGlobal(QCursor::pos()):QPoint(-1,-1);
+    const bool cursorOnRow=chipView&&chipView->indexAt(cursorPos)==index;
     for(const TagChip& chip:layout.chips){
+        if(chip.pill){
+            // Wiki alias chips: a rounded green-outlined pill after the text.
+            // The hover/pressed fill uses the same chip id the hit test uses.
+            const bool pressed=(m_pressedRow==index.row()&&m_pressedChip==chip.id);
+            const bool hovered=(cursorOnRow&&chip.rect.contains(cursorPos))
+                               ||(!chipView&&m_hoverRow==index.row()&&m_hoverChip==chip.id)
+                               ||pressed;
+            painter->setPen(QPen(QColor(0x00,0xb0,0x59),1));
+            painter->setBrush(hovered?QColor(0,176,89,pressed?130:82):Qt::NoBrush);
+            painter->drawRoundedRect(chip.rect,8,8);
+            QFont pillFont=font;
+            pillFont.setPixelSize(chip.iconPx>0?chip.iconPx:13);
+            painter->setFont(pillFont);
+            painter->setPen(Qt::white);
+            painter->drawText(chip.rect,Qt::AlignCenter,chip.icon);
+            painter->setFont(font);
+            painter->setBrush(Qt::NoBrush);
+            continue;
+        }
         // A merge chip is a state badge, not decoration: it gets a tinted pill
         // so `+ − M` reads at a glance even on a coloured row.
         const bool mergeChip=chip.id.startsWith(QLatin1String("merge:"));
@@ -759,8 +783,7 @@ bool TagDelegate::editorEvent(QEvent* event,QAbstractItemModel* model,
         if(!core)
             return false;
         const QFont font(appFontFamily(),15);
-        out=layoutTagRow(option.rect,tagVisualFor(*core),
-                         QFontMetrics(font));
+        out=layoutTagRow(option.rect,tagVisualFor(*core),font);
         return true;
     };
     auto chipAt=[&layoutFor,&option](const QPoint& pos)->QString{

@@ -499,9 +499,13 @@ void TagListView::keyPressEvent(QKeyEvent *event) {
     }
     if (event->matches(QKeySequence::SelectAll)) {
         selectAllRows();
-    } else if ((event->key() == Qt::Key_W && event->modifiers() == Qt::ControlModifier)||event->key() == Qt::Key_F4) {
+    } else if (((event->key() == Qt::Key_W && (event->modifiers() == Qt::ControlModifier
+                                              || event->modifiers() == Qt::ShiftModifier))
+                ||event->key() == Qt::Key_F4)) {
         tagInsertAbove();
-    } else if ((event->key() == Qt::Key_D && event->modifiers() == Qt::ControlModifier)||event->key() == Qt::Key_Delete) {
+    } else if (((event->key() == Qt::Key_D && (event->modifiers() == Qt::ControlModifier
+                                              || event->modifiers() == Qt::ShiftModifier))
+                ||event->key() == Qt::Key_Delete)) {
         tagErase();
         if(this)
             this->setFocus();
@@ -529,6 +533,9 @@ void TagListView::keyPressEvent(QKeyEvent *event) {
         copy();
     } else if (event->key() == Qt::Key_V && event->modifiers() == Qt::ControlModifier) {
         paste();
+    } else if (event->key() == Qt::Key_F && event->modifiers() == Qt::ShiftModifier) {
+        emit wikiFetchRequested(true);
+        event->accept();
     } else if (TypeSearch::isSearchKey(event)) {
         // A plain printable key searches the list: typing "solo" walks the rows
         // to the tag that starts with it. Qt's own search cannot be reached from
@@ -934,8 +941,8 @@ void TagListView::createMenu()
     menu->setStyleSheet(commonui::menuSheet());
     // Lucide 图标(common/ui/svgicon.h 运行时着色);旧的 menu_*.png 已删除。
     editAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),"edit (F2/Ctrl+E)");
-    deleteAction = menu->addAction(svgicon::menuIcon(":/icons/trash.svg"),"delete (Ctrl+D/del)");
-    insertAction = menu->addAction(svgicon::menuIcon(":/icons/chevrons-up.svg"),"insert above (Ctrl+W)");
+    deleteAction = menu->addAction(svgicon::menuIcon(":/icons/trash.svg"),"delete (Ctrl+D/Shift+D/del)");
+    insertAction = menu->addAction(svgicon::menuIcon(":/icons/chevrons-up.svg"),"insert above (Ctrl+W/Shift+W)");
     insertBelowAction = menu->addAction(svgicon::menuIcon(":/icons/chevrons-down.svg"),"insert below");
     cutAction = menu->addAction(svgicon::menuIcon(":/icons/scissors.svg"),"cut (Ctrl+X)");
     copyAction = menu->addAction(svgicon::menuIcon(":/icons/copy.svg"),"copy (Ctrl+C)");
@@ -987,6 +994,37 @@ void TagListView::setMergeActionsVisible(bool visible)
         mergeDeactivateAction->setVisible(visible);
 }
 
+void TagListView::setWikiActionsVisible(bool visible)
+{
+    m_wikiActionsVisible=visible;
+    if(wikiSeparator)
+        wikiSeparator->setVisible(visible);
+    if(fetchWikiAction)
+        fetchWikiAction->setVisible(visible);
+    if(fetchAliasesAction)
+        fetchAliasesAction->setVisible(visible);
+}
+
+QStringList TagListView::selectedTagTexts() const
+{
+    QStringList texts;
+    if(!this||!m_model||!showing_list)
+        return texts;
+    QModelIndexList rows=this->selectionModel()->selectedRows();
+    if(rows.isEmpty()&&this->currentIndex().isValid())
+        rows.append(this->currentIndex());
+    std::sort(rows.begin(),rows.end(),[](const QModelIndex&a,const QModelIndex&b){
+        return a.row()<b.row();
+    });
+    for(const QModelIndex& index:rows){
+        if(index.row()<0||index.row()>=int(showing_list->size()))
+            continue;
+        if(const std::shared_ptr<teTag> core=showing_list->shareAt(index.row()))
+            texts.append(static_cast<QString>(*core));
+    }
+    return texts;
+}
+
 void TagListView::copy()
 {
     QApplication::clipboard()->setText(getSelectText());
@@ -1028,7 +1066,7 @@ bool TagListView::rowTextIsElided(const QModelIndex& index) const
     const QFontMetrics metrics(font);
     const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
                                               core?tagVisualFor(*core):TagVisual(),
-                                              metrics);
+                                              font);
     // Same condition paint() uses before it calls elidedText().
     return metrics.horizontalAdvance(text)>rowLayout.textRect.width();
 }
@@ -1160,6 +1198,8 @@ void TagListView::createModelAndDelegate()
     connect(m_delegate,&TagDelegate::chipActivated,this,[this](teTag* core,const QString& chipId){
         if(core&&chipId.startsWith(QLatin1String("merge:")))
             emit mergeChipClicked(core,chipId);
+        else if(core&&chipId.startsWith(QLatin1String("wiki:")))
+            emit wikiChipClicked(core,chipId);
     });
     connect(m_delegate,&TagDelegate::mergeChipHovered,this,
             [this](teTag* core,const QString& chipId,const QPoint& viewportPos){
@@ -1177,6 +1217,23 @@ void TagListView::createModelAndDelegate()
     connect(cutAction,&QAction::triggered,this,[this]{ cut(); });
     connect(copyAction,&QAction::triggered,this,[this]{ copy(); });
     connect(pasteAction,&QAction::triggered,this,[this]{ paste(); });
+    // Wiki query (S13). Hidden unless a host enables them: gallery_info has no
+    // wiki store, so its menu stays exactly as it was.
+    menu->addSeparator();
+    wikiSeparator = menu->actions().last();
+    fetchWikiAction = menu->addAction(svgicon::menuIcon(":/icons/search.svg"),
+                                     "fetch wiki (Shift+F)");
+    fetchAliasesAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),
+                                        "fetch aliases and definition");
+    wikiSeparator->setVisible(false);
+    fetchWikiAction->setVisible(false);
+    fetchAliasesAction->setVisible(false);
+    connect(fetchWikiAction,&QAction::triggered,this,[this]{
+        emit wikiFetchRequested(true);
+    });
+    connect(fetchAliasesAction,&QAction::triggered,this,[this]{
+        emit wikiFetchRequested(false);
+    });
 }
 
 void TagListView::dropEvent(QDropEvent* event)
@@ -1343,7 +1400,7 @@ void TagListView::onViewDoubleClicked(const QModelIndex& index)
             const QFontMetrics metrics(font);
             const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
                                                       tagVisualFor(*core),
-                                                      metrics);
+                                                      font);
             const QVector<TagWord> words=layoutTagWords(rowLayout.textRect,
                                                         index.data(Qt::DisplayRole).toString(),
                                                         metrics);
@@ -1369,7 +1426,7 @@ int TagListView::wordStartAt(const QModelIndex& index,const QPoint& pos) const
     const QFontMetrics metrics(font);
     const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
                                               tagVisualFor(*core),
-                                              metrics);
+                                              font);
     const QVector<TagWord> words=layoutTagWords(rowLayout.textRect,
                                                 index.data(Qt::DisplayRole).toString(),
                                                 metrics);
@@ -1403,12 +1460,19 @@ void TagListView::mouseMoveEvent(QMouseEvent* event)
                 viewport()->update(visualRect(m_model->index(row,0)));
         }
     }
+    if(m_delegate){
+        const QModelIndex under=indexAt(event->position().toPoint());
+        if(under.isValid())
+            viewport()->update(visualRect(under));
+    }
     QListView::mouseMoveEvent(event);
 }
 
 void TagListView::leaveEvent(QEvent* event)
 {
     clearHoverWord();
+    if(viewport())
+        viewport()->update();
     QListView::leaveEvent(event);
 }
 
@@ -1453,7 +1517,7 @@ bool TagListView::edit(const QModelIndex& index,EditTrigger trigger,QEvent* even
                 const QFontMetrics metrics(font);
                 const TagRowLayout rowLayout=layoutTagRow(visualRect(index),
                                                           tagVisualFor(*core),
-                                                          metrics);
+                                                          font);
                 const QVector<TagWord> words=layoutTagWords(rowLayout.textRect,
                                                             index.data(Qt::DisplayRole).toString(),
                                                             metrics);

@@ -18,6 +18,13 @@ struct TagIconSpec {
     /// Drawn dimmed: a merge chip that is not active (the row will not be
     /// written, or the removal will not happen).
     bool dimmed=false;
+    /**
+     * @brief Draw this chip as a rounded text pill (the wiki alias chips).
+     *
+     * `value` is the text inside the pill instead of an emoji. The delegate
+     * renders it after the tag text instead of before it (see tailChips).
+     */
+    bool pill=false;
     /// True when `value` is a file path rather than an emoji/character.
     bool isImage() const;
 };
@@ -47,6 +54,13 @@ struct TagVisual {
     QVector<TagIconSpec> icons;
     /// Merge review chips (`+ − M`), always before `icons` (MARK-08).
     QVector<TagIconSpec> mergeChips;
+    /**
+     * @brief Chips drawn after the tag text (the wiki alias pills).
+     *
+     * They are kept apart from `icons` because the row must reserve room on the
+     * right for them; the text is elided to what is left between the two groups.
+     */
+    QVector<TagIconSpec> tailChips;
     /// Colour of the tag text while a merge is being reviewed (MERGE-06).
     /// Invalid means "the delegate's normal white/black".
     QColor textColor;

@@ -1,5 +1,6 @@
 #include "tagmarks.h"
 #include "log.h"
+#include "fonts.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -610,6 +611,7 @@ QVector<TagIconSpec> mergeChipsFor(const teTag& tag)
 TagVisual tagVisualFor(const teTag& tag)
 {
     TagVisual visual=TagMarkRegistry::instance().resolve(tag);
+    visual.tailChips=tag.tailChips;
     if(tag.mergeState==TagMergeState::None)
         return visual;
     visual.mergeChips=mergeChipsFor(tag);
@@ -636,9 +638,12 @@ void ensureTagDecoration(const std::shared_ptr<teTag>& tag)
 }
 
 TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
-                          const QFontMetrics& metrics)
+                          const QFont& font)
 {
-    Q_UNUSED(metrics);
+    const QFontMetrics metrics(font);
+    QFont pillFont=font;
+    pillFont.setPixelSize(13);
+    const QFontMetrics pillMetrics(pillFont);
     TagRowLayout layout;
     // Icons sit close to the border and to each other; the old 4+3px insets plus
     // a 15pt advance made one emoji push the text a whole chip-width away.
@@ -675,10 +680,52 @@ TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
         placeChip(visual.icons[i],QStringLiteral("icon:%1").arg(i));
 
     const int textLeft=layout.chips.isEmpty()?rowRect.left()+inset:x+1;
+
+    // Tail (wiki alias) pills: rounded text boxes after the tag text. They are
+    // laid out from the right so a long tag elides instead of pushing them out.
+    int textRightExclusive=rowRect.right()+1-inset;
+    QVector<TagChip> tailChips;
+    int tailTotal=0;
+    constexpr int tailGap=2;
+    constexpr int tailPadding=6;
+    const int tailTop=rowRect.top()+(rowRect.height()-20)/2;
+    for(const TagIconSpec& icon:visual.tailChips){
+        if(icon.value.isEmpty())
+            continue;
+        TagChip chip;
+        chip.id=icon.id.isEmpty()?QStringLiteral("tail:%1").arg(tailChips.size()):icon.id;
+        chip.icon=icon.value;
+        chip.tooltip=icon.tooltip;
+        chip.color=icon.color;
+        chip.dimmed=icon.dimmed;
+        chip.pill=true;
+        chip.tail=true;
+        chip.iconPx=13;
+        chip.rect=QRect(0,tailTop,pillMetrics.horizontalAdvance(icon.value)+2*tailPadding,20);
+        tailTotal+=chip.rect.width();
+        tailChips.append(chip);
+    }
+    if(!tailChips.isEmpty()){
+        tailTotal+=tailGap*(tailChips.size()-1);
+        int tailLeft=rowRect.right()-inset-tailTotal;
+        for(TagChip& chip:tailChips){
+            chip.rect.moveLeft(tailLeft);
+            tailLeft+=chip.rect.width()+tailGap;
+        }
+        textRightExclusive=rowRect.right()-inset-tailTotal-2;
+        layout.chips+=tailChips;
+    }
     layout.textRect=QRect(textLeft,rowRect.top(),
-                          std::max(0,rowRect.right()-textLeft-inset),
+                          std::max(0,textRightExclusive-textLeft),
                           rowRect.height());
     return layout;
+}
+
+TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
+                          const QFontMetrics& metrics)
+{
+    Q_UNUSED(metrics);
+    return layoutTagRow(rowRect,visual,QFont(appFontFamily(),15));
 }
 
 QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
@@ -798,4 +845,3 @@ int wordAtPosition(const QVector<TagWord>& words,const QPoint& pos)
             return i;
     return -1;
 }
-

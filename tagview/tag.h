@@ -125,6 +125,7 @@ public:
         markOrder=in.markOrder;
         decoration=in.decoration;
         decorationSet=in.decorationSet;
+        tailChips=in.tailChips;
         mergeOrigin=in.mergeOrigin;
         mergeState=in.mergeState;
         mergeActive=in.mergeActive;
@@ -163,6 +164,14 @@ public:
      */
     TagVisual decoration;
     bool decorationSet=false;
+    /**
+     * @brief Alias pills shown after the row's text (wiki editor).
+     *
+     * Display-only, like decoration: derived from the tag text and the stored
+     * wiki record. It is kept outside TagVisual because the decoration control
+     * rewrites `decoration` on every read and must not drop these chips.
+     */
+    QVector<TagIconSpec> tailChips;
     void setMark(const QString& ownerId,const QString& markId){
         if(ownerId.isEmpty()||markId.isEmpty())
             return;
