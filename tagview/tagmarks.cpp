@@ -717,11 +717,21 @@ QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
         TagWord word;
         word.start=start;
         word.length=(end-start)+tail;
+        word.text=wordText;
+        word.slot=slot;
         // The ink rectangle, measured with the very alignment paint() draws with.
         // Doing the ascent/descent arithmetic here instead put the bottom edge
         // above the descender of "gpyj", so those letters hung out of their frame.
+        // The delegate paints every word at exactly `slot`, so this bounding
+        // rect is the word's real ink; the margin keeps every letter off the
+        // border (the paint path draws the frame as rect.adjusted(0,0,-1,-1)):
+        // left -2 and right +4 end up as a 2px gap beside b/h/t stems and a
+        // 1-3px gap after the last letter (at 150% scaling the rasterized ink
+        // reaches 0.3px from the border with only +3); bottom +3 ends up as a
+        // 2px gap under g/j/p/y descenders (their ink reaches the descent line
+        // exactly, so 0 margin without this).
         word.rect=metrics.boundingRect(slot,Qt::AlignVCenter|Qt::AlignLeft,wordText)
-                      .adjusted(0,0,1,0);
+                      .adjusted(-2,0,+4,+3);
         words.append(word);
         pos=end;
     }

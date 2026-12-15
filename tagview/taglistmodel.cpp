@@ -713,7 +713,22 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
         painter->setPen(textInk);
         const QString elided=metrics.elidedText(text,Qt::ElideMiddle,
                                                 std::max(0,layout.textRect.width()));
-        painter->drawText(layout.textRect,Qt::AlignVCenter|Qt::AlignLeft,elided);
+        // One drawText for the whole row drifts against the rounded QFontMetrics
+        // advances the word frames use: glyph advances accumulate fractionally
+        // while horizontalAdvance() rounds the sum, so later words' ink crawled
+        // left out of their frames (the "boots" frame sat 2px right of its b).
+        // Words exist only for an un-elided row; the delegate then paints each
+        // word at the exact slot layoutTagWords() reported, which makes the
+        // painted ink and the hover frame / double-click geometry the same
+        // numbers by construction.
+        QVector<TagWord> words;
+        if(elided==text)
+            words=layoutTagWords(layout.textRect,text,metrics);
+        if(words.isEmpty())
+            painter->drawText(layout.textRect,Qt::AlignVCenter|Qt::AlignLeft,elided);
+        else
+            for(const TagWord& word:words)
+                painter->drawText(word.slot,Qt::AlignVCenter|Qt::AlignLeft,word.text);
     }
 
     // Word hover: the frame goes around the word under the pointer, not around

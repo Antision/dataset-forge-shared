@@ -91,6 +91,14 @@ TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
  */
 struct TagWord {
     QRect rect;      ///< viewport coordinates, vertically centred in the row
+    /// The pen rectangle the delegate paints this word with. The delegate does
+    /// NOT draw the row as one string: it draws every word at exactly this
+    /// slot, so the painted ink lands inside `rect` by construction (the
+    /// whole-string pen drifts against rounded QFontMetrics advances, which
+    /// pushed later words' ink out of their frames).
+    QRect slot;
+    /// The word's characters (no trailing space); what the delegate draws.
+    QString text;
     int start=0;     ///< first character of the word in the tag text
     /// Characters to select for this word: the word plus the one space after it,
     /// so that typing over a selection replaces a word, not the whole tag.
