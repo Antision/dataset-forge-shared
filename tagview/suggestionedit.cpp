@@ -1,4 +1,6 @@
 #include "suggestionedit.h"
+#include <QFile>
+#include <QTextStream>
 #include "task_runner.h"
 
 namespace {
@@ -178,6 +180,8 @@ void SuggestionEdit::resetContainer(){
 }
 
 bool SuggestionEdit::event(QEvent *e) {
+    if (e->type() == QEvent::FocusIn) {
+    }
     if (e->type() == QEvent::FocusOut) {
         auto focusEvent = static_cast<QFocusEvent*>(e);
         if (focusEvent->reason() == Qt::FocusReason::OtherFocusReason ||
@@ -220,6 +224,18 @@ void SuggestionEdit::keyPressEvent(QKeyEvent *event) {
         default:
             break;
         }
+    }
+    // No suggestion list on screen: the arrows are the text editor's - Up goes
+    // to the start of the line, Down to the end (2026-12-15).
+    if (event->key() == Qt::Key_Up) {
+        home(false);
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Down) {
+        end(false);
+        event->accept();
+        return;
     }
     QLineEdit::keyPressEvent(event);
 }

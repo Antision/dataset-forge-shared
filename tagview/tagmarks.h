@@ -96,7 +96,7 @@ struct TagWord {
     /// slot, so the painted ink lands inside `rect` by construction (the
     /// whole-string pen drifts against rounded QFontMetrics advances, which
     /// pushed later words' ink out of their frames).
-    QRect slot;
+    QRectF slot;
     /// The word's characters (no trailing space); what the delegate draws.
     QString text;
     int start=0;     ///< first character of the word in the tag text
@@ -115,6 +115,16 @@ struct TagWord {
  */
 QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
                                 const QFontMetrics& metrics);
+/**
+ * @brief The same, with the pen positions taken from fractional advances.
+ *
+ * For the paint path: rounding every word prefix (what the QFontMetrics
+ * overload has to do) makes the visible space between two words depend on where
+ * the surrounding words happen to end. The slots here are the real advances and
+ * are meant to be painted with Qt::TextDontClip.
+ */
+QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
+                                const QFont& font);
 
 /**
  * @brief The word under `pos`, or -1 when the position is in a gap / off the text.

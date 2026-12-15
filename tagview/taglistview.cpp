@@ -17,6 +17,8 @@
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QTimer>
+#include <QFile>
+#include <QTextStream>
 
 size_t TagListView::size() const{
     if(showing_list)
