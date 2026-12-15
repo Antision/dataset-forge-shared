@@ -1001,8 +1001,8 @@ void TagListView::setWikiActionsVisible(bool visible)
         wikiSeparator->setVisible(visible);
     if(fetchWikiAction)
         fetchWikiAction->setVisible(visible);
-    if(fetchAliasesAction)
-        fetchAliasesAction->setVisible(visible);
+    if(openWikiAction)
+        openWikiAction->setVisible(visible);
 }
 
 QStringList TagListView::selectedTagTexts() const
@@ -1223,16 +1223,16 @@ void TagListView::createModelAndDelegate()
     wikiSeparator = menu->actions().last();
     fetchWikiAction = menu->addAction(svgicon::menuIcon(":/icons/search.svg"),
                                      "fetch wiki (Shift+F)");
-    fetchAliasesAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),
-                                        "fetch aliases and definition");
+    openWikiAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),
+                                    "open in wiki window");
     wikiSeparator->setVisible(false);
     fetchWikiAction->setVisible(false);
-    fetchAliasesAction->setVisible(false);
+    openWikiAction->setVisible(false);
     connect(fetchWikiAction,&QAction::triggered,this,[this]{
         emit wikiFetchRequested(true);
     });
-    connect(fetchAliasesAction,&QAction::triggered,this,[this]{
-        emit wikiFetchRequested(false);
+    connect(openWikiAction,&QAction::triggered,this,[this]{
+        emit wikiOpenRequested(m_contextTagText);
     });
 }
 
@@ -1615,6 +1615,16 @@ void TagListView::finishRowEdit(int row)
 void TagListView::onViewContextMenu(const QPoint& pos)
 {
     const QModelIndex index = this->indexAt(pos);
+    m_contextTagText.clear();
+    if(index.isValid()&&showing_list&&index.row()>=0
+       &&index.row()<int(showing_list->size())){
+        if(const std::shared_ptr<teTag> core=showing_list->shareAt(index.row()))
+            m_contextTagText=static_cast<QString>(*core);
+    }
+    if(m_contextTagText.isEmpty()){
+        if(const std::shared_ptr<teTag> core=currentCore())
+            m_contextTagText=static_cast<QString>(*core);
+    }
     if(index.isValid()&&!this->selectionModel()->isSelected(index))
         setSelectCurrentCore(showing_list&&index.row()<int(showing_list->size())
                                  ?showing_list->shareAt(index.row())

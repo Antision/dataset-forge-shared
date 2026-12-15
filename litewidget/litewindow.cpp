@@ -33,6 +33,8 @@ QHash<QString, QRect> s_savedGeometry;
 
 LiteWindow::LiteWindow(QWidget* parent)
     : LiteWidget(parent)
+    , m_titleBarHeight(litewidget2::kStripHeight)
+    , m_cornerRadius(litewidget2::kBodyRadius)
 {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground, true);
@@ -104,13 +106,13 @@ QVBoxLayout* LiteWindow::contentLayout() const
 
 QRect LiteWindow::titleBarRect() const
 {
-    return QRect(0, 0, width(), litewidget2::kStripHeight);
+    return QRect(0, 0, width(), m_titleBarHeight);
 }
 
 QRect LiteWindow::closeRect() const
 {
     return QRect(width() - litewidget2::kCloseWidth, 0,
-                 litewidget2::kCloseWidth, litewidget2::kStripHeight);
+                 litewidget2::kCloseWidth, m_titleBarHeight);
 }
 
 QRect LiteWindow::toggleRect() const
@@ -121,6 +123,42 @@ QRect LiteWindow::toggleRect() const
 QRect LiteWindow::minimizeRect() const
 {
     return toggleRect().translated(-litewidget2::kCloseWidth, 0);
+}
+
+void LiteWindow::setTitleBarHeight(int height)
+{
+    height = qMax(litewidget2::kStripHeight, height);
+    if (m_titleBarHeight == height)
+        return;
+    m_titleBarHeight = height;
+    layoutChildren();
+    updateGeometry();
+    update();
+}
+
+void LiteWindow::setCornerRadius(qreal radius)
+{
+    radius = qMax(0.0, radius);
+    if (qFuzzyCompare(m_cornerRadius, radius))
+        return;
+    m_cornerRadius = radius;
+    layoutChildren();
+    update();
+}
+
+void LiteWindow::setTitleBarLeadingWidget(QWidget* widget)
+{
+    if (m_titleBarLeading == widget)
+        return;
+    if (m_titleBarLeading && m_titleBarLeading->parentWidget() == this)
+        m_titleBarLeading->deleteLater();
+    m_titleBarLeading = widget;
+    if (m_titleBarLeading) {
+        m_titleBarLeading->setParent(this);
+        m_titleBarLeading->show();
+    }
+    layoutChildren();
+    update();
 }
 
 QSize LiteWindow::sizeHint() const
@@ -135,7 +173,7 @@ QSize LiteWindow::sizeHint() const
     if (!content.isValid() || content.isEmpty())
         return QSize(640, 480);
     return QSize(content.width() + 2 * litewidget2::kContentInset,
-                 content.height() + litewidget2::kStripHeight + litewidget2::kContentInset);
+                 content.height() + m_titleBarHeight + litewidget2::kContentInset);
 }
 
 QSize LiteWindow::minimumSizeHint() const
@@ -150,7 +188,7 @@ QSize LiteWindow::minimumSizeHint() const
     if (!content.isValid())
         content = QSize(0, 0);
     return QSize(qMax(320, content.width() + 2 * litewidget2::kContentInset),
-                 qMax(160, content.height() + litewidget2::kStripHeight
+                 qMax(160, content.height() + m_titleBarHeight
                                + litewidget2::kContentInset));
 }
 
@@ -175,17 +213,46 @@ void LiteWindow::layoutChildren()
 {
     if (m_content) {
         const int inset = litewidget2::kContentInset;
-        const int top = litewidget2::kStripHeight;
+        const int top = m_titleBarHeight;
         m_content->setGeometry(inset, top, width() - 2 * inset,
                                height() - top - inset);
         // 面板多半会铺自己的深色底(QSS),不裁会把左下/右下画成直角。
         const QPainterPath clip = litewidget2::contentPath(
-            QRectF(QPointF(0, 0), QSizeF(m_content->size())), 0.0);
+            QRectF(QPointF(0, 0), QSizeF(m_content->size())),
+            qMax(0.0, m_cornerRadius - inset));
         m_content->setMask(QRegion(clip.toFillPolygon().toPolygon()));
+    }
+    if (m_titleBarLeading) {
+        QSize target=m_titleBarLeading->sizeHint();
+        if (m_titleBarLeading->minimumSize() == m_titleBarLeading->maximumSize())
+            target=m_titleBarLeading->size();
+        const int height=qBound(20, target.height(), qMax(20, m_titleBarHeight - 8));
+        const int width=qMax(20, target.width());
+        const int x=litewidget2::kContentInset + 8;
+        const int y=(m_titleBarHeight - height) / 2;
+        m_titleBarLeading->setGeometry(x, y, width, height);
+        m_titleBarLeading->raise();
     }
     if (m_closeButton) {
         m_closeButton->setFixedSize(closeRect().size());
         m_closeButton->setGeometry(closeRect());
+        if (!m_maximized && m_cornerRadius > litewidget2::kBodyRadius + 0.5) {
+            // The button's own hover corner is 2px; clip it to the window's
+            // larger outer radius so the red close hover cannot fill the
+            // transparent rounded corner.
+            const QRectF r(m_closeButton->rect());
+            const qreal rad=qMin(m_cornerRadius, qMin(r.width(), r.height()) / 2.0);
+            QPainterPath clip;
+            clip.moveTo(r.left(), r.top());
+            clip.lineTo(r.right() - rad, r.top());
+            clip.quadTo(r.right(), r.top(), r.right(), r.top() + rad);
+            clip.lineTo(r.right(), r.bottom());
+            clip.lineTo(r.left(), r.bottom());
+            clip.closeSubpath();
+            m_closeButton->setMask(QRegion(clip.toFillPolygon().toPolygon()));
+        } else {
+            m_closeButton->clearMask();
+        }
         m_closeButton->raise();
     }
     if (m_toggleButton) {
@@ -218,7 +285,7 @@ QPainterPath LiteWindow::silhouette(qreal inset) const
     const QRectF r = QRectF(rect()).adjusted(inset, inset, -inset, -inset);
     const qreal radius = m_maximized
                              ? 0.0
-                             : qMax(0.0, qreal(litewidget2::kBodyRadius) - inset);
+                             : qMax(0.0, m_cornerRadius - inset);
     QPainterPath path;
     path.addRoundedRect(r, radius, radius);
     return path;
@@ -234,19 +301,63 @@ void LiteWindow::paintEvent(QPaintEvent* event)
     // 任务进行中时,内框(也就是标题栏那一条)换成暗绿色。
     const QColor& strip = m_busy ? litewidget2::kStripColorBusy
                                  : litewidget2::kStripColor;
-    painter.fillPath(silhouette(0), litewidget2::kOutlineColor);
-    painter.fillPath(silhouette(litewidget2::kStroke), strip);
-    painter.fillPath(litewidget2::bodyPath(QRectF(rect()), litewidget2::kContentInset, false),
-                     litewidget2::kBodyColor);
+    const qreal radius = m_maximized ? 0.0 : m_cornerRadius;
+    const bool customFrame = m_titleBarHeight != litewidget2::kStripHeight
+                             || !qFuzzyCompare(m_cornerRadius,
+                                               qreal(litewidget2::kBodyRadius));
+    if (customFrame) {
+        QPainterPath outer;
+        outer.addRoundedRect(QRectF(rect()), radius, radius);
+        painter.fillPath(outer, litewidget2::kOutlineColor);
+        QPainterPath inner;
+        inner.addRoundedRect(QRectF(rect()).adjusted(litewidget2::kStroke,
+                                                     litewidget2::kStroke,
+                                                     -litewidget2::kStroke,
+                                                     -litewidget2::kStroke),
+                             qMax(0.0, radius - litewidget2::kStroke),
+                             qMax(0.0, radius - litewidget2::kStroke));
+        painter.fillPath(inner, strip);
+        const QRectF bodyRect=QRectF(rect()).adjusted(
+            litewidget2::kContentInset, m_titleBarHeight,
+            -litewidget2::kContentInset, -litewidget2::kContentInset);
+        const qreal bodyRadius=qMax(0.0, radius - litewidget2::kContentInset);
+        QPainterPath body;
+        body.moveTo(bodyRect.left(), bodyRect.top());
+        body.lineTo(bodyRect.right(), bodyRect.top());
+        body.lineTo(bodyRect.right(), bodyRect.bottom() - bodyRadius);
+        if (bodyRadius >= 0.5)
+            body.arcTo(QRectF(bodyRect.right() - 2 * bodyRadius,
+                              bodyRect.bottom() - 2 * bodyRadius,
+                              2 * bodyRadius, 2 * bodyRadius), 0, -90);
+        else
+            body.lineTo(bodyRect.right(), bodyRect.bottom());
+        body.lineTo(bodyRect.left() + bodyRadius, bodyRect.bottom());
+        if (bodyRadius >= 0.5)
+            body.arcTo(QRectF(bodyRect.left(), bodyRect.bottom() - 2 * bodyRadius,
+                              2 * bodyRadius, 2 * bodyRadius), 270, -90);
+        else
+            body.lineTo(bodyRect.left(), bodyRect.bottom());
+        body.lineTo(bodyRect.left(), bodyRect.top());
+        body.closeSubpath();
+        painter.fillPath(body, litewidget2::kBodyColor);
+    } else {
+        painter.fillPath(silhouette(0), litewidget2::kOutlineColor);
+        painter.fillPath(silhouette(litewidget2::kStroke), strip);
+        painter.fillPath(litewidget2::bodyPath(QRectF(rect()), litewidget2::kContentInset, false),
+                         litewidget2::kBodyColor);
+    }
 
     if (!windowTitle().isEmpty()) {
-        const int left = litewidget2::kContentInset + 10;
+        const int left = (m_titleBarLeading && m_titleBarLeading->isVisible())
+                             ? m_titleBarLeading->geometry().right() + 10
+                             : litewidget2::kContentInset + 10;
         const int right = minimizeRect().left() - 6;
-        const QRect textRect(left, 0, qMax(0, right - left), litewidget2::kStripHeight);
+        const QRect textRect(left, 0, qMax(0, right - left), m_titleBarHeight);
         if (textRect.width() > 8) {
             QFont titleFont = font();
             if (titleFont.pointSizeF() > 0.0)
-                titleFont.setPointSizeF(qMax(8.0, titleFont.pointSizeF() - 1.5));
+                titleFont.setPointSizeF(qMax(8.0, titleFont.pointSizeF()
+                                                 + (m_titleBarHeight > 32 ? 0.5 : -1.5)));
             painter.setFont(titleFont);
             painter.setPen(QColor(0xc9, 0xc9, 0xc9));
             const QString elided = painter.fontMetrics().elidedText(

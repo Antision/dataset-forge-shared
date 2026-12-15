@@ -57,6 +57,28 @@ public:
     QRect toggleRect() const;
     QRect minimizeRect() const;
 
+    /**
+     * @brief Optional taller title bar and rounder frame.
+     *
+     * The default stays the shared 22px strip / 2px radius. A window that puts
+     * real controls (for example the wiki refresh button) into the title bar
+     * can raise the bar and round the frame more strongly without changing
+     * every other LiteWindow.
+     */
+    void setTitleBarHeight(int height);
+    int titleBarHeight() const { return m_titleBarHeight; }
+    void setCornerRadius(qreal radius);
+    qreal cornerRadius() const { return m_cornerRadius; }
+    /**
+     * @brief A widget shown at the left of the title bar.
+     *
+     * Ownership passes to the window. The title text starts after it; the rest
+     * of the bar stays available for dragging, double-click maximize and the
+     * usual snap-to-top gesture.
+     */
+    void setTitleBarLeadingWidget(QWidget* widget);
+    QWidget* titleBarLeadingWidget() const { return m_titleBarLeading; }
+
     /// 最大化状态由自己维护,不读系统状态。
     bool isMaximizedFlag() const { return m_maximized; }
     void setMaximizedFlag(bool on);
@@ -167,6 +189,9 @@ private:
     bool m_maximized = false;
     QRect m_restoreGeometry;
     bool m_busy = false;
+    int m_titleBarHeight;
+    qreal m_cornerRadius;
+    QWidget* m_titleBarLeading = nullptr;
 
     bool m_resizing = false;
     int m_resizeEdges = EdgeNone;
