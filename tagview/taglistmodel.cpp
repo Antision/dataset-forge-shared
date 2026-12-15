@@ -517,9 +517,14 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     const bool anchor   = index.row()==m_anchorRow;
     const bool cursor   = index.row()==m_cursorRow;
     const bool mainLook = anchor||cursor;
+    // A cursor/anchor row that is NOT selected is not "selected": it gets the
+    // green frame and green text with the row's own background, so that a
+    // Ctrl+click deselection and the row Ctrl+↑/↓ moved to read as unselected
+    // (2026-12-15).
+    const bool cursorOnly = mainLook&&!selected;
     // The row does not light up as a whole: the hover frame belongs to one word
     // and is drawn below (the old widget based list had a widget per word).
-    const TagColors colors = colorsFor(selected,mainLook,false);
+    const TagColors colors = colorsFor(selected,mainLook&&selected,false);
 
     auto* core = index.data(TagListModel::TagCoreRole).value<teTag*>();
     const TagVisual visual = core ? tagVisualFor(*core)
@@ -544,7 +549,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     // a selected row is painted the reftaglist green (background, border and
     // white text) and the tag's own colour comes back when deselected. The
     // cursor/anchor row gets the same treatment even when it is not selected.
-    if(selected||mainLook){
+    if(selected){
         painter->setBrush(colors.background);
         painter->setPen(Qt::NoPen);
         painter->drawRect(rect);
@@ -668,7 +673,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     // border so the black text has a frame to sit in.
     painter->setBrush(Qt::NoBrush);
     if(mainLook){
-        painter->setPen(QPen(colors.border,1));
+        painter->setPen(QPen(cursorOnly?QColor(0x00,0xd9,0x6d):colors.border,1));
     }else if(selected){
         painter->setPen(QPen(colors.border,1));
     }else if(visual.whiteDominant){
@@ -698,8 +703,9 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
         painter->setFont(font);
         // Selected (and cursor/anchor) rows carry the reftaglist look: white
         // words on the green fill, whatever decoration the tag has.
-        QColor textInk=(selected||mainLook)?QColor(255,255,255)
-                              :(visual.whiteDominant?QColor(0,0,0):Qt::white);
+        QColor textInk=selected?QColor(255,255,255)
+                      :cursorOnly?QColor(0x00,0xd9,0x6d)
+                      :(visual.whiteDominant?QColor(0,0,0):Qt::white);
         // MERGE-06: while a merge is reviewed the row says what it is - green
         // added, red removed, yellow rewritten. Selection keeps its own green.
         if(!selected&&!mainLook&&visual.textColor.isValid())
