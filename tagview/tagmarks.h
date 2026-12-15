@@ -15,6 +15,7 @@
 #include "tagvisual.h"
 
 #include <QColor>
+#include <QFont>
 #include <QFontMetrics>
 #include <QHash>
 #include <QRegularExpression>
@@ -63,6 +64,10 @@ struct TagChip {
     QColor color;
     /// Merge chip that is not active: drawn hollow.
     bool dimmed=false;
+    /// A rounded text pill (wiki alias chip) rather than an icon.
+    bool pill=false;
+    /// Drawn after the tag text (the row's right side).
+    bool tail=false;
 };
 
 /// The geometry of one row: the chips on the left and the text that is left.
@@ -80,6 +85,15 @@ struct TagRowLayout {
  */
 TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
                           const QFontMetrics& metrics);
+/**
+ * @brief The same layout, with the row font known.
+ *
+ * The tail (alias) pills are text: their widths have to be measured with the
+ * chip font, which the metrics-only overload cannot know. The delegate and the
+ * view use this one so paint and hit testing agree.
+ */
+TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
+                          const QFont& font);
 
 /**
  * @brief One word of a tag row: where it is drawn and which characters it covers.

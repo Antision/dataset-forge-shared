@@ -251,6 +251,17 @@ public:
      */
     void setMergeActionsVisible(bool visible);
     bool mergeActionsVisible() const { return m_mergeActionsVisible; }
+    /**
+     * @brief Shows/hides the wiki query entries in the context menu.
+     *
+     * Like the merge entries, the view has no wiki policy: it only asks the
+     * host to fetch. Hidden by default so gallery_info never sees them.
+     */
+    void setWikiActionsVisible(bool visible);
+    bool wikiActionsVisible() const { return m_wikiActionsVisible; }
+    /// Tag texts of the selected rows (or the current row when nothing is
+    /// selected), top to bottom. Empty when the list shows nothing.
+    QStringList selectedTagTexts() const;
 public slots:
     void onViewClicked(const QModelIndex& index);
     void onViewDoubleClicked(const QModelIndex& index);
@@ -274,6 +285,11 @@ signals:
     void mergeChipHoverLeft();
     /// The context menu asked to activate/deactivate the selected merge rows.
     void mergeActivateRequested(bool activate);
+    /// Shift+F or the context menu asked to fetch wiki data. `full` is true for
+    /// "fetch wiki" and false for "fetch aliases and definition".
+    void wikiFetchRequested(bool full);
+    /// Another row's wiki alias chip was clicked (`wiki:alias:*` or `wiki:more`).
+    void wikiChipClicked(teTag* core,const QString& chipId);
 protected:
     void dropEvent(QDropEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -353,6 +369,8 @@ private:
     QAction* mergeDeactivateAction=nullptr;
     QAction* mergeSeparator=nullptr;
     bool m_mergeActionsVisible=false;
+    QAction *fetchWikiAction=nullptr,*fetchAliasesAction=nullptr,*wikiSeparator=nullptr;
+    bool m_wikiActionsVisible=false;
     /// The popup's grace timer.
     QTimer* tagDisplayHideTimer=nullptr;
     /// Core that was current before a model reset (external changes rebuild the
