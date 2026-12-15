@@ -11,6 +11,8 @@
 #include <QSaveFile>
 
 #include <QSet>
+#include <QTextLayout>
+#include <QFontMetricsF>
 
 
 #include <algorithm>
@@ -718,7 +720,7 @@ QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
         word.start=start;
         word.length=(end-start)+tail;
         word.text=wordText;
-        word.slot=slot;
+        word.slot=QRectF(slot);
         // The ink rectangle, measured with the very alignment paint() draws with.
         // Doing the ascent/descent arithmetic here instead put the bottom edge
         // above the descender of "gpyj", so those letters hung out of their frame.
@@ -731,6 +733,57 @@ QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
         // 2px gap under g/j/p/y descenders (their ink reaches the descent line
         // exactly, so 0 margin without this).
         word.rect=metrics.boundingRect(slot,Qt::AlignVCenter|Qt::AlignLeft,wordText)
+                      .adjusted(-2,0,+4,+3);
+        words.append(word);
+        pos=end;
+    }
+    return words;
+}
+
+QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
+                                const QFont& font)
+{
+    QVector<TagWord> words;
+    if(text.isEmpty()||textRect.width()<=0)
+        return words;
+    const QFontMetrics metrics(font);
+    if(metrics.horizontalAdvance(text)>textRect.width())
+        return words;
+    // The word positions come from a QTextLayout of the WHOLE text: the same
+    // shaping and glyph advances QPainter uses for the painted glyphs. Font
+    // metrics are not enough - a long word's hinted advances can be a few
+    // pixels narrower than its horizontalAdvance(), which showed up as a gap
+    // after "asymmetrical" and as the clipped "xxxxxx" (2026-12-15).
+    QTextLayout layout(text,font);
+    layout.beginLayout();
+    QTextLine line=layout.createLine();
+    if(line.isValid())
+        line.setLineWidth(1e6);
+    layout.endLayout();
+    auto xAt=[&line](int index)->qreal{
+        return line.isValid()? line.cursorToX(index) : 0.0;
+    };
+    const int size=text.size();
+    int pos=0;
+    while(pos<size){
+        int start=pos;
+        while(start<size&&text.at(start)==QLatin1Char(' '))
+            ++start;
+        if(start>=size)
+            break;
+        int end=start;
+        while(end<size&&text.at(end)!=QLatin1Char(' '))
+            ++end;
+        const QString wordText=text.mid(start,end-start);
+        const qreal left=xAt(start);
+        const qreal width=xAt(end)-xAt(start);
+        TagWord word;
+        word.start=start;
+        word.length=(end-start)+((end<size)?1:0);
+        word.text=wordText;
+        word.slot=QRectF(textRect.left()+left,textRect.top(),
+                         std::max<qreal>(1,width),textRect.height());
+        word.rect=metrics.boundingRect(word.slot.toRect(),Qt::AlignVCenter|Qt::AlignLeft,wordText)
                       .adjusted(-2,0,+4,+3);
         words.append(word);
         pos=end;

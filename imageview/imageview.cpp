@@ -6,7 +6,12 @@
 ImageViewCanvas::ImageViewCanvas(QWidget *parent)
     : QWidget(parent)
 {
-    setFocusPolicy(Qt::StrongFocus);
+    // ClickFocus: showing the preview window must not move the keyboard focus
+    // into it. StrongFocus made the canvas the focus widget as soon as the
+    // tool window was shown, so the tag editor kept the focus only in Qt's
+    // bookkeeping while the arrows went to the preview's canvas (which moves
+    // the tag list / switches pictures) - 2026-12-15.
+    setFocusPolicy(Qt::ClickFocus);
     setMouseTracking(true);
     setAttribute(Qt::WA_OpaquePaintEvent);
 }
