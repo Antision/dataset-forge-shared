@@ -53,6 +53,18 @@ void ImageViewCanvas::setImageList(const QVector<QString> &list, int currentInde
     loadImageAt(m_curIndex);
 }
 
+void ImageViewCanvas::setImage(const QImage& image)
+{
+    m_images.clear();
+    m_curIndex=-1;
+    m_image=image;
+    m_scale=1.0;
+    m_offset={0.0,0.0};
+    adjustToFit();
+    update();
+    emit imageChanged(QString());
+}
+
 void ImageViewCanvas::setCurrentIndex(int idx)
 {
     if (idx < 0 || idx >= m_images.size()) return;
@@ -287,6 +299,18 @@ void ImageView::setImage(const QString &path)
     setWindowTitle(QFileInfo(path).fileName());
     imgView->setImageList({path});
     imgView->setCurrentIndex(0);
+}
+
+void ImageView::setImage(const QImage& image,const QString& title)
+{
+    if(!imgView) return;
+    setWindowTitle(title);
+    imgView->setImage(image);
+}
+
+QString ImageView::currentImagePath() const
+{
+    return imgView?imgView->currentImagePath():QString();
 }
 void ImageView::keyPressEvent(QKeyEvent *event)
 {
