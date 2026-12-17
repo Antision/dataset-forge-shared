@@ -184,6 +184,12 @@ public:
     int setSelectRangeCore(std::shared_ptr<teTag> core,bool ifclear=true);
     bool isCoreSelected(std::shared_ptr<teTag> core) const;
     void ensureCoreVisible(std::shared_ptr<teTag> core);
+    /// F5: re-read the list in the editors (runs the merge the editors would do
+    /// on a freshly opened picture) without touching the caption file.
+    void rereadListForMerge();
+    /// Shift+F5 / Ctrl+F5: discard the in-memory edits and read the caption text
+    /// file again (a missing file leaves the list empty).
+    void rereadCaptionFile();
     /// Scrolls back to the top of the list.
     void scrollToTop();
     /**
@@ -294,6 +300,9 @@ signals:
     void wikiOpenRequested(const QString& tag);
     /// Another row's wiki alias chip was clicked (`wiki:alias:*` or `wiki:more`).
     void wikiChipClicked(teTag* core,const QString& chipId);
+    /// A row was clicked (the editor lists mirror the click into their reftag
+    /// list so the same tag is scrolled to there).
+    void tagClicked(teTag* core);
 protected:
     void dropEvent(QDropEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;

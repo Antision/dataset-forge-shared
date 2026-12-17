@@ -180,7 +180,9 @@ void TagListView::setSelectCurrentCore(std::shared_ptr<teTag> core,bool ifclear)
     const QModelIndex index = m_model->index(row,0);
     if(ifclear){
         this->clearSelection();
-        this->setCurrentIndex(index);
+        // setCurrentIndex() (QAbstractItemView) would clear the selection too;
+        // set the current index only and let the select() below decide.
+        this->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
         this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     }else{
         // Same meaning as the widget based list: the old current becomes an
@@ -189,7 +191,10 @@ void TagListView::setSelectCurrentCore(std::shared_ptr<teTag> core,bool ifclear)
         const QModelIndex old=this->currentIndex();
         if(old.isValid()&&old!=index)
             this->selectionModel()->select(old,QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        this->setCurrentIndex(index);
+        // NoUpdate only: this used to be setCurrentIndex(), which clears the
+        // selection, so a ref list mirroring a click into this list dropped the
+        // Shift range (select A, Shift+click B lost A - 2026-12-16).
+        this->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
         this->selectionModel()->select(index,QItemSelectionModel::Select|QItemSelectionModel::Rows);
     }
     setAnchorRow(row);                  // the new current row is the new anchor
@@ -477,6 +482,19 @@ void TagListView::tagInsertBelow(bool edit,std::shared_ptr<teTag>newtag,int remo
     }
 }
 
+namespace {
+QStringList tagTextsOf(teTagList* list)
+{
+    QStringList out;
+    if(!list)
+        return out;
+    for(int i=0;i<list->size();++i)
+        if(const std::shared_ptr<teTag> tag=list->shareAt(i))
+            out << static_cast<QString>(*tag);
+    return out;
+}
+} // namespace
+
 void TagListView::keyPressEvent(QKeyEvent *event) {
     if(!showing_list) return;
     if(handleTagDisplayEscape(event))
@@ -533,7 +551,18 @@ void TagListView::keyPressEvent(QKeyEvent *event) {
         copy();
     } else if (event->key() == Qt::Key_V && event->modifiers() == Qt::ControlModifier) {
         paste();
-    } else if (event->key() == Qt::Key_F && event->modifiers() == Qt::ShiftModifier) {
+    } else if (event->key() == Qt::Key_F5) {
+        // Hidden shortcuts: F5 re-reads the list (the editors merge), Shift/Ctrl+F5
+        // discards the edits and reads the caption file again.
+        const Qt::KeyboardModifiers m=event->modifiers();
+        if(m&(Qt::ShiftModifier|Qt::ControlModifier))
+            rereadCaptionFile();
+        else
+            rereadListForMerge();
+        event->accept();
+    } else if (event->key() == Qt::Key_F
+               && (event->modifiers() == Qt::ShiftModifier
+                   || event->modifiers() == Qt::ControlModifier)) {
         emit wikiFetchRequested(true);
         event->accept();
     } else if (TypeSearch::isSearchKey(event)) {
@@ -545,6 +574,77 @@ void TagListView::keyPressEvent(QKeyEvent *event) {
     } else {
         event->ignore();        // the view handles everything else
     }
+}
+
+void TagListView::rereadListForMerge()
+{
+    if(!showing_list)
+        return;
+    if(m_delegate)
+        m_delegate->stopEditing();
+    hideTagDisplay();
+    const QStringList before=tagTextsOf(showing_list);
+    if(m_editorHost)
+        m_editorHost->readAll(showing_list);
+    if(m_model)
+        m_model->refreshAll();
+    refreshDecorations();
+    const QStringList after=tagTextsOf(showing_list);
+    if(before!=after){
+        // The editors merged / rewrote tags: that is a change the caption file
+        // does not have yet, so the list counts as edited from here on.
+        if(showing_list->isSaved){
+            showing_list->isSaved=false;
+            emit dirtyChanged(true);
+        }
+        m_anchorRow=-1;
+        if(m_delegate)
+            m_delegate->setAnchorRow(-1);
+        if(m_model)
+            m_model->refreshAll();
+    }
+}
+
+void TagListView::rereadCaptionFile()
+{
+    if(!showing_list||m_imagePath.isEmpty())
+        return;
+    const QString imagePath=m_imagePath;
+    if(m_delegate)
+        m_delegate->stopEditing();
+    hideTagDisplay();
+    typeSearchState.reset();
+    const QString path=m_captionSource?m_captionSource->captionPathFor(m_imagePath):QString();
+    QString content;
+    if(!path.isEmpty()){
+        QFile file(path);
+        if(file.open(QIODevice::ReadOnly|QIODevice::Text)){
+            QTextStream in(&file);
+            in.setEncoding(QStringConverter::Utf8);
+            content=in.readAll();
+        }
+    }
+    // Discard every in-memory edit (and the undo history) and rebuild the list
+    // from the caption text.
+    {
+        teTagList::ChangeSuppressor suppressor(showing_list);
+        showing_list->clear();
+        const auto pieces=splitTextToPieces(content);
+        for(const auto& piece:pieces)
+            if(!piece.text.isEmpty())
+                showing_list->initialize_push_back(piece.text,piece.sentence);
+        showing_list->isTagsLoaded=true;
+        showing_list->isSaved=true;
+    }
+    // Detach the model/editors and reset the row state, then attach the same list
+    // again: reloading it in place left the view painted with the old rows until
+    // the cursor swept over them (2026-12-16). clear() forgets showing_list, so
+    // the list has to be kept here.
+    teTagList* reloadList=showing_list;
+    clear();
+    m_imagePath=imagePath;
+    load(reloadList);
+    emit dirtyChanged(false);
 }
 
 void TagListView::typeSearch(const QString &text){
@@ -1222,7 +1322,7 @@ void TagListView::createModelAndDelegate()
     menu->addSeparator();
     wikiSeparator = menu->actions().last();
     fetchWikiAction = menu->addAction(svgicon::menuIcon(":/icons/search.svg"),
-                                     "fetch wiki (Shift+F)");
+                                     "fetch wiki (Shift+F / Ctrl+F)");
     openWikiAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),
                                     "open in wiki window");
     wikiSeparator->setVisible(false);
@@ -1382,6 +1482,8 @@ void TagListView::onViewClicked(const QModelIndex& index)
         showTagDisplayCore(showing_list->shareAt(row));
     else
         hideTagDisplay();
+    if(const std::shared_ptr<teTag> clicked=showing_list->shareAt(row))
+        emit tagClicked(clicked.get());
 }
 
 void TagListView::onViewDoubleClicked(const QModelIndex& index)
