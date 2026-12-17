@@ -82,6 +82,11 @@ public:
 signals:
     void directoryOpened(const QString& root);
     void autoPastePreferenceChanged(bool on);
+    /// An image group was renamed on disk (grid, viewer or F2): the host can
+    /// follow the new path in any other file list it shows.
+    void imageRenamed(const QString& oldPath, const QString& newPath);
+    /// A folder was renamed on disk: pictures below it keep their relative paths.
+    void folderRenamed(const QString& oldPath, const QString& newPath);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

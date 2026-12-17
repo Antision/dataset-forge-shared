@@ -1015,9 +1015,10 @@ void DatasetBrowserWindow::ensureViewer()
     m_viewer->setRoot(m_index.root());
     m_viewer->setAutoPastePreference(m_autoPaste);
     connect(m_viewer, &DatasetViewerWindow::imageRenamed, this,
-            [this](const QString&, const QString& newPath) {
+            [this](const QString& oldPath, const QString& newPath) {
                 m_viewerKeepHint = newPath;
                 refresh();
+                emit imageRenamed(oldPath, newPath);
             });
     connect(m_viewer, &DatasetViewerWindow::imageRemoved, this,
             [this](const QString& oldPath) {
@@ -1243,8 +1244,10 @@ void DatasetBrowserWindow::renameEntry(const DatasetEntry& entry)
                              *error = applyError;
                          return false;
                      }
-                     m_viewerKeepHint = plan.groups.first().targetImage;
+                     const QString newPath = plan.groups.first().targetImage;
+                     m_viewerKeepHint = newPath;
                      refresh();
+                     emit imageRenamed(path, newPath);
                      return true;
                  });
     dialog.run();
@@ -1264,6 +1267,10 @@ void DatasetBrowserWindow::renameFolderEntry(const DatasetFolder& folder)
                                                   QString* error) -> bool {
                            if (!DatasetGroupOps::renameFolder(path, base, error))
                                return false;
+                           const QFileInfo oldFolder(path);
+                           const QString newFolder =
+                               QDir::cleanPath(oldFolder.absolutePath() + QLatin1Char('/')
+                                               + base.trimmed());
                            if (m_viewer && m_viewer->isVisible()
                                && pathIsInside(m_viewer->currentImagePath(), path)) {
                                // The picture lives in the renamed folder; its old
@@ -1272,6 +1279,7 @@ void DatasetBrowserWindow::renameFolderEntry(const DatasetFolder& folder)
                                m_viewer->hide();
                            }
                            refresh();
+                           emit folderRenamed(path, newFolder);
                            return true;
                        });
     dialog.run();
