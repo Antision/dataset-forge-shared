@@ -4,27 +4,18 @@
 #include "dedupenv.h"
 
 #include <QDir>
-#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalBlocker>
-#include <QTextStream>
 
 using namespace dedup;
 
 namespace {
 
-/* 我们自己改选择集时,别让 onSelectionChanged 把它记成"异常变化" */
-struct KnownSelectionChange {
-    bool *flag;
-    explicit KnownSelectionChange(bool *f) : flag(f) { if (flag) *flag = true; }
-    ~KnownSelectionChange() { if (flag) *flag = false; }
-};
-
 constexpr int kThumbSize = dedup::kThumbnailMaxSize;  // 128
 constexpr int kThumbGap  = 3;
 constexpr int kMargin    = 6;
-/* 两栏文字的左边界:两张缩略图(含间距)之后 */
+/* Left border of two columns of text: after two thumbnails (including spacing) */
 constexpr int kCol1Left  = kMargin + kThumbSize + kThumbGap + kThumbSize + 12;
 constexpr int kColGap    = 18;
 constexpr int kLineCount = 4;
@@ -90,7 +81,7 @@ QString folderNameOf(const QString &path)
     return name.isEmpty() ? QStringLiteral("?") : name;
 }
 
-/* 文件所在的直接父目录(规范化:cleanPath + 小写;Windows 大小写/分隔符不敏感) */
+/* The immediate parent directory where the file is located (normalized: cleanPath + lowercase; Windows case/separator insensitive) */
 QString parentDirOfPath(const QString &path)
 {
     if (path.isEmpty()) return QString();
@@ -268,7 +259,7 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
     else
         painter->fillRect(r, QColor(24, 24, 40));
 
-    // ===== 两张缩略图,整体靠左对齐,间隔3px =====
+    // ===== Two thumbnails, aligned to the left, spaced 3px =====
     const QRect thumbARect(r.left() + kMargin, r.top() + kMargin, kThumbSize, kThumbSize);
     const QRect thumbBRect(thumbARect.right() + 1 + kThumbGap, r.top() + kMargin,
                            kThumbSize, kThumbSize);
@@ -285,7 +276,7 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
             return;
         }
 
-        // 缩略图还没有 -> 登记懒加载,并先显示文件名占位
+        // The thumbnail is not available yet -> register lazy loading and display the file name placeholder first
         if (m_view) m_view->markRowPainted(index.row(), isA);
 
         QFont f(appFontFamily());
@@ -300,7 +291,7 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
     drawThumb(thumbARect, item->thumbA, item->pathA, true);
     drawThumb(thumbBRect, item->thumbB, item->pathB, false);
 
-    // ===== 右侧文字:两栏,最后一行单独占满 =====
+    // ===== Text on the right: two columns, the last line alone =====
     const int textLeft  = r.left() + kCol1Left;
     const int textWidth = std::max(80, r.width() - kCol1Left - kMargin);
     const int colWidth  = std::max(60, (textWidth - kColGap) / 2);
@@ -323,7 +314,7 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
 
     const QColor plain(230, 230, 230);
 
-    // 第0行: pHash distance | ORB similarity
+    // Line 0: pHash distance | ORB similarity
     drawCell(0, 0,
              QStringLiteral("pHash distance: %1")
                  .arg(item->pHashDistance == INT_MAX ? QStringLiteral("-")
@@ -333,7 +324,7 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
              QStringLiteral("ORB similarity: %1%").arg(item->orbMatchRatio * 100.0, 0, 'f', 1),
              plain);
 
-    // 第1行: 尺寸比较 | 质量比较
+    // Row 1: Size comparison | Quality comparison
     const qint64 areaA = static_cast<qint64>(item->sizeA.width()) * item->sizeA.height();
     const qint64 areaB = static_cast<qint64>(item->sizeB.width()) * item->sizeB.height();
     const double areaRatio = (areaB > 0) ? 100.0 * areaA / areaB : 0.0;
@@ -344,7 +335,7 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
                       formatSizeText(item->sizeB))
                  .arg(areaRatio, 0, 'f', 1),
              plain);
-    /* 质量行:括号里是 qualityRank,JPEG 用 DQT 估计值、无损格式固定 101 */
+    /* Quality row: qualityRank in brackets, JPEG is fixed with DQT estimated value, lossless format 101 */
     drawCell(1, 1,
              QStringLiteral("Quality: %1(%2) %3 %4(%5)")
                  .arg(item->formatA).arg(item->qualityRankA)
@@ -352,16 +343,16 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
                  .arg(item->formatB).arg(item->qualityRankB),
              plain);
 
-    // 第2行: pix diff | State
+    // Row 2: pix diff | State
     drawCell(0, 2,
              item->pixelDiffComputed
                  ? QStringLiteral("pix diff: %1").arg(item->pixelDiffRatio, 0, 'f', 8)
                  : QStringLiteral("pix diff: computing..."),
              plain);
     /*
-     * 状态文字要能表达"叠加态":失效 + 已移除同时成立。
-     * 例:筛选里处理了一张 invalid 的图 d 的对(d-e),删掉 e 之后
-     * 这一对既"因为 d 失效"又"e 已被本对删掉",只显示一个都会丢信息。
+     * The status text must be able to express the "superposition state": invalid + removed at the same time.
+     * Example: A pair of pictures invalid and d (d-e) were processed in the filter, and then e was deleted.
+     * This pair is both "because d is invalid" and "e has been deleted by this pair". If only one is displayed, information will be lost.
      */
     QString stateText = pairStateName(item->state);
     if (isInvalidState(item->state) && item->removedMask != 0) {
@@ -372,9 +363,9 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
             stateText += QStringLiteral(" + ") + extra.join(QLatin1Char('+'));
     }
     /*
-     * 第二条叠加轴:state 不是 Invalid*,但某一侧已经被别的对移走了。
-     * 例:A-B 被 jump 掉,之后在 B-C 里删了 B —— A-B 仍是 Skipped,
-     * 但它的 B 已经不在原处了,不能恢复、不能操作。只显示 "Skipped" 会骗人。
+     * The second superimposed axis: state is not Invalid*, but one side has been removed by another pair.
+     * Example: A-B was deleted by jump, and then B was deleted in B-C - A-B is still Skipped,
+     * But its B is no longer in its original place and cannot be restored or operated. Just showing "Skipped" would be deceiving.
      */
     if (!isInvalidState(item->state) && item->invalidMask != 0) {
         QStringList extra;
@@ -387,10 +378,10 @@ void DuplicatePairListDelegate::paint(QPainter *painter, const QStyleOptionViewI
         stateText.prepend(QStringLiteral("FILTER | "));
     drawCell(1, 2, QStringLiteral("State: %1").arg(stateText),
              (isInvalidState(item->state) || item->invalidMask != 0)
-                 ? stateColor(5)          // 只要有一侧没了,就按失效的红字显示
+                 ? stateColor(5)          // As long as one side is missing, it will be displayed as invalid in red.
                  : stateColor(item->state));
 
-    // 第3行: rootInputFolder名称:filename (单独占最后一行)
+    // Line 3: rootInputFolder Name: filename (the last line alone)
     const QString line4 = QStringLiteral("%1:%2   |   %3:%4")
                               .arg(folderNameOf(item->rootA), fileNameOf(item->pathA),
                                    folderNameOf(item->rootB), fileNameOf(item->pathB));
@@ -416,48 +407,46 @@ DuplicatePairListView::DuplicatePairListView(QWidget *parent)
     setWrapping(false);
     setResizeMode(QListView::Adjust);
     setUniformItemSizes(true);
-    setSelectionMode(QAbstractItemView::ExtendedSelection);   // 支持Ctrl/Shift多选
+    setSelectionMode(QAbstractItemView::ExtendedSelection);   // Support Ctrl/Shift multiple selection
     setSelectionBehavior(QAbstractItemView::SelectRows);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setMouseTracking(true);
     setSpacing(2);
-    setContextMenuPolicy(Qt::DefaultContextMenu);   // 走我们重写的contextMenuEvent
+    setContextMenuPolicy(Qt::DefaultContextMenu);   // Take our rewritten contextMenuEvent
 
-    // 只用于浏览和批量操作,不接收文件drop
+    // Only used for browsing and batch operations, does not receive files drop
     setAcceptDrops(false);
     setDragEnabled(false);
     setDragDropMode(QAbstractItemView::NoDragDrop);
     if (viewport()) viewport()->installEventFilter(this);
 
     /*
-     * 锚点跟随当前行。
+     * The anchor point follows the current line.
      *
-     * 之前锚点只在三条路径上更新(普通左键、↑↓ 键盘导航、syncCurrentIndex),
-     * 而 currentIndex 还可能被别的地方推着走(重建、重排后的回填、任何"顺手同步
-     * 一下选中"的分支)。只要有一条路径没带上锚点,就会出现
-     * "屏幕上当前停在 2901,Shift+左键却从之前的 2824 开始选一大片"。
+     * Previously, anchor points were only updated on three paths (normal left click, ↑↓ keyboard navigation, syncCurrentIndex),
+     * And currentIndex may also be pushed away by other places (reconstruction, backfill after rearrangement, any "smooth synchronization"
+     * Click to select the branch of "). As long as there is a path without an anchor point, it will appear
+     * "The screen is currently stopped at 2901, but the left button of Shift+ selects a large area starting from the previous 2824."
      *
-     * 与其一条条堵路径,不如把不变量钉死:**锚点 = 用户看到的当前行**。
-     * Shift/拖动只改选择集、不改 current,所以这里加钩子不会破坏区域选择。
+     * Rather than blocking each path, it’s better to nail down the invariant: **Anchor point = the current row that the user sees**.
+     * Dragging Shift/ only changes the selection set, not current, so adding hooks here will not destroy the area selection.
      */
     if (selectionModel()) {
-        connect(selectionModel(), &QItemSelectionModel::selectionChanged, this,
-                &DuplicatePairListView::onSelectionChanged);
         connect(selectionModel(), &QItemSelectionModel::currentRowChanged, this,
                 [this](const QModelIndex &cur, const QModelIndex &) {
                     /*
-                     * 例外:拖动/右键菜单结束后我们【有意】把 current 还原到按下前那一行
-                     * (current 代表主显示区正在显示的 pair,不该被多选带走),
-                     * 那次还原不该把锚点也一起拖回去。
+                     * Exception: After the drag/right-click menu is completed, we [intentionally] restore current to the row before pressing
+                     * (current represents pair that is being displayed in the main display area and should not be taken away by the multi-select),
+                     * That restore shouldn't drag the anchor point back with it.
                      */
                     if (m_suppressAnchorFromCurrent) return;
                     m_anchorRow = cur.isValid() ? cur.row() : -1;
                 });
     }
 
-    // 懒加载:滚动/尺寸变化/重绘之后汇总一次
+    // Lazy loading: summarized once after scrolling/size change/redrawing
     m_lazyTimer = new QTimer(this);
     m_lazyTimer->setSingleShot(true);
     m_lazyTimer->setInterval(60);
@@ -471,16 +460,15 @@ DuplicatePairListView::DuplicatePairListView(QWidget *parent)
 void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
 {
     /*
-     * 重建整个模型(beginResetModel/endResetModel)会把选中和滚动位置一起清掉。
-     * pair数量在千级,ListView的滚动位置是按像素滚的,重建之后如果不做处理,
-     * 用户"滚了半天的位置"就会丢 —— 表现就是每次状态变化后列表自己弹回顶部/当前项。
+     * Rebuilding the entire model (beginResetModel/endResetModel) will clear the selection and scroll position together.
+     * The number of pair is in the thousand level. The scroll position of ListView is rolled by pixels. If no processing is done after reconstruction,
+     * The user will lose the position he has been scrolling for a long time - the performance is that the list will bounce back to the top/current item every time the status changes.
      *
-     * 这里把原来的滚动位置记下来,重建后再对回同一个pair(按pairIndex而不是行号,
-     * 因为重排/状态变化后行号可能已经变了)。找不到就保持顶部。
+     * Note the scroll position here, and then return to the same pair after reconstruction (press pairIndex instead of the line number,
+     * Because the line number may have changed after reordering/status change). If you can't find it, keep it at the top.
      */
     const int keepPairIndex = currentPairIndex();
     const int keepScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
-    const int anchorBeforeSetPairs = m_anchorRow;
 
     m_paintedRowsA.clear();
     m_paintedRowsB.clear();
@@ -489,7 +477,7 @@ void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
     m_model->setItems(QVector<DuplicatePairItem>(items));
 
     if (m_model->count() <= 0) {
-        // 列表空了:作废可能还挂着的"恢复滚动位置"回调,免得它去动一个空列表
+        // The list is empty: invalidate the "restore scroll position" callback that may still be pending to prevent it from touching an empty list
         ++m_scrollRestoreToken;
         m_anchorRow = -1;
         emitLazyLoadForVisibleRows();
@@ -497,18 +485,17 @@ void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
     }
 
     /*
-     * 模型 reset 之后 selectionModel 的 currentIndex 已经失效,必须重落一个,
-     * 否则列表没有"当前行"。
+     * After model reset, selectionModel and currentIndex have expired and must be replaced.
+     * Otherwise the list has no "current row".
      *
-     * 【关键】不能无条件落到第 0 行:调用方(rebuildPairList)之后虽然大多会
-     * 跟着 syncPairListSelection 把 current 挪回 m_currentIndex,但只要有路径漏掉
-     * (例如"完全重复归属收尾"里的 rebuildPairList),第 0 行就会留下来当
-     * Shift 区域选择的起点 —— 表现就是"从一个很靠前的位置开始区域选择"。
-     * 这里直接按重建前的当前 pair 回填,漏同步也不会跑偏。
+     * [Key] Cannot fall to line 0 unconditionally: Although most of the callers (rebuildPairList) will
+     * Follow syncPairListSelection and move current back to m_currentIndex, but as long as there is a path missing
+     * (For example, rebuildPairList in "Complete Repeat Attribution Ending"), line 0 will be left as
+     * Shift The starting point of area selection - the performance is "start area selection from a very early position".
+     * Here, directly press the current pair before reconstruction to backfill, and there will be no deviation if the synchronization is missed.
      */
     {
         const int keepRow = m_model->rowForPairIndex(keepPairIndex);
-        KnownSelectionChange guard(&m_knownSelectionChange);
         if (keepRow >= 0) {
             selectionModel()->setCurrentIndex(m_model->index(keepRow, 0),
                                               QItemSelectionModel::ClearAndSelect);
@@ -517,28 +504,25 @@ void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
             selectionModel()->clearCurrentIndex();
         }
         m_anchorRow = keepRow;
-        dedup::traceShift(QStringLiteral("SETPAIRS n=%1 keepPair=%2 keepRow=%3 anchor %4 -> %5")
-                       .arg(m_model->count()).arg(keepPairIndex).arg(keepRow)
-                       .arg(anchorBeforeSetPairs).arg(m_anchorRow));
     }
 
     /*
-     * 恢复滚动位置。
+     * Restore scroll position.
      *
-     * 重建后行列布局不变(行高固定),所以直接把像素偏移塞回去就能回到原来的位置。
-     * 注意:这里【刻意不做】scrollTo(PositionAtCenter) —— 那个是"跳转"才需要的语义,
-     * 而 rebuild 只是刷新状态。把滚动位置原样还给用户才是对的。
+     * After reconstruction, the row and column layout remains unchanged (the row height is fixed), so the original pixel offset can be restored directly.
+     * Note: [Deliberately not doing it] scrollTo (PositionAtCenter) here - that is the semantics required for "jump",
+     * And rebuild just refreshes the status. It is only right to return the scroll position to the user unchanged.
      *
-     * model reset 之后 QListView 往往还没完成内建 layout(滚动条 range 也还没更新),
-     * 这时 setValue 会被 clamp 掉。所以延到事件循环下一轮再设一次;
-     * 同时记下这次要恢复的目标,避免被随后的其它 setValue 覆盖。
+     * After model reset, QListView often has not yet completed the built-in layout (the scroll bar range has not yet been updated),
+     * At this time, setValue will be replaced by clamp. So it is postponed to the next round of the event loop and reset again;
+     * At the same time, write down the target to be restored this time to avoid being overwritten by other subsequent setValue.
      */
     const int targetScroll = keepScroll;
     const bool keepScrollValid = (keepPairIndex < 0 || m_model->rowForPairIndex(keepPairIndex) >= 0);
 
     const int token = ++m_scrollRestoreToken;
     auto restoreScroll = [this, targetScroll, keepScrollValid, token]() {
-        // 已经被一次真正的"跳转"(syncCurrentIndex ScrollAlways)接管了,放弃这次恢复
+        // Has been taken over by a real "jump" (syncCurrentIndex ScrollAlways), give up this recovery
         if (token != m_scrollRestoreToken) return;
         if (!verticalScrollBar()) return;
         if (!keepScrollValid) { scrollToTop(); return; }
@@ -546,7 +530,7 @@ void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
     };
 
     if (verticalScrollBar()) {
-        // 先试一次(通常这次就够);range 未就绪时下次事件循环再补一次
+        // Try it once first (usually this time is enough); if range is not ready, try it again in the next event loop.
         restoreScroll();
         QTimer::singleShot(0, this, restoreScroll);
     }
@@ -609,19 +593,16 @@ void DuplicatePairListView::syncCurrentIndex(int index, int pairCount, ScrollMod
 {
     auto clearSelectionAndReset = [this]() {
         if (selectionModel()) {
-            KnownSelectionChange guard(&m_knownSelectionChange);
             selectionModel()->clearSelection();
             selectionModel()->clearCurrentIndex();
         }
-        // 没有当前行了,锚点也一并作废:下一次 Shift+左键退化为只选被点的那一行
+        // There is no current line, and the anchor point is also invalidated: next time Shift+ the left button will degenerate to only select the clicked line.
         m_anchorRow = -1;
     };
 
-    dedup::traceShift(QStringLiteral("SYNC index=%1 count=%2 scroll=%3 anchorBefore=%4")
-                   .arg(index).arg(pairCount).arg(int(scrollMode)).arg(m_anchorRow));
 
     if (index < 0) {
-        // 越界(向前):取消选中;只有显式要求跳转时才滚回顶部
+        // Out of bounds (forward): unchecked; scroll back to top only if explicitly asked to jump
         clearSelectionAndReset();
         if (scrollMode == ScrollAlways)
             scrollToTop();
@@ -629,7 +610,7 @@ void DuplicatePairListView::syncCurrentIndex(int index, int pairCount, ScrollMod
     }
 
     if (index >= pairCount) {
-        // 越界(向后,所有pair都处理完了):取消选中;只有显式要求跳转时才滚到底部
+        // Out of bounds (backward, all pair processed): unchecked; scroll to bottom only if explicitly asked to jump
         clearSelectionAndReset();
         if (scrollMode == ScrollAlways && m_model->count() > 0)
             scrollTo(m_model->index(m_model->count() - 1, 0), QAbstractItemView::PositionAtBottom);
@@ -644,33 +625,31 @@ void DuplicatePairListView::syncCurrentIndex(int index, int pairCount, ScrollMod
 
     const QModelIndex idx = m_model->index(row, 0);
     {
-        KnownSelectionChange guard(&m_knownSelectionChange);
         selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect);
     }
 
     /*
-     * 当前行就是区域选择的锚点。
-     * 所有程序性跳转(remove A/B 后自动前进、previous/next、Jump、批量操作后定位)
-     * 都会走这里,所以"用户眼里的当前位置"和"Shift 选择的起点"永远是同一个。
+     * The current row is the anchor point for the range selection.
+     * All programmatic jumps (automatic forward after remove A/B, previous/next, Jump, positioning after batch operation)
+     * They will all go here, so the "current position in the user's eyes" and the "starting point of Shift selection" are always the same.
      */
     m_anchorRow = row;
-    dedup::traceShift(QStringLiteral("SYNC -> row=%1 anchor=%2").arg(row).arg(m_anchorRow));
 
     if (scrollMode == ScrollAlways) {
         /*
-         * 用户点击列表项触发的主显示区切换会走到这里(ScrollNever 就不会进来),
-         * 而那种场景下目标行本来就在屏幕里 —— 无需居中。
-         * 只有目标行已经滚出视野(快捷键/按钮跳转、批量操作后跳到的Pending可能离得很远)
-         * 才真正滚动,并且优先用 EnsureVisible:
-         *   - 行完全可见 -> 什么都不做,滚动位置保持不变;
-         *   - 行不可见   -> 最小幅度滚动让它露出,而不是粗暴地居中。
-         * 这样"列表卡顿时向下滚了半天,一操作就被拽回中央"的问题就没了。
+         * The main display area switch triggered by the user clicking on the list item will go here (ScrollNever will not come in),
+         * In that scenario, the target row is already on the screen - no need to center it.
+         * Only the target row has scrolled out of view (the Pending that jumps after shortcut key/button jump or batch operation may be far away)
+         * to really scroll, and use EnsureVisible: first
+         * - row is fully visible -> does nothing, scroll position remains unchanged;
+         * - row invisible -> minimal scrolling to reveal it, rather than brutally centering it.
+         * In this way, the problem of "the list is stuck and scrolls down for a long time, and then is pulled back to the center as soon as the operation is performed" is gone.
          */
         const QRect itemRect = visualRect(idx);
         const QRect area = viewport() ? viewport()->rect() : rect();
         if (!itemRect.isValid() || !area.contains(itemRect)) {
-            // 这是一次真正的"跳转":作废 setPairs 里排队的那次"恢复原滚动位置",
-            // 否则它会在事件循环下一轮把刚跳到的视图又拽回去。
+            // This is a real "jump": invalidating the "restore original scroll position" queued in setPairs,
+            // Otherwise, it will drag back the view it just jumped to in the next round of the event loop.
             ++m_scrollRestoreToken;
             scrollTo(idx, QAbstractItemView::EnsureVisible);
         }
@@ -707,24 +686,24 @@ int DuplicatePairListView::currentPairIndex() const
     return m_model->pairIndexAt(idx.row());
 }
 
-/* ============================ 交互 ============================ */
+/* ============================ Interaction ============================ */
 
 void DuplicatePairListView::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton) {
         /*
-         * 右键(以及中键)一律不交给基类。
+         * The right button (and the middle button) are never handed over to the base class.
          *
-         * QAbstractItemView::mousePressEvent 对**任何**按键都会把"按下的那一行"
-         * 设成 current 并重新选择它。实测(offscreen 探针,普通 QListView +
-         * ExtendedSelection,当前行=2):
-         *     右键按下 row 6 之前 : current=2, 选中={2}
-         *     右键按下 row 6 之后 : current=6, 选中={6}
-         * 于是"右键的那一行"被画成选中态(用户看到的"假选中"),真正选中/正在
-         * 显示的那一行反而失去高亮;连带 Shift 区域选择的锚点也跑到这一行上。
+         * QAbstractItemView::mousePressEvent will change the "pressed row" for **any** key
+         * Set to current and reselect it. Actual measurement (offscreen probe, ordinary QListView +
+         * ExtendedSelection, current line=2):
+         * Right click on row 6 years ago: current=2, select={2}
+         * After right-clicking row 6: current=6, select={6}
+         * So the "right-clicked row" is drawn as selected (the "fake selected" seen by the user), and is actually selected/currently
+         * The displayed line loses its highlight; the anchor point of the Shift area selection also moves to this line.
          *
-         * 菜单由 contextMenuEvent 负责(它是独立事件,不依赖这次 press),
-         * 所以这里直接吞掉不会丢菜单。
+         * The menu is responsible for contextMenuEvent (it is an independent event and does not depend on this press),
+         * So just eat it here without losing the menu.
          */
         event->accept();
         return;
@@ -739,33 +718,30 @@ void DuplicatePairListView::mousePressEvent(QMouseEvent *event)
         m_pressedPairIndex = idx.isValid() ? m_model->pairIndexAt(idx.row()) : -1;
 
         /*
-         * Shift+左键:自己算区域范围,不交给基类。
+         * Shift+ left click: Calculate the area range by yourself and do not hand it over to the base class.
          *
-         * 基类的做法是"selectionModel 的 currentIndex -> 点击行",而 currentIndex
-         * 是外部随时会推的(重建列表、程序性跳转、清空选中)。只要有一条路径没同步好,
-         * 这里就会从那个陈旧的行一路选下来 —— 用户看到的就是"有时从一个很靠前的位置
-         * 开始区域选择"。改成用本类自己维护的锚点,行为就与 Qt 内部状态无关了。
+         * The base class selects the range by "currentIndex of selectionModel -> click on the row", and currentIndex
+         * It will be modified by reconstruction, jump, clear and other paths. Any unsynchronization will cause the range to start from the outdated line.
+         * Here, the anchor point maintained by this class is used instead, and the behavior has nothing to do with the internal state of Qt.
          *
-         * 区域选择只改选择集,和普通点击一样不触发主显示区跳转,所以直接把
-         * m_pressedPairIndex 清掉(mouseReleaseEvent 靠它决定要不要 emit)。
+         * Area selection only changes the selection set, and does not trigger a jump to the main display area like a normal click, so directly
+         * Clear m_pressedPairIndex (mouseReleaseEvent depends on it to decide whether to use emit).
          */
         if ((mods & Qt::ShiftModifier) && idx.isValid()) {
             applyRangeSelection(idx.row());
             m_pressedPairIndex = -1;
             m_pressWasPlain = false;
-            m_shiftPressSwallowed = true;   // 这次按下没交给基类,移动事件也不给(见 mouseMoveEvent)
-            // 自己吞掉了这次按下,基类不会帮忙抢焦点 —— 后面按 a/s/d 还得让
-            // 快捷键继续冒泡到 ImageDeduplicateWindow,焦点必须在列表上
+            m_shiftPressSwallowed = true;   // This time the press was not given to the base class, nor was the movement event (see mouseMoveEvent)
+            // If you swallow this press by yourself, the base class will not help grab the focus - you have to let it go if you press a/s/d later.
+            // The shortcut key continues to bubble to ImageDeduplicateWindow, the focus must be on the list
             setFocus(Qt::MouseFocusReason);
             event->accept();
             return;
         }
 
-        // 普通左键 / Ctrl+左键 -> 这一行成为新的区域选择锚点
+        // Normal left click / Ctrl+ left click -> This line becomes the new area selection anchor point
         if (idx.isValid()) {
             m_anchorRow = idx.row();
-            dedup::traceShift(QStringLiteral("CLICK row=%1 mods=%2").arg(idx.row())
-                           .arg(int(event->modifiers())));
         }
     }
     QListView::mousePressEvent(event);
@@ -776,9 +752,9 @@ void DuplicatePairListView::applyRangeSelection(int row)
     if (!selectionModel() || !m_model) return;
     if (row < 0 || row >= m_model->count()) return;
     /*
-     * 锚点失效(列表刚重建/被清空/当前 pair 越界)时退化成"只选这一行",
-     * 并且把这一行当成新锚点 —— 之后的 Shift+点击就从这个位置继续延伸。
-     * 这里刻意不退化到"从第 0 行开始":那正是这轮要修掉的现象。
+     * When the anchor point fails (the list has just been rebuilt/is cleared/the current pair is out of bounds) it degrades to "select only this row".
+     * And treat this line as the new anchor point - subsequent Shift+ clicks will continue from this position.
+     * The intention here is not to degenerate into "starting at line 0": that is exactly the phenomenon that needs to be repaired this round.
      */
     int anchor = m_anchorRow;
     const bool anchorValid = (anchor >= 0 && anchor < m_model->count());
@@ -791,32 +767,18 @@ void DuplicatePairListView::applyRangeSelection(int row)
     const int hi = qMax(anchor, row);
     const QItemSelection range(m_model->index(lo, 0), m_model->index(hi, 0));
 
+    // ClearAndSelect: area selection requires a whole continuous interval, which is consistent with the Windows resource manager.
     {
-        const QModelIndex cur = currentIndex();
-        const int curRow = cur.isValid() ? cur.row() : -1;
-        const QRect vr = visualRect(m_model->index(anchor, 0));
-        dedup::traceShift(QStringLiteral("SHIFT click=%1 anchor=%2(orig %3) current=%4 rows=%5..%6 "
-                                  "anchorVisible=%7 pairAnchor=%8 pairClick=%9 pending=%10")
-                       .arg(row).arg(anchor).arg(m_anchorRow).arg(curRow).arg(lo).arg(hi)
-                       .arg(vr.isValid() && viewport() && viewport()->rect().intersects(vr) ? 1 : 0)
-                       .arg(m_model->pairIndexAt(anchor))
-                       .arg(m_model->pairIndexAt(row))
-                       .arg(m_displaySwitchPending ? 1 : 0));
-    }
-
-    // ClearAndSelect:区域选择就是要一整块连续区间,和 Windows 资源管理器一致
-    {
-        KnownSelectionChange guard(&m_knownSelectionChange);
         selectionModel()->select(range, QItemSelectionModel::ClearAndSelect);
     }
 
     /*
-     * 刻意【不】把 currentIndex 挪到点击行:
-     *   · currentIndex 代表"主显示区正在显示哪一对",它属于 ImageDeduplicateWindow
-     *     的 m_currentIndex,由 syncCurrentIndex 统一同步;
-     *   · 如果这里把它改掉,就会出现"列表当前行"和"正在显示的 pair"两份真相,
-     *     下一次 Shift 的范围、previous/next 的起点都会跟着乱。
-     * 锚点保持不动,连续多次 Shift+点击都以同一个锚点为准(标准行为)。
+     * Deliberately [not] move currentIndex to the click row:
+     * · currentIndex represents "which pair is being displayed in the main display area", it belongs to ImageDeduplicateWindow
+     * m_currentIndex is uniformly synchronized by syncCurrentIndex;
+     * · If you change it here, there will be two truths: "the current line of the list" and "the pair being displayed".
+     * Next time the range of Shift and the starting point of previous/next will be messed up.
+     * The anchor point remains unchanged, and multiple consecutive Shift+ clicks are based on the same anchor point (standard behavior).
      */
     emitLazyLoadForVisibleRows();
 }
@@ -824,19 +786,22 @@ void DuplicatePairListView::applyRangeSelection(int row)
 void DuplicatePairListView::mouseMoveEvent(QMouseEvent *event)
 {
     /*
-     * Shift+左键那一下被我们吞掉了(没交给基类),基类的"按下行"还是上一次普通点击
-     * 留下的陈旧值。只要用户按下去之后手抖一两个像素,基类就会用它当拖拽起点,
-     * 一路选到当前鼠标位置 —— 表现就是"我们算的范围明明只有两行,屏幕上却是一大片"。
+     * The Shift+click press was swallowed here (not handed to the base class), so
+     * the base class still holds the stale "pressed row" from the last ordinary
+     * click. If the pointer moves by even a pixel after pressing, the base class
+     * would drag from that stale row to the current mouse position, selecting a
+     * huge range when only two rows were intended.
      *
-     * 所以这一次按下期间的所有移动一律不交给基类。Shift+点击本来就不该拖拽。
+     * Therefore, all mouse moves while the Shift press is held are consumed here
+     * instead of being forwarded. A Shift+click should never start a drag.
      */
     if (m_shiftPressSwallowed) {
         event->accept();
         return;
     }
     /*
-     * 其余情况什么也不额外做 —— "按住左键划过多个行"是 QListView 内建的弹性选择,
-     * 只有把事件继续交给基类才会生效。
+     * In other cases, nothing extra is done - "Hold down the left button to cross multiple lines" is a built-in flexible option in QListView.
+     * Only if the event continues to be handed over to the base class will it take effect.
      */
     QListView::mouseMoveEvent(event);
 }
@@ -844,11 +809,11 @@ void DuplicatePairListView::mouseMoveEvent(QMouseEvent *event)
 void DuplicatePairListView::mouseReleaseEvent(QMouseEvent *event)
 {
     /*
-     * Shift+左键那次按下没有交给基类,松手也就不要交给它 ——
-     * 基类会拿它记忆里的"按下行"做收尾(可能顺手改选择集)。
+     * Shift+ The left button was not handed over to the base class when you pressed it, so don’t hand it over to it when you let go——
+     * The base class will finish with "press row" in its memory (maybe change the selection set conveniently).
      */
     const bool shiftPressWasSwallowed = m_shiftPressSwallowed;
-    m_shiftPressSwallowed = false;   // 按钮松开,后面再移动就是正常的拖拽/悬停了
+    m_shiftPressSwallowed = false;   // Once the button is released, subsequent movements will be normal dragging/hovering.
 
     const int pressedPair = m_pressedPairIndex;
     const bool plain = m_pressWasPlain;
@@ -862,11 +827,11 @@ void DuplicatePairListView::mouseReleaseEvent(QMouseEvent *event)
     if (event->button() != Qt::LeftButton) return;
 
     /*
-     * 拖动多选:松手时不能把"跳转"发出去。
+     * Drag multiple selection: "Jump" cannot be sent when you let go.
      *
-     * 发出去的话窗口会 displayPairByIndex(按下那一行) -> syncCurrentIndex(ClearAndSelect),
-     * 整块选区立刻塌回一行 —— 用户看到的就是"按住时多选了,一松手只剩按下那一项"。
-     * 两种判据都认:按下点到松手点走了超过拖拽阈值,或者选择集里确实不止一项。
+     * If sent, the window will be displayPairByIndex (press the line) -> syncCurrentIndex (ClearAndSelect),
+     * The entire selection immediately collapsed into one line - what the user saw was "multiple selections were made while holding down, and only the item that was pressed was left when releasing".
+     * Both criteria agree: the distance from the pressed point to the released point exceeds the drag threshold, or there is indeed more than one item in the selection set.
      */
     const bool dragged = (pressPos - event->pos()).manhattanLength()
                          > QApplication::startDragDistance();
@@ -874,25 +839,12 @@ void DuplicatePairListView::mouseReleaseEvent(QMouseEvent *event)
                                && selectionModel()->selectedIndexes().size() > 1;
     if (dragged || multiSelected) {
         /*
-         * 【临时探针】这两条以前是静默 return:用户"点了一下"却什么都没发生,
-         * 日志里连一行都没有。尤其是"点一个已经在多选里的行" —— Qt 会保留整个
-         * 选区,于是 multiSelected 成立,这次点击就被当成"拖动多选"吞掉。
-         */
-        dedup::traceShift(QStringLiteral("REL DROP rowBefore=%1 pressedPair=%2 dragged=%3(%4px) "
-                                         "multi=%5(sel=%6)")
-                              .arg(rowBefore).arg(pressedPair)
-                              .arg(dragged ? 1 : 0)
-                              .arg((pressPos - event->pos()).manhattanLength())
-                              .arg(multiSelected ? 1 : 0)
-                              .arg(selectionModel() ? selectionModel()->selectedIndexes().size() : -1));
-        /*
-         * 选区保留,但"当前行"退回按下之前那一行。
-         * 本类与窗口的约定是:currentIndex 只有一个,代表主显示区正在显示的 pair;
-         * 拖动改的是选择集(用于右键批量),不该顺手把"当前位置"挪到划过的最末尾。
+         * The selection is retained, but the "current row" returns to the row before pressing.
+         * The agreement between this class and the window is: there is only one currentIndex, which represents pair being displayed in the main display area;
+         * Dragging changes the selection set (used for right-click batching), and you should not move the "current position" to the end of the stroke.
          */
         if (selectionModel() && rowBefore >= 0 && rowBefore < m_model->count()) {
-            m_suppressAnchorFromCurrent = true;   // 这次还原不是"用户换了当前行",锚点不动
-            KnownSelectionChange guard(&m_knownSelectionChange);
+            m_suppressAnchorFromCurrent = true;   // This restore is not "the user changed the current row", the anchor point does not move
             selectionModel()->setCurrentIndex(m_model->index(rowBefore, 0),
                                               QItemSelectionModel::NoUpdate);
             m_suppressAnchorFromCurrent = false;
@@ -902,48 +854,31 @@ void DuplicatePairListView::mouseReleaseEvent(QMouseEvent *event)
     }
 
     if (!plain) {
-        dedup::traceShift(QStringLiteral("REL DROP pressedPair=%1: 非普通点击(mods)").arg(pressedPair));
-        return;              // Ctrl/Shift 只做多选,不跳转
+        return;              // Ctrl/Shift Only multiple selections, no jumps
     }
     if (pressedPair < 0) {
-        dedup::traceShift(QStringLiteral("REL DROP rowBefore=%1: pressedPair<0(按下那一行没取到 pair)")
-                              .arg(rowBefore));
         return;
     }
 
     const int row = m_model->rowForPairIndex(pressedPair);
     const DuplicatePairItem *item = m_model->itemAt(row);
     if (!item) {
-        /* 【临时探针】pair->row 映射断掉时以前也是静默丢弃 */
-        dedup::traceShift(QStringLiteral("REL DROP pressedPair=%1: rowForPairIndex 返回 %2,itemAt 为空")
-                              .arg(pressedPair).arg(row));
         return;
     }
 
     /*
-     * 失效判定不能只看 state:Skipped/Removed* 只要 invalidMask 非 0,
-     * 说明某一侧已经被别的对移走,点它同样应该跳到肇事那一对
-     * (在那种对上改不了任何东西)。
+     * Failure determination cannot only look at state:Skipped/Removed* as long as invalidMask is not 0,
+     * It means that a certain side has been moved by another pair. Clicking it will also jump to the causing pair.
+     * (Nothing can be changed on that pair).
      *
-     * 筛选行(filterAnchor >= 0)例外:那些行天然就是 InvalidA(锚点在进入筛选时
-     * 已经删掉了),而它们的另一侧还活着、正是要清理的相似版本。
-     * 点一下却跳到"肇事那一对"会让整个筛选列表没法用 —— 这里必须按"打开这一对"处理。
+     * Exception for filtering rows (filterAnchor >= 0): Those rows are naturally InvalidA (the anchor point is when entering the filter
+     * have been deleted), and the similar versions on the other side of them are still alive and need to be cleaned up.
+     * Clicking and jumping to "the offending pair" will render the entire filter list unusable - here you must click "Open this pair".
      */
-    /*
-     * 【临时探针】视图眼里的行状态。和窗口 m_pairs 里的真实状态对不上时,
-     * 就出现"列表显示 Pending、点它却被窗口当成 Invalid 丢掉"。
-     */
-    dedup::traceShift(QStringLiteral("REL EMIT pair=%1 state=%2 invalidMask=%3 filterAnchor=%4 -> %5")
-                          .arg(pressedPair).arg(int(item->state)).arg(int(item->invalidMask))
-                          .arg(item->filterAnchor)
-                          .arg((item->filterAnchor < 0
-                                && (isInvalidState(item->state) || item->invalidMask != 0))
-                                   ? QStringLiteral("invalidPairActivated")
-                                   : QStringLiteral("pairActivated")));
 
     if (item->filterAnchor < 0
         && (isInvalidState(item->state) || item->invalidMask != 0))
-        emit invalidPairActivated(pressedPair, true);   // A优先
+        emit invalidPairActivated(pressedPair, true);   // A priority
     else
         emit pairActivated(pressedPair);
 
@@ -952,7 +887,7 @@ void DuplicatePairListView::mouseReleaseEvent(QMouseEvent *event)
 
 void DuplicatePairListView::contextMenuEvent(QContextMenuEvent *event)
 {
-    // 右键不改变选中项,只把"对谁弹菜单"告诉窗口
+    // Right-clicking does not change the selected item, but only tells the window "to whom the menu will pop up"
     if (!event || !viewport()) return;
 
     int row = -1;
@@ -968,8 +903,8 @@ void DuplicatePairListView::contextMenuEvent(QContextMenuEvent *event)
     if (ctxPair < 0) return;
 
     /*
-     * 多选规则:右键的那一行如果在选择集里,动作作用于整个选择集(保留批量能力);
-     * 否则只作用于这一行 —— 这样"右键某一对 -> Remove A"不会误伤别处的选中项。
+     * Multi-selection rules: If the right-clicked row is in the selection set, the action will apply to the entire selection set (batch capability is retained);
+     * Otherwise, it only affects this row - so that "right-click on a pair -> Remove A" will not accidentally damage the selected items elsewhere.
      */
     QVector<int> sel = selectedPairIndices();
     const QVector<int> targets = (sel.size() > 1 && sel.contains(ctxPair))
@@ -977,20 +912,20 @@ void DuplicatePairListView::contextMenuEvent(QContextMenuEvent *event)
                                      : QVector<int>{ctxPair};
 
     /*
-     * 这里【不再】把 current/选择集/锚点还原成弹菜单前的样子。
+     * Here [no longer] restore the current/ selection set/anchor point to the way it was before the pop-up menu.
      *
-     * 以前做过"双保险":右键是嵌套事件循环,怕样式/平台在菜单期间顺手改了选中,
-     * 于是快照 + 菜单关掉后再还原。但菜单里的动作(Jump This File / Jump Pendings /
-     * Remove A/B)本来就会把当前对推进到新的 pending 上、甚至重建列表 ——
-     * 还原等于把动作的结果抹掉:
-     *   · 列表当前行和锚点退回弹菜单前那一行;
-     *   · 而窗口那边 m_currentIndex 已经前进;
-     *   · 用户随后 Shift+左键,就从那个旧位置一路选过来。
-     * (稳定触发条件:选中区域后面紧跟着一个 invalid pair —— 那种情况下跳转后
-     *  没有第二次同步把列表拉回来,错位就一直留着,直到某次重建才自愈。)
+     * The right click is a nested event loop. You are worried that the style or platform will be changed during the menu.
+     * So close the snapshot + menu and then restore it. But the actions in the menu (Jump This File / Jump Pendings /
+     * Remove A/B) would have pushed the current pair to the new pending or even rebuilt the list——
+     * Restoration is equivalent to erasing the results of the action:
+     * · The current line of the list and the anchor point return to the line before the pop-up menu;
+     * · On the other side of the window, m_currentIndex has moved forward;
+     * · The user then left-clicks Shift+ and selects all the way from the old position.
+     * (Stable trigger condition: The selected area is followed by a invalid pair - in that case, after the jump
+     * Without a second synchronization to pull the list back, the misalignment will remain until a certain reconstruction is performed. )
      *
-     * 右键按下本身在 mousePressEvent 里已经吞掉了,基类拿不到这次按下,
-     * 不会发生"右键改选中"这种事,这层还原没有任何收益,只会盖掉真实动作。
+     * The right-click itself has been swallowed in mousePressEvent, and the base class cannot get this press.
+     * There will be no such thing as "right-click and change selection". This layer of restoration has no benefit and will only cover up the real action.
      */
     emit contextMenuRequested(ctxPair, targets, event->globalPos());
 }
@@ -1026,27 +961,27 @@ bool DuplicatePairListView::eventFilter(QObject *watched, QEvent *event)
 void DuplicatePairListView::keyPressEvent(QKeyEvent *event)
 {
     /*
-     * 把 a/s/d/空格/q 以及 ←/→ 让给父窗口(ImageDeduplicateWindow)处理。
-     * 直接 event->ignore() + return,Qt 会把未处理的按键事件沿父链继续传递。
-     * 只在没有修饰键时让路,免得吃掉 Ctrl+A 这类标准操作。
+     * Let the a/s/d/ space/q and ←/→ be processed by the parent window (ImageDeduplicateWindow).
+     * Directly event->ignore() + return, Qt will continue to pass the unprocessed key events along the parent chain.
+     * Only give way when there are no modifier keys, so as not to eat standard operations such as Ctrl+A.
      *
-     * 例外:Shift+A/S/D 是"以当前这一对为锚点进筛选"(见 ImageDeduplicateWindow::
-     * startFilterFromCurrentPair),同样必须冒泡 —— 否则 QListView 会把它当成
-     * 键盘增量搜索(keyboardSearch),选中项乱跳、快捷键也到不了窗口。
-     * 只放行"纯 Shift";Shift+Ctrl 之类仍然留给列表。
+     * Exception: Shift+A/S/D is "filtering based on the current pair as the anchor point" (see ImageDeduplicateWindow::
+     * startFilterFromCurrentPair), must also bubble - otherwise QListView will treat it as
+     * During keyboard incremental search (keyboardSearch), the selected items jump randomly and the shortcut keys cannot reach the window.
+     * Only "pure Shift" is released; Shift+Ctrl and the like are still left in the list.
      *
-     * ←/→ 本来是 QListView 的内部导航键(在 IconMode 里左右移动选中项),
-     * 在 ListMode 下它们没有意义却仍会被消费掉 —— 于是父窗口的
-     * "previous/next" 快捷键只要列表有焦点就失效。这里一律放行;
-     * ↑/↓ 仍然留给列表自己切换项。
+     * ←/→ Originally the internal navigation key of QListView (move the selected item left and right in IconMode),
+     * Under ListMode they are meaningless but will still be consumed - so the parent window
+     * The "previous/next" shortcut key is disabled as long as the list has focus. Everything is allowed here;
+     * ↑/↓ still leaves the list to switch items by itself.
      */
     if (event->modifiers() == Qt::ShiftModifier
         && (event->key() == Qt::Key_A || event->key() == Qt::Key_S
             || event->key() == Qt::Key_D
             /*
-             * Shift+←/→ 是"上一个/下一个目录对比区域",Shift+Backspace 是
-             * "恢复为 Pending"。三个都必须冒泡到窗口 —— 列表一旦消费掉,
-             * 父窗口的 keyPressEvent 就永远收不到。
+             * Shift+←/→ is "previous/next directory comparison area", Shift+Backspace is
+             * "Restore to Pending". All three must bubble to the window - once the list is consumed,
+             * The keyPressEvent of the parent window will never be received.
              */
             || event->key() == Qt::Key_Left || event->key() == Qt::Key_Right
             || event->key() == Qt::Key_Backspace)) {
@@ -1071,9 +1006,9 @@ void DuplicatePairListView::keyPressEvent(QKeyEvent *event)
     }
 
     /*
-     * ↑↓/Home/End/PageUp/PageDown 由列表自己移动当前项。移动之后当前行就是
-     * 新的区域选择锚点 —— 否则"用键盘往下走几十行,再 Shift+左键"会从键盘移动
-     * 之前的那一行开始选。
+     * ↑↓/Home/End/PageUp/PageDown Move the current item by the list itself. After the move, the current row is
+     * New area selection anchor point - otherwise "use the keyboard to go down a few dozen lines and then Shift+ left click" will move from the keyboard
+     * Start selecting the previous row.
      */
     const bool navKey = (event->modifiers() == Qt::NoModifier)
                         && (event->key() == Qt::Key_Up
@@ -1088,7 +1023,6 @@ void DuplicatePairListView::keyPressEvent(QKeyEvent *event)
     if (navKey) {
         const QModelIndex cur = currentIndex();
         m_anchorRow = cur.isValid() ? cur.row() : -1;
-        dedup::traceShift(QStringLiteral("NAV key=%1 -> anchor=%2").arg(event->key()).arg(m_anchorRow));
     }
 }
 
@@ -1098,36 +1032,12 @@ void DuplicatePairListView::onScrollValueChanged(int value)
     emitLazyLoadForVisibleRows();
 }
 
-/* ============================ 懒加载 ============================ */
+/* ============================ Lazy loading ============================ */
 
 void DuplicatePairListView::markRowPainted(int row, bool isA) const
 {
     if (isA) m_paintedRowsA.insert(row);
     else     m_paintedRowsB.insert(row);
-}
-
-void DuplicatePairListView::onSelectionChanged(const QItemSelection &selected,
-                                               const QItemSelection &deselected)
-{
-    Q_UNUSED(selected);
-    Q_UNUSED(deselected);
-    if (m_knownSelectionChange) return;   // 我们自己发起的选择变化
-
-    /*
-     * 走到这里说明选择集是【别的东西】改的(基类的拖拽/键盘、某些平台行为……)。
-     * 这正是"我们算的范围是对的、屏幕上却是一大片"的来源,记下来。
-     */
-    const QModelIndexList all = selectionModel() ? selectionModel()->selectedIndexes()
-                                                 : QModelIndexList();
-    int lo = -1, hi = -1;
-    for (const QModelIndex &i : all) {
-        if (lo < 0 || i.row() < lo) lo = i.row();
-        if (i.row() > hi) hi = i.row();
-    }
-    dedup::traceShift(QStringLiteral("SELCHG(!) n=%1 rows=%2..%3 anchor=%4 current=%5 pending=%6")
-                          .arg(all.size()).arg(lo).arg(hi).arg(m_anchorRow)
-                          .arg(currentIndex().isValid() ? currentIndex().row() : -1)
-                          .arg(m_displaySwitchPending ? 1 : 0));
 }
 
 void DuplicatePairListView::flushLazyLoad()
@@ -1157,24 +1067,24 @@ void DuplicatePairListView::flushLazyLoad()
 void DuplicatePairListView::emitLazyLoadForVisibleRows()
 {
     /*
-     * 只登记"当前真正可见"的行,让它们去懒加载缩略图。
+     * Only register rows that are "currently visible" and let them lazy load thumbnails.
      *
-     * 【重要】不能用 for(row=0..count) + visualRect() 去筛:
-     * pair 是千级规模,而 visualRect() 每次都要求一次 layout 计算,
-     * 这样遍历一遍是 O(N) 且每次都要碰 layout ——
-     * 而本函数挂在滚动条 valueChanged / Wheel / Resize 上,滚一下就会被调用,
-     * 于是"列表卡顿"就这么来了(越滚越卡,因为每滚一格都全表扫一遍)。
+     * [Important] You cannot use for(row=0..count) + visualRect() to filter:
+     * pair is a thousand-level scale, and visualRect() requires layout calculation every time.
+     * Traversing it once in this way is O(N) and touching layout every time——
+     * This function is hung on the scroll bar valueChanged / Wheel / Resize. It will be called when you scroll.
+     * So the "list lag" came about (the more you scroll, the more stuck you get, because the entire list is scanned every time you scroll).
      *
-     * QListView 在 TopToBottom 流下,indexAt() 是二分查找,indexAt(视口左上角)
-     * 和 indexAt(视口右下角)就能直接框定可见行区间 —— O(log N) 拿到上下界,
-     * 只对这几十行做 visualRect,开销可以忽略。
+     * QListView flows under TopToBottom, indexAt() is a binary search, indexAt (upper left corner of the viewport)
+     * and indexAt (lower right corner of the viewport) can directly frame the visible line range - O (log N) to get the upper and lower bounds,
+     * Only do visualRect on these dozens of lines, and the overhead can be ignored.
      */
     if (m_model->count() <= 0) return;
 
     const QRect area = viewport() ? viewport()->rect() : rect();
     if (area.isEmpty()) return;
 
-    // 视口四角 -> 行号(留 1 行余量,避免上下边缘半露的行漏掉)
+    // Four corners of the viewport -> Line number (leave 1 line margin to avoid missing lines with half-exposed upper and lower edges)
     int firstRow = -1;
     int lastRow  = -1;
     if (viewport()) {
@@ -1185,8 +1095,8 @@ void DuplicatePairListView::emitLazyLoadForVisibleRows()
     }
 
     if (firstRow < 0 || lastRow < 0) {
-        // indexAt 偶尔会在极窄视口/布局未就绪时返回无效,退化成"只取第一行",
-        // 总比全表扫强;真正可见的行会在随后的 paint 里通过 markRowPainted 补登记。
+        // indexAt occasionally returns invalid when the viewport is extremely narrow/the layout is not ready, and degrades to "only take the first row".
+        // It is better than scanning the entire table; the truly visible rows will be re-registered through markRowPainted in the subsequent paint.
         firstRow = qMax(0, firstRow < 0 ? 0 : firstRow);
         lastRow  = qMin(m_model->count() - 1, lastRow < 0 ? firstRow : lastRow);
     }
@@ -1203,14 +1113,14 @@ void DuplicatePairListView::emitLazyLoadForVisibleRows()
     }
 
     /*
-     * 【注意别 resume 定时器】
-     * 原来是每次都 m_lazyTimer->start(),而 start() 会重置 60ms 计时 ——
-     * 鼠标滚轮连续滚动时 valueChanged 每隔几十毫秒就来一次,
-     * 于是计时器永远等不到触发,缩略图只在"用户彻底停下 60ms 之后"才开始加载,
-     * 这就是"滚过去看不到预览图,得再滚一下/停一下才出现"的直接原因。
+     * [Be careful not to use resume timer]
+     * Every time m_lazyTimer->start() will reset the 60ms timing ——
+     * When the mouse wheel scrolls continuously, valueChanged occurs every tens of milliseconds.
+     * So the timer never waits to trigger, and the thumbnails only start loading after "the user completely stops 60ms".
+     * This is the direct reason why "you can't see the preview when you scroll over it, you have to scroll again/pause to see it."
      *
-     * 改成只在计时器空闲时才启动:第一个滚动事件起 60ms 后就开始加载,
-     * 之后每完成一批,下一个滚动事件又会重新起一个周期 —— 滚动过程中就能陆续出图。
+     * Only started when the timer is idle: loading starts after 60ms from the first scroll event,
+     * After each batch is completed, the next scrolling event will start a new cycle, and pictures can be output one after another during the scrolling process.
      */
     if (m_lazyTimer && !m_lazyTimer->isActive())
         m_lazyTimer->start();

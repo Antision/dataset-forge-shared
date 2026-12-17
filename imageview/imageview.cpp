@@ -10,7 +10,7 @@ ImageViewCanvas::ImageViewCanvas(QWidget *parent)
     // into it. StrongFocus made the canvas the focus widget as soon as the
     // tool window was shown, so the tag editor kept the focus only in Qt's
     // bookkeeping while the arrows went to the preview's canvas (which moves
-    // the tag list / switches pictures) - 2026-12-15.
+    // the tag list / switches pictures).
     setFocusPolicy(Qt::ClickFocus);
     setMouseTracking(true);
     setAttribute(Qt::WA_OpaquePaintEvent);
@@ -123,7 +123,7 @@ void ImageViewCanvas::adjustToFit()
     const double visibleW = width()  / m_scale;
     const double visibleH = height() / m_scale;
 
-    // 让图片居中：m_offset 是“视口左上角”对应的图像坐标
+    // Center the image: m_offset is the image coordinate corresponding to the "upper left corner of the viewport"
     m_offset.setX((m_image.width()  - visibleW) / 2.0);
     m_offset.setY((m_image.height() - visibleH) / 2.0);
 
@@ -137,7 +137,7 @@ void ImageViewCanvas::ensureBounds()
     const double srcW = width()  / m_scale;
     const double srcH = height() / m_scale;
 
-    // 保证视口与图片有交集，同时允许缩小时出现居中偏移
+    // Ensure that the viewport intersects with the image, while allowing centering offset when zooming out
     const double minX = qMin(0.0, double(m_image.width())  - srcW);
     const double maxX = qMax(0.0, double(m_image.width())  - srcW);
     const double minY = qMin(0.0, double(m_image.height()) - srcH);
@@ -160,15 +160,15 @@ void ImageViewCanvas::paintEvent(QPaintEvent *)
         return;
     }
 
-    // 视口对应的图像源区域
+    // The image source area corresponding to the viewport
     QRectF srcRect(m_offset, QSizeF(width() / m_scale, height() / m_scale));
     QRectF imgRect(QPointF(0, 0), QSizeF(m_image.size()));
 
-    // 只绘制可见部分
+    // Draw only the visible part
     QRectF inter = srcRect.intersected(imgRect);
     if (inter.isEmpty()) return;
 
-    // 计算它在 widget 上应该落到的位置
+    // Calculate where it should fall on widget
     const QRectF targetRect(
         (inter.left()   - srcRect.left()) * m_scale,
         (inter.top()    - srcRect.top())  * m_scale,
@@ -176,7 +176,7 @@ void ImageViewCanvas::paintEvent(QPaintEvent *)
         inter.height()  * m_scale
         );
 
-    // 只画这一块，不再整图缩放
+    // Only draw this area and no longer scale the entire image.
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     p.drawImage(targetRect, m_image, inter);
 }
@@ -187,7 +187,7 @@ void ImageViewCanvas::wheelEvent(QWheelEvent *ev)
 
     const QPointF mouse = ev->position();
 
-    // 鼠标点对应的图像坐标，缩放前先记录
+    // Image coordinates corresponding to the mouse point, recorded before scaling
     const QPointF imageCoord = m_offset + QPointF(mouse.x() / m_scale, mouse.y() / m_scale);
 
     const double factor = (ev->angleDelta().y() > 0) ? 1.1 : 0.9;
@@ -195,7 +195,7 @@ void ImageViewCanvas::wheelEvent(QWheelEvent *ev)
     if (m_scale < 0.02)  m_scale = 0.02;
     if (m_scale > 128.0) m_scale = 128.0;
 
-    // 重新计算 offset，保证鼠标指向的图像点不漂移
+    // Recalculate offset to ensure that the image point pointed by the mouse does not drift
     m_offset = imageCoord - QPointF(mouse.x() / m_scale, mouse.y() / m_scale);
 
     ensureBounds();
@@ -229,7 +229,7 @@ void ImageViewCanvas::mouseMoveEvent(QMouseEvent *ev)
         const QPoint delta = ev->pos() - m_lastMouse;
         m_lastMouse = ev->pos();
 
-        // 鼠标拖动多少像素，图像坐标反向平移多少
+        // How many pixels are dragged by the mouse and how much the image coordinates are translated in reverse
         m_offset -= QPointF(delta.x() / m_scale, delta.y() / m_scale);
 
         ensureBounds();
@@ -247,7 +247,7 @@ void ImageViewCanvas::mouseReleaseEvent(QMouseEvent *ev)
         m_dragging = false;
         // A click no longer asks for the next picture: the viewers open a picture
         // from their lists, and an accidental click flipping the image was in
-        // the way (asked for by the user 2026-12-08). The arrow keys still walk.
+        // the way (asked for by the user ). The arrow keys still walk.
         ev->accept();
         return;
     }

@@ -1,5 +1,5 @@
 #include "qflowlayout.h"
-// 不依赖 pch:这个文件在离屏测试工程里也会被编译
+// Does not depend on pch:. This file will also be compiled in the off-screen test project.
 #include <QWidget>
 #include <QApplication>
 #include <QEvent>

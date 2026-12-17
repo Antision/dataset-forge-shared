@@ -233,12 +233,9 @@ void DatasetViewerWindow::positionNextToOwner()
         /*
          * The viewer belongs BESIDE the manager, not on top of it.
          *
-         * The old rule required 480px of free side; a normal 1180px manager on a
-         * 1920px screen leaves ~370px on each side, so it took the "drawer"
-         * branch and placed the viewer inside the manager, right edges aligned.
-         * The user saw the viewer snap inside whenever its edges fell within the
-         * manager's own span. 240px is the point where the picture would be gone;
-         * only a manager that really covers the screen falls back to a drawer.
+         * A normal 1180px manager on a 1920px screen leaves ~370px on each side,
+         * so the threshold is 240px: the point where the picture would disappear.
+         * Only a manager that really covers the screen falls back to a drawer.
          */
         constexpr int kMinSideWidth = 240;
         constexpr int kMaxSideWidth = 1200;

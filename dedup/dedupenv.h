@@ -5,9 +5,8 @@
  * @file dedupenv.h
  * @brief The handful of services the dedup module needs from its host program.
  *
- * MERGE-01: the module used to call gallery_info's `utils::` helpers and
- * `appaudio::playSound()` directly, which is exactly what kept it from moving
- * into `common`. Everything program-specific is concentrated here:
+ * The module does not call gallery_info's `utils::` helpers or
+ * `appaudio::playSound()` directly. Everything program-specific is concentrated here:
  *
  *  - prompt sounds: an injectable handler (no audio backend in common);
  *  - log / cache directories: writable defaults, a program may override them;

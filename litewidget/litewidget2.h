@@ -2,28 +2,28 @@
 #define LITEWIDGET2_H
 
 /*
- * LiteWidget2 - 带右上角凸起条的圆角无边框窗口(common)。
+ * LiteWidget2 - Borderless window with rounded corners and raised bar in the upper right corner (common).
  *
- * 形状见 litewidget2geometry.h:右上角一条 strip(把手 + 关闭),左侧用
- * cos^2 曲线过渡到 body 顶边。过渡区 + 平地按窗口宽度的 0.382 走,窗口越宽
- * 这一段越长。圆角只有 2px。
+ * For the shape, see the strip on the upper right corner of litewidget2geometry.h: strip (handle + close), use on the left
+ * The cos^2 curve transitions to the body top edge. Transition area + flat ground is moved according to 0.382 of the window width, the wider the window
+ * The longer this section is. Rounded corners only 2px.
  *
- * 边框三层:最外浅灰 1px → 内圈条灰 1px → body 底色。全部用填充差画,
- * 不用描边 —— 描边在 150%/200% 缩放下会被摊到两个设备像素上,看上去比
- * 别的边细。
+ * Three layers of border: outermost light gray 1px → inner ring strip gray 1px → body background color. All drawn with fill difference,
+ * No stroke required - the stroke will be spread over two device pixels at 150%/200% zoom, making it look smaller than
+ * Other edges are thin.
  *
- * 交互(LW-04):
- *   · 左键按住把手(普通状态从过渡区左端到关闭按钮左侧)拖动窗口;
- *     拖到屏幕顶部 8px 内显示预览、松开才最大化,继续下拖 24px 撕下来恢复原尺寸;
- *   · 右键在把手上一律最小化(按下拖动时窗口跟着走,松开即最小化);
- *   · 最大化后凸起条变成整宽标题栏:左侧可拖,右侧依次是最小化 / 还原 /
- *     关闭三颗按钮(没有标题文字);
- *   · 边缘 6px 内可缩放:左右下三边、底部两角,以及 body 的顶边(横带
- *     y≈kStripHeight,strip 自己不参与);最小 320x160。**不用 WS_THICKFRAME**,
- *     自己做缩放 —— 系统的边框会让跨屏 DPI 切换反复扣掉一圈,窗口越拖越小;
- *   · 最大化状态由自己维护(自绘窗口不参与系统 Aero Snap / IsZoomed)。
+ * Interaction (LW-04):
+ * · Press and hold the handle with the left button (in normal state, from the left end of the transition area to the left side of the close button) to drag the window;
+ * Drag to the top of the screen 8px to display the preview, release it to maximize it, continue dragging down 24px and tear it off to restore the original size;
+ * · Right-click on the handle to always minimize it (the window will follow when you press and drag, and it will be minimized when you release it);
+ * · After maximizing, the raised bar becomes a full-width title bar: the left side can be dragged, and the right side is minimized/restored/
+ * Close three buttons (without title text);
+ * · The edges of 6px can be scaled: the left and right lower three edges, the bottom two corners, and the top edge (horizontal strip) of body
+ * y≈kStripHeight, strip (I do not participate); minimum 320x160. **Not used WS_THICKFRAME**,
+ * Do the zooming yourself - the system's borders will make the cross-screen DPI switch repeatedly deduct a circle, and the window will become smaller as you drag it;
+ * · The maximized state is maintained by yourself (self-drawn windows do not participate in the system Aero Snap / IsZoomed).
  *
- * 关闭:关闭按钮 / Esc → hide() 并 emit closed();deleteLater 由管理者决定。
+ * Close: Close button / Esc → hide() and emit closed();deleteLater are decided by the administrator.
  */
 
 #include <QRect>
@@ -43,17 +43,17 @@ public:
     explicit LiteWidget2(QWidget* parent = nullptr);
     ~LiteWidget2() override;
 
-    /// 接管 widget 的所有权,放进 body 内部(让出内外两层边框与顶部条)。
+    /// Take over the ownership of widget and put it inside body (giving up the inner and outer borders and top strip).
     void setContentWidget(QWidget* widget);
     QWidget* contentWidget() const { return m_content; }
-    /// 内容区的布局;没有时自动建一个(无边距、无间距)。
+    /// The layout of the content area; automatically create one if it does not exist (no borders, no spacing).
     QVBoxLayout* contentLayout() const;
 
     WindowGlyphButton* closeButton() const { return m_closeButton; }
     WindowGlyphButton* toggleButton() const { return m_toggleButton; }
     WindowGlyphButton* minimizeButton() const { return m_minimizeButton; }
 
-    /// 测试用:凸起条、把手、三颗按钮、body 的窗口内矩形。
+    /// For testing: raised bar, handle, three buttons, rectangle inside the window of body.
     QRect stripRect() const;
     QRect handleRect() const;
     QRect closeRect() const;
@@ -61,10 +61,10 @@ public:
     QRect minimizeRect() const;
     QRect bodyRect() const;
 
-    /// 最大化状态由自己维护,不读系统状态。
+    /// The maximized state is maintained by itself and does not read the system state.
     bool isMaximizedFlag() const { return m_maximized; }
     void setMaximizedFlag(bool on);
-    /// 最大化时记下来的还原矩形(未最大化时为空)。
+    /// The restored rectangle noted when maximized (empty when not maximized).
     QRect restoreGeometry() const { return m_restoreGeometry; }
 
     /**
@@ -81,14 +81,14 @@ public:
     QSize minimumSizeHint() const override;
 
     /**
-     * @brief 运行时记住这个窗口的尺寸/位置(只在本次进程里,不落盘)。
+     * @brief Remember the size/position of this window when running (only in this process, not dropped).
      *
-     * key 默认取类名;同一个类有几种完全不同的内容时(比如 colorsWidget 的
-     * 颜色窗 / 服饰窗)由调用方给不同的 key。
+     * key takes the class name by default; when the same class has several completely different contents (such as colorsWidget
+     * Color window / clothing window) are given different key by the caller.
      */
     void setGeometryKey(const QString& key);
     QString geometryKey() const;
-    /// 有没有记住的几何(没有就按 sizeHint 开,有就照上次的恢复)。
+    /// Do you have any memorized geometry? (If not, press sizeHint to open it. If so, restore it as last time).
     bool hasStoredGeometry() const;
 
 signals:
@@ -146,22 +146,22 @@ private:
     int m_resizeEdges = EdgeNone;
     QRect m_resizeStartGeometry;
     QPoint m_resizeStartGlobal;
-    /// 拉上边到屏幕顶端时,松开后要落到的"竖向最大化"矩形。
+    /// When you pull the upper edge to the top of the screen, release it to the "vertically maximized" rectangle it will land on.
     QRect m_resizeSnapTarget;
 
     bool m_dragging = false;
     Qt::MouseButton m_dragButton = Qt::NoButton;
-    QPoint m_dragOffset;      // 按下时:光标 - 窗口左上角
-    QPoint m_pressGlobal;     // 按下时的全局坐标(判断"撕下"的距离)
-    QSize m_dragSize;         // 按下时的尺寸;拖动期间每次都重新 assert
+    QPoint m_dragOffset;      // When pressed: Cursor - upper left corner of window
+    QPoint m_pressGlobal;     // Global coordinates when pressed (to determine the distance of "tear off")
+    QSize m_dragSize;         // Dimensions when pressed; resizes each time during dragging assert
     bool m_tornOff = false;
     /// Where a top-edge drag would maximize; empty when not snapping.
     QRect m_snapTarget;
     windowsnap::Preview* m_snapPreview = nullptr;
 
-    // 跨屏 DPI 保护:Windows/Qt 处理 WM_DPICHANGED 时会按"带边框几何"换算窗口
-    // 矩形,来回跨屏一次就少一圈,最后缩到最小尺寸。这里记住"用户设定的逻辑
-    // 尺寸",DPI 一变就把它复原回去。
+    // Cross-screen DPI protection: Windows/Qt When processing WM_DPICHANGED, the "Bordered Geometry" conversion window will be used
+    // The rectangle will lose one circle once it crosses the screen, and finally shrink to the minimum size. Remember here the "logic set by the user"
+    // Size", DPI Restore it as soon as it changes.
     QSize m_stableSize;
     QString m_geometryKey;
     qreal m_stableDpr = 0.0;

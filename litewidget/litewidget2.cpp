@@ -23,14 +23,14 @@
 
 namespace {
 constexpr int kResizeBorder = 6;
-constexpr int kSnapDistance = 8;                    // 拖到顶边 +8px 内最大化
-constexpr int kTearOffDistance = 24;                // 下拖 24px 撕下
+constexpr int kSnapDistance = 8;                    // Drag to the top to maximize within +8px
+constexpr int kTearOffDistance = 24;                // Drag down 24px and tear off
 using litewidget2::kBodyColor;
 using litewidget2::kContentInset;
 using litewidget2::kOutlineColor;
 using litewidget2::kStripColor;
 
-/// 进程内的窗口几何记忆(key -> 上次的几何)。不落盘:重启程序回到推荐尺寸。
+/// In-process window geometry memory (key -> last geometry). Does not drop: Restart the program and return to the recommended size.
 QHash<QString, QRect> s_savedGeometry;
 } // namespace
 
@@ -49,10 +49,10 @@ LiteWidget2::LiteWidget2(QWidget* parent)
     m_content->setAutoFillBackground(false);
 
     /*
-     * 内容面板的统一底色(见 kPanelColor)。规则写在窗口上、按 objectName
-     * 选中面板:消费方的 setupUi(contentWidget()) 不改名字,面板默认就是这一种
-     * 深色;面板自己的样式表仍然可以覆盖。以前没这条规则时,面板不画底,
-     * 宿主的 `QWidget{background: rgb(15,31,23)}` 会直接漏进来。
+     * Unified background color for content panels (see kPanelColor). The rules are written on the window, press objectName
+     * Select the panel: setupUi(contentWidget()) on the consumer side. If you don’t change the name, the panel will be this one by default.
+     * Dark; the panel's own stylesheet can still be overridden. Without this rule, the panel will not draw the bottom, and the host's
+     * `QWidget{background: rgb(15,31,23)}` will shine through directly.
      */
     setStyleSheet(QStringLiteral(
         "QWidget#litewidget2Content { background-color: rgb(14, 14, 14); }"));
@@ -66,12 +66,12 @@ LiteWidget2::LiteWidget2(QWidget* parent)
     connect(m_closeButton, &QPushButton::clicked, this, &LiteWidget2::requestClose);
     connect(m_toggleButton, &QPushButton::clicked, this, [this] { setMaximizedFlag(false); });
     connect(m_minimizeButton, &QPushButton::clicked, this, &QWidget::showMinimized);
-    // 最大化才出现的两颗,普通状态下藏起来(凸起条里只有关闭)。
+    // The two that only appear when maximized are hidden in the normal state (only closed in the raised bar).
     m_toggleButton->hide();
     m_minimizeButton->hide();
 
-    // 不加 WS_THICKFRAME:系统的边框会在跨屏 DPI 切换时被反复扣一圈,窗口越拖
-    // 越小。边缘缩放改成自己做(见 resizeEdgesAt / performResize)。
+    // Without WS_THICKFRAME: system borders, the window will be gradually narrowed when switching across screens DPI.
+    // Edge scaling is handled by the class itself (see resizeEdgesAt / performResize).
     m_content->installEventFilter(this);
     m_content->setMouseTracking(true);
 
@@ -115,9 +115,7 @@ QRect LiteWidget2::bodyRect() const { return litewidget2::bodyRect(rect()); }
 
 QSize LiteWidget2::sizeHint() const
 {
-    // 推荐尺寸 = 内容自己算出来的尺寸 + 轮廓让出来的边(条高 + 两圈内框)。
-    // 以前这里写死 560x420,所有 LiteWidget2 窗口都被撑成一个尺寸:内容少的
-    // 一片空白,内容多的挤到行叠行。
+    // Recommended size = the size calculated by the content + the side left by the outline (bar height + two circles of inner frame).
     QSize content;
     if (m_content) {
         if (QLayout* layout = m_content->layout())
@@ -166,8 +164,8 @@ bool LiteWidget2::hasStoredGeometry() const
 void LiteWidget2::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    // 内容面板的子控件收到移动时,面板自己的过滤器看不到;应用级过滤器只在
-    // 显示期间装着(见 eventFilter)。
+    // When the child controls of the content panel are moved, the panel's own filters cannot be seen; application-level filters are only visible when
+    // Loaded during display (see eventFilter).
     if (!m_cursorFilterInstalled) {
         qApp->installEventFilter(this);
         m_cursorFilterInstalled = true;
@@ -179,8 +177,8 @@ void LiteWidget2::showEvent(QShowEvent* event)
     if (!screen)
         screen = QGuiApplication::primaryScreen();
 
-    // 下限跟着内容走:窗口被拖得比内容还小的时候,原本靠布局撑住的行会叠在
-    // 一起(服饰窗那种多行的最明显)。上限是当前屏幕,免得小屏上开不出来。
+    // The lower limit follows the content: when the window is dragged smaller than the content, the rows originally supported by the layout will be stacked
+    // Together (the one with multiple lines in the clothing window is the most obvious). The upper limit is the current screen, so that it cannot be opened on small screens.
     QSize minimum = minimumSizeHint();
     if (screen)
         minimum = minimum.boundedTo(screen->availableGeometry().size());
@@ -196,8 +194,8 @@ void LiteWidget2::showEvent(QShowEvent* event)
     }
 
     QRect geometry = *it;
-    // 按"上次那块屏"来夹:新窗口可能被系统摆到光标所在的另一块屏上,用当前屏
-    // 判断会误以为这块几何在屏幕外,于是干脆不恢复。
+    // Press "last screen" to clip: the new window may be moved by the system to another screen where the cursor is, using the current screen
+    // The judgment will mistakenly think that this piece of geometry is outside the screen, so it will not be restored at all.
     QScreen* target = QGuiApplication::screenAt(geometry.center());
     if (!target)
         target = screen;
@@ -222,7 +220,7 @@ void LiteWidget2::hideEvent(QHideEvent* event)
         qApp->removeEventFilter(this);
         m_cursorFilterInstalled = false;
     }
-    // 最大化 / 最小化时记下来的不是用户调的那个尺寸。
+    // What is recorded when maximizing/minimizing is not the size adjusted by the user.
     if (m_maximized || isMinimized())
         return;
     if (geometry().isValid())
@@ -232,14 +230,14 @@ void LiteWidget2::hideEvent(QHideEvent* event)
 void LiteWidget2::layoutChildren()
 {
     if (m_content) {
-        // 顶边在普通状态也要让出内框(4px),否则面板的深色底会把上边框盖掉;
-        // 最大化时标题栏在窗口内部,不需要留。
+        // The top edge should also be free of the inner frame (4px) in the normal state, otherwise the dark bottom of the panel will cover the top frame;
+        // When maximized, the title bar is inside the window and does not need to be left.
         const int top = litewidget2::kStripHeight + (m_maximized ? 0 : kContentInset);
         m_content->setGeometry(kContentInset, top,
                                width() - 2 * kContentInset,
                                height() - top - kContentInset);
-        // 面板自己会铺一层深色底(消费方的 QSS),不裁的话左下/右下会被画成直角,
-        // 把 body 的圆角盖掉。内缩两圈后内角已是直角,半径给 0。
+        // The panel itself will be paved with a dark base (consumer QSS). If not cut, the lower left/lower right will be drawn at right angles.
+        // Cover off the rounded corners of body. After two turns of indentation, the inner angle is now a right angle and the radius is 0.
         const QPainterPath clip = litewidget2::contentPath(
             QRectF(QPointF(0, 0), QSizeF(m_content->size())),
             qMax(0.0, qreal(litewidget2::kBodyRadius - kContentInset)));
@@ -284,22 +282,22 @@ void LiteWidget2::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    // 三层填充:浅灰外框 → 条灰内框 → body。不用描边,所以 150%/200% 缩放下
-    // 四条边的粗细一致(描边会被摊到两个设备像素上,上边框看着就细一半)。
+    // Three layers of filling: light gray outer frame → striped gray inner frame → body. No need for stroke, so zoom in at 150%/200%
+    // The thickness of the four sides is the same (the stroke will be spread over two device pixels, and the upper border will look half as thin).
     const QRectF outer = QRectF(rect());
-    // 任务进行中:内框(标题条那一圈)和玻璃层都换成暗绿。
+    // The task is in progress: the inner frame (the circle around the title bar) and the glass layer are changed to dark green.
     const QColor& strip = m_busy ? litewidget2::kStripColorBusy
                                  : litewidget2::kStripColor;
 
-    // 内缩量按"垂直于边"算,cos^2 过渡段才和直边一样宽。
+    // The amount of shrinkage is calculated as "perpendicular to the edge", and the cos^2 transition section is as wide as the straight edge.
     painter.fillPath(litewidget2::outlinePath(outer, m_maximized, 0), kOutlineColor);   // 1
     painter.fillPath(litewidget2::outlinePath(outer, m_maximized, litewidget2::kStroke),
                      strip);                                                           // 2
     painter.fillPath(litewidget2::bodyPath(outer, kContentInset, !m_maximized), kBodyColor); // 3
 
-    // 4. 玻璃标题栏:把顶部这一条(平的 + cos² 过渡)的像素**换成**半透明色。
-    //    不能叠上去:alpha 叠在已经是不透明的条灰上,结果还是不透明,只是变亮。
-    //    Source 只作用在裁剪区里,所以 1px 外框和左右下的内框带仍然是不透明的。
+    // 4. Glass title bar: Change the pixels in the top bar (flat + cos² transition) to a translucent color.
+    //    Cannot be stacked: alpha is stacked on an already opaque strip of gray. The result is still opaque, but just brightened.
+    //    Source only works in the cropping area, so the outer frame of 1px and the inner frame strips on the left and right sides are still opaque.
     painter.save();
     painter.setClipPath(litewidget2::outlinePath(outer, m_maximized, litewidget2::kStroke));
     painter.setClipRect(QRectF(0, 0, outer.width(), litewidget2::kStripHeight),
@@ -310,9 +308,9 @@ void LiteWidget2::paintEvent(QPaintEvent* event)
                             : litewidget2::kStripGlassColor);
     painter.restore();
 
-    // 5. 标题直接画在凸起条的拖拽区上。LiteWidget2 没有整宽的标题栏,再让宿主
-    //    自己摆一条 header 就成了两层标题栏(用户报过)。默认标题 "LiteWidget2"
-    //    不是用户设置的,不画。
+    // 5. The title is drawn directly on the drag area of the raised bar. LiteWidget2 does not have a full-width title bar, so let the host
+    //    Put one header yourself and it will become a two-layer title bar (reported by users). Default title "LiteWidget2"
+    //    If it is not set by the user, it will not be drawn.
     const QString title = windowTitle();
     if (title.isEmpty() || title == QLatin1String("LiteWidget2"))
         return;
@@ -335,8 +333,8 @@ void LiteWidget2::paintEvent(QPaintEvent* event)
 void LiteWidget2::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    // 只在 DPI 没变时记录"用户设定的逻辑尺寸"。跨屏触发的那次 resize 不会被
-    // 记进来,否则保护值本身会跟着一起缩。
+    // The "user-set logical size" is only recorded when DPI has not changed. The cross-screen trigger resize will not be
+    // Note it in, otherwise the protection value itself will be reduced along with it.
     const qreal dpr = devicePixelRatioF();
     if (!m_sizeLocked && qFuzzyCompare(dpr, m_stableDpr == 0.0 ? dpr : m_stableDpr)) {
         m_stableSize = size();
@@ -385,7 +383,7 @@ void LiteWidget2::mouseMoveEvent(QMouseEvent* event)
 
     const QPoint global = event->globalPosition().toPoint();
     if (m_maximized) {
-        // 最大化后继续下拖超过 24px 才"撕下",否则保持最大化(避免手抖还原)。
+        // After maximizing, continue dragging down beyond 24px before "tearing off", otherwise keep maximizing (to avoid hand shake restoration).
         if (m_tornOff || global.y() - m_pressGlobal.y() <= kTearOffDistance) {
             event->accept();
             return;
@@ -400,7 +398,7 @@ void LiteWidget2::mouseMoveEvent(QMouseEvent* event)
                           ? QGuiApplication::screenAt(global)
                           : nullptr;
     if (screen && windowsnap::atTopEdge(global, screen, kSnapDistance)) {
-        // 拖动中只给预览;松开才最大化(拖动中最大化会丢鼠标抓取,见 LiteWindow)。
+        // Only a preview is given during dragging; it is maximized when released (maximizing during dragging will lose the mouse capture, see LiteWindow).
         m_snapTarget = windowsnap::maximizeRect(screen);
         if (!m_snapPreview)
             m_snapPreview = new windowsnap::Preview(this);
@@ -412,8 +410,8 @@ void LiteWidget2::mouseMoveEvent(QMouseEvent* event)
         m_snapPreview->hideNow();
     m_snapTarget = QRect();
 
-    // 用 setGeometry 而不是 move:跨屏时系统可能顺手改掉尺寸,这里每次都把
-    // 按下时的尺寸一起写回去,永远不会"越拖越小"。
+    // When using setGeometry instead of move: across screens, the system may easily change the size. Here, change the size every time.
+    // The size when pressed is written back together, and it will never "get smaller as you drag".
     const QPoint target = global - m_dragOffset;
     setGeometry(QRect(target, m_dragSize.isValid() ? m_dragSize : size()));
     event->accept();
@@ -439,12 +437,12 @@ void LiteWidget2::mouseReleaseEvent(QMouseEvent* event)
     if (m_snapPreview)
         m_snapPreview->hideNow();
     if (button == Qt::LeftButton && m_snapTarget.isValid()) {
-        // 松开在顶边:这一刻才最大化。
+        // Release at the top edge: this moment is maximized.
         m_restoreGeometry = geometry();
         applyMaximized(true, m_snapTarget);
     }
     m_snapTarget = QRect();
-    // 右键在把手上:单击最小化,拖完松开也最小化(LW-04)。
+    // Right-click on the handle: click to minimize, release after dragging to minimize (LW-04).
     if (button == Qt::RightButton)
         showMinimized();
     event->accept();
@@ -462,7 +460,7 @@ void LiteWidget2::keyPressEvent(QKeyEvent* event)
 
 void LiteWidget2::closeEvent(QCloseEvent* event)
 {
-    // Alt+F4 等系统路径也要通知管理者,和关闭按钮保持同一语义。
+    // System paths such as Alt+F4 should also be notified to the administrator, maintaining the same semantics as the close button.
     event->accept();
     emit closed();
 }
@@ -544,7 +542,7 @@ void LiteWidget2::restoreFromMaximized(const QPoint& globalCursor)
     if (!restored.isValid())
         restored = QRect(QPoint(0, 0), sizeHint());
 
-    // 保持光标在窗口里的相对横向位置,撕下来才不会跳到一边。
+    // Keep the cursor in a relative horizontal position in the window so it doesn't jump to the side when you tear it off.
     const qreal relativeX = width() > 0 ? qreal(m_dragOffset.x()) / qreal(width()) : 0.5;
     m_maximized = false;
     setGeometry(restored);
@@ -552,7 +550,7 @@ void LiteWidget2::restoreFromMaximized(const QPoint& globalCursor)
     const int y = globalCursor.y() - litewidget2::kStripHeight / 2;
     move(x, y);
     m_dragOffset = globalCursor - pos();
-    // 撕下来以后拖动用的是新尺寸,不能继续沿用最大化时的那个。
+    // After tearing it off, the new size will be used for dragging, and it cannot continue to use the size when it was maximized.
     m_dragSize = size();
     updateChrome();
 }
@@ -569,7 +567,7 @@ int LiteWidget2::resizeEdgesAt(const QPoint& pos) const
         edges |= EdgeRight;
     if (pos.y() >= height() - border)
         edges |= EdgeBottom;
-    // 顶边只有 body 的平顶那一段参与;strip(含过渡区)不参与。
+    // Only the flat top section of body on the top edge participates; strip (including the transition area) does not participate.
     const int flatTopEnd = width() - litewidget2::tabWidth(width());
     if (pos.y() >= litewidget2::kStripHeight - border
         && pos.y() <= litewidget2::kStripHeight + border
@@ -625,9 +623,9 @@ void LiteWidget2::performResize(const QPoint& global)
         return;
 
     /*
-     * 拖 body 顶边拉高度、一路拉到屏幕顶端 = 竖向最大化(普通窗口的行为):
-     * 宽度和左边保持不动,高度铺满工作区;拖动中只显示预览,松开才落位。
-     * 只有纯顶边(不含左右角)才吸附,角上拉是改宽度的操作。
+     * Drag the top edge of body to increase the height and drag it all the way to the top of the screen = vertical maximize (the behavior of a normal window):
+     * The width and left side remain unchanged, and the height fills the work area; only the preview is displayed during dragging, and it will be dropped after releasing.
+     * Only the pure top edge (excluding left and right corners) is adsorbed, and corner pull-up is an operation to change the width.
      */
     if (m_resizeEdges == EdgeTop) {
         QScreen* screen = QGuiApplication::screenAt(global);
@@ -664,8 +662,8 @@ void LiteWidget2::performResize(const QPoint& global)
 }
 
 /*
- * 拉高度到屏幕顶端后的落位:松开鼠标时如果吸附目标还有效,就竖向最大化
- * (宽度/左边保持不动,高度铺满工作区),并清掉预览。
+ * Position after pulling the height to the top of the screen: If the adsorption target is still valid when releasing the mouse, maximize it vertically
+ * (The width/left side remains unchanged, and the height fills the work area), and clears the preview.
  */
 void LiteWidget2::applyResizeSnapOnRelease()
 {
@@ -679,8 +677,8 @@ void LiteWidget2::applyResizeSnapOnRelease()
 
 bool LiteWidget2::eventFilter(QObject* watched, QEvent* event)
 {
-    // 应用级过滤器:内容面板的子控件收到移动时,下面那段(只看 m_content)不会跑,
-    // 边缘光标就会一直停在最后一次的形状上。这里把任何属于本窗口的子控件都算进来。
+    // Application-level filter: When the child control of the content panel is moved, the following section (only see m_content) will not run.
+    // The edge cursor will always stop on the last shape. Any child controls belonging to this window are counted here.
     if (watched != m_content) {
         if (event->type() == QEvent::MouseMove) {
             auto* widget = qobject_cast<QWidget*>(watched);
@@ -693,8 +691,8 @@ bool LiteWidget2::eventFilter(QObject* watched, QEvent* event)
             updateResizeCursor(EdgeNone);
         }
     }
-    // 内容面板盖住了除 3px 边框以外的整个窗口;边缘 6px 的缩放带有一半落在
-    // 面板上,所以面板的鼠标事件要先过一遍这里。
+    // The content panel covers the entire window except for the 3px border; the edge 6px's scaled band half falls on
+    // on the panel, so the mouse events of the panel must go through here first.
     if (watched == m_content) {
         switch (event->type()) {
         case QEvent::MouseButtonPress: {
@@ -745,8 +743,8 @@ bool LiteWidget2::nativeEvent(const QByteArray& eventType, void* message, qintpt
     if (eventType == "windows_generic_MSG") {
         MSG* msg = static_cast<MSG*>(message);
         if (msg->message == WM_NCCALCSIZE && msg->wParam) {
-            // 无边框:整窗都是客户区。最大化也是自己设 geometry,不走系统状态,
-            // 所以不需要收窄工作区。
+            // Borderless: The entire window is the client area. To maximize it, you can also set geometry by yourself without changing the system status.
+            // So there is no need to narrow the work area.
             *result = 0;
             return true;
         }

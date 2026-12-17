@@ -18,14 +18,14 @@ int hamming64(quint64 x, quint64 y)
 } // namespace
 
 /*
- * 两张图片的相似度打分。
- *   >=3   : 二进制完全相同(最高优先,一个 A 只配一个 B)
- *   2..3  : ORB 命中
- *   1..2  : pHash/dHash 命中
- *   0     : 不相似
+ * Score the similarity between two images.
+ * >=3: Binary identical (highest priority, one A only matches one B)
+ * 2..3 : ORB hit
+ * 1..2 : pHash/dHash hit
+ * 0: Not similar
  *
- * 不用"0..1 的连续相似度"是因为贪心匹配要优先用强证据占位:
- * 一张 A 已经被 identical 配走,就不该再被 ORB 抢去。
+ * The reason why "continuous similarity of 0..1" is not used is because greedy matching gives priority to strong evidence:
+ * A piece of A has been allocated by identical, and it should not be snatched away by ORB.
  */
 double imageSimilarity(const QVector<ImageItem> &images, int ia, int ib,
                        const Options &opt, bool *outIdentical)
@@ -46,13 +46,13 @@ double imageSimilarity(const QVector<ImageItem> &images, int ia, int ib,
     const bool dHit = dd <= opt.dHashThreshold;
 
     /*
-     * 便宜预筛:这一对值不值得算 ORB。
+     * Cheap pre-screened: Is this pair worth it? ORB.
      *
-     * 旧规则是"哈希至少得接近"(阈值 2 倍以内),那不是预筛而是判据:裁切/重编码
-     * 过的同一张图哈希可以差到 20+,于是 ORB 一次都不会跑,目录级判定就把它们当成
-     * 两张无关的图。现在预筛的第一条证据是**共享 ORB 指纹**:两个描述子只要有一段
-     * 32 位一样就投一票(与几何无关,和换分辨率无关),有共享就算候选;哈希接近只
-     * 是额外加分。指纹没提供时才退回旧的哈希预筛。
+     * The old rule is "the hash must be at least close" (within 2 times the threshold), which is not pre-screening but the criterion: cropping/recoding
+     * The hash difference of the same image can be as different as 20+, so ORB will not run even once, and the directory level judgment will treat them as
+     * Two unrelated pictures. Now the first piece of evidence for pre-screening is **shared ORB fingerprint**: as long as there is one paragraph between the two descriptors
+     * If the 32 bits are the same, they will cast one vote (it has nothing to do with geometry or changing the resolution). If they share the same, they will be considered candidates; the hash is only close to
+     * is an extra point; hash pre-screening is returned only when fingerprint is not provided.
      */
     bool orbWorthTrying = pHit || dHit
                           || (pd <= opt.pHashThreshold * 2
@@ -88,8 +88,8 @@ double imageSimilarity(const QVector<ImageItem> &images, int ia, int ib,
 namespace {
 
 /*
- * 贪心一对一匹配:对 from 里的每张图,在 to 里找一张还没被占用的最相似的。
- * 顺序固定(from 的给定顺序),保证结果可复现。
+ * Greedy one-to-one matching: For each picture in from, find the most similar picture in to that is not occupied.
+ * The order is fixed (the given order of from) to ensure that the results are reproducible.
  */
 MatchStats matchDirs(const DirEntry &to, const DirEntry &from,
                      const QVector<ImageItem> &images, const Options &opt)
@@ -151,7 +151,7 @@ MatchStats matchDirs(const DirEntry &to, const DirEntry &from,
     return s;
 }
 
-/* "小目录(子集)是否被大目录包含" */
+/* "Whether the small directory (subset) is included in the large directory" */
 bool contained(const MatchStats &s, const Options &opt, QString *why)
 {
     const int nSmall = s.nB;
@@ -160,12 +160,12 @@ bool contained(const MatchStats &s, const Options &opt, QString *why)
         return false;
 
     if (nSmall <= opt.smallDirMax) {
-        // 少于 4 张:最多允许 1 张不相似;只有 1 张时必须全中
+        // Less than 4 cards: at most 1 card is allowed to be dissimilar; if there is only 1 card, all must be successful
         const int unmatched = nSmall - s.matched;
         const bool ok = (nSmall == 1) ? (unmatched == 0 && nBig - nSmall > 1)
                                       : (unmatched <= 1 && nBig - nSmall > 1);
         if (why && ok) {
-            *why = QStringLiteral("小目录 %1 张 / 大目录 %2 张,命中 %3 张")
+            *why = QStringLiteral("Small directory %1 sheets / Large directory %2 sheets, hit %3 sheets")
                        .arg(nSmall).arg(nBig).arg(s.matched);
         }
         return ok;
@@ -177,7 +177,7 @@ bool contained(const MatchStats &s, const Options &opt, QString *why)
     const int need = int(std::ceil(double(nSmall) * opt.containRatio - 1e-9));
     const bool ok = s.matched >= need;
     if (why && ok) {
-        *why = QStringLiteral("相似率 %1% (%2/%3,需要 %4 张)")
+        *why = QStringLiteral("Similarity rate %1% (%2/%3, %4 pieces required)")
                    .arg(QString::number(100.0 * s.ratio(), 'f', 1))
                    .arg(s.matched).arg(nSmall).arg(need);
     }
@@ -187,7 +187,7 @@ bool contained(const MatchStats &s, const Options &opt, QString *why)
 bool qualityOk(const MatchStats &s, double ratio)
 {
     auto notWorse = [ratio](double a, double b) {
-        if (b <= 0.0) return true;         // 对方没有该项数据,不算劣
+        if (b <= 0.0) return true;         // If the other party does not have this data, it is not considered inferior.
         return a + 1e-9 >= b * ratio;
     };
     return notWorse(s.avgQualityA, s.avgQualityB)
@@ -197,13 +197,13 @@ bool qualityOk(const MatchStats &s, double ratio)
 
 QString qualityNote(const MatchStats &s)
 {
-    return QStringLiteral("质量 %1/%2,大小 %3/%4 MB,像素 %5/%6")
+    return QStringLiteral("Quality %1/%2, Size %3/%4 MB, Pixel %5/%6")
         .arg(formatDouble(s.avgQualityA, 1), formatDouble(s.avgQualityB, 1),
              formatDouble(s.avgSizeA, 6), formatDouble(s.avgSizeB, 6),
              formatDouble(s.avgPixelsA, 0), formatDouble(s.avgPixelsB, 0));
 }
 
-/* 一个目录"整包"的画像（不依赖匹配结果，纯按目录内全部图片统计） */
+/* A portrait of the "whole package" of a directory (does not rely on matching results, purely counts based on all pictures in the directory) */
 struct DirProfile {
     double quality = 0.0;
     double pixels = 0.0;
@@ -230,14 +230,14 @@ DirProfile profileOf(const DirEntry &d, const QVector<ImageItem> &images)
 }
 
 /*
- * 谁"更像合集"：用于给一对目录决定展示顺序（左/右）。
+ * Who is "more like a collection": used to determine the display order (left/right) for a pair of directories.
  *
- * 这一项**不参与**包含关系的判定（判定在 decide() 里按内容做），只决定
- * FolderCompareWidget 里谁是 A 列、以及日志里谁写在前面 ——
- * 否则用户会看到"更有可能是合集、画质也更好"的那个被排到右边，
- * 光看图完全理解不了。
+ * This item **does not participate** in the determination of the inclusion relationship (the determination is made based on the content in decide()), it only determines
+ * Who is the A column in FolderCompareWidget, and who is written first in the log——
+ * Otherwise, the user will see that the one "more likely to be a collection and with better image quality" is ranked to the right.
+ * You can't understand it just by looking at the picture.
  *
- * 顺序：递归图片数 > 目录深度 > 平均质量 > 平均像素 > 平均体积 > 目录名(稳定兜底)
+ * Sequence: Number of recursive pictures > Directory depth > Average quality > Average pixels > Average volume > Directory name (stable guarantee)
  */
 bool looksMoreLikeCollection(const DirEntry &x, const DirProfile &px,
                              const DirEntry &y, const DirProfile &py)
@@ -255,9 +255,9 @@ bool looksMoreLikeCollection(const DirEntry &x, const DirProfile &px,
 ExactDupAction decideExactDupRestore(int deletedFromA, int deletedFromB, bool folderKeepIsA)
 {
     if (deletedFromA > deletedFromB)
-        return ExactDupAction::RestoreToSubset;   // A 被删得多 -> 保留 B
+        return ExactDupAction::RestoreToSubset;   // A has been deleted -> retain B
     if (deletedFromA < deletedFromB)
-        return ExactDupAction::KeepCurrent;       // B 被删得多 -> 保留 A
+        return ExactDupAction::KeepCurrent;       // B has been deleted -> retain A
     return folderKeepIsA ? ExactDupAction::KeepCurrent : ExactDupAction::RestoreToSubset;
 }
 
@@ -290,14 +290,14 @@ Comparison decide(const DirEntry &dirA, const DirEntry &dirB,
                   const QVector<ImageItem> &images, const Options &opt)
 {
     Comparison c;
-    c.bToA = matchDirs(dirA, dirB, images, opt);   // B 中能在 A 找到几张
-    c.aToB = matchDirs(dirB, dirA, images, opt);   // A 中能在 B 找到几张
+    c.bToA = matchDirs(dirA, dirB, images, opt);   // How many pictures can be found in A in B
+    c.aToB = matchDirs(dirB, dirA, images, opt);   // How many pictures can be found in B in A
 
     const int nA = c.bToA.nA;
     const int nB = c.bToA.nB;
     if (nA <= 0 || nB <= 0) {
         c.decision = Decision::None;
-        c.note = QStringLiteral("有一侧没有图片");
+        c.note = QStringLiteral("There is no picture on one side");
         return c;
     }
 
@@ -305,51 +305,51 @@ Comparison decide(const DirEntry &dirA, const DirEntry &dirB,
     const bool bInA = contained(c.bToA, opt, &whyBA);
     const bool aInB = contained(c.aToB, opt, &whyAB);
 
-    /* ---- 自动方向 ---- */
+    /* ----Auto direction ---- */
     if (bInA || aInB) {
         const bool nearEqual = std::abs(nA - nB) <= 1;
 
         /*
-         * 两边内容完全一致(数量相同且匹配到的全部二进制相同):这是"同一套作品的
-         * 两份拷贝",按默认稳定顺序保留 A 即可,不必每次都要人工。
-         * 提示词 §2.1 允许这种"先处理 B/C"的默认顺序。
+         * The content on both sides is exactly the same (the number is the same and all matched binaries are the same): this is "the same set of works"
+         * "Two copies", just keep A in the default stable order, there is no need to do it manually every time.
+         * Prompt word §2.1 allows this "process B/C first" default order.
          */
         if (nearEqual && nA == nB && bInA && aInB
             && c.aToB.identical >= nA && c.bToA.identical >= nB) {
             c.decision = Decision::KeepA;
-            c.note = QStringLiteral("完全相同的两份拷贝(%1 张),默认保留 A").arg(nA);
+            c.note = QStringLiteral("Two identical copies (%1), A is retained by default").arg(nA);
             return c;
         }
 
         if (nearEqual) {
             /*
-             * 数量相同/只差 1:按"候选合集嵌套层数更大"区分方向。
-             * 两边深度也一样就交给人工 —— 这种情况通常就是两份一样的目录。
+             * The number is the same/only differs by 1: Distinguish the direction according to "the number of nesting levels of the candidate collection is larger".
+             * The depth on both sides is the same and left to manual work - in this case, there are usually two identical directories.
              */
             if (bInA && dirA.depth > dirB.depth) {
                 c.decision = Decision::KeepA;
-                c.note = QStringLiteral("数量接近,深度 %1 > %2").arg(dirA.depth).arg(dirB.depth);
+                c.note = QStringLiteral("Quantity is close, depth %1 > %2").arg(dirA.depth).arg(dirB.depth);
             } else if (aInB && dirB.depth > dirA.depth) {
                 c.decision = Decision::KeepB;
-                c.note = QStringLiteral("数量接近,深度 %1 > %2").arg(dirB.depth).arg(dirA.depth);
+                c.note = QStringLiteral("Quantity is close, depth %1 > %2").arg(dirB.depth).arg(dirA.depth);
             } else {
                 c.decision = Decision::Manual;
                 c.reason = ManualReason::EqualSizeSameDepth;
                 /*
-                 * 走到这里有两种真实情况,提示要能区分,不然用户看不懂为什么让他选:
-                 *   a) 数量接近、深度也一样(两份几乎相同的目录);
-                 *   b) 深度不一样,但只有一边满足包含关系 —— 提示词的规则是
-                 *      "数量接近时用'候选合集更深'区分方向",这种单边情况不满足,
-                 *      不能反过来按路径顺序猜一个方向。
+                 * There are two real situations here. The prompts must be able to distinguish, otherwise the user will not understand why he is asked to choose:
+                 * a) are similar in number and depth (two almost identical catalogs);
+                 * b) The depth is different, but only one side satisfies the inclusion relationship - the rule for prompt words is
+                 * "When the numbers are close, use 'candidate set deeper' to distinguish the direction", this unilateral situation is not satisfied,
+                 * You cannot guess a direction in the order of the path.
                  */
-                c.note = QStringLiteral("数量接近(%1/%2),深度 %3/%4 无法区分方向,需要人工")
+                c.note = QStringLiteral("The quantity is close to (%1/%2), the depth %3/%4 cannot distinguish the direction, and manual work is required")
                              .arg(nA).arg(nB).arg(dirA.depth).arg(dirB.depth);
                 return c;
             }
         } else if (bInA && aInB) {
-            // 双向都满足:多的那边当合集
+            // Both sides are satisfied: the one with more is a collection
             c.decision = (nA > nB) ? Decision::KeepA : Decision::KeepB;
-            c.note = QStringLiteral("双向包含,按数量 %1/%2 定方向").arg(nA).arg(nB);
+            c.note = QStringLiteral("Two-way included, direction determined by quantity %1/%2").arg(nA).arg(nB);
         } else if (bInA) {
             c.decision = Decision::KeepA;
             c.note = whyBA;
@@ -359,33 +359,33 @@ Comparison decide(const DirEntry &dirA, const DirEntry &dirB,
         }
 
         /*
-         * 两侧都还有独有图片：谁也不是另一方的干净超集。
-         * 相似率达标只证明"大部分重合"，不能据此把对方独有的作品判成多余内容 ——
-         * 这种情况必须让人看一眼（提示词补充规则，阈值见 Options::bothUniqueMin）。
+         * There are also exclusive images on both sides: neither one is a clean superset of the other.
+         * The fact that the similarity rate meets the standard only proves "most overlap" and cannot be used to judge the other party's unique works as redundant content——
+         * This situation must be looked at (prompt word supplementary rules, see Options::bothUniqueMin for thresholds).
          */
         const int uniqA = nA - c.aToB.matched;
         const int uniqB = nB - c.bToA.matched;
         if (uniqA >= opt.bothUniqueMin && uniqB >= opt.bothUniqueMin) {
             c.decision = Decision::Manual;
             c.reason = ManualReason::BothSidesUnique;
-            c.note = QStringLiteral("相似率达标,但两侧各有 %1/%2 张独有图片,方向需人工确认")
+            c.note = QStringLiteral("The similarity rate reaches the standard, but there are %1/%2 unique pictures on each side, and the directions need to be manually confirmed.")
                          .arg(uniqA).arg(uniqB);
             return c;
         }
 
-        /* 质量门槛:合集侧三项指标都要 >= 子集侧的 98% */
+        /* Quality threshold: All three indicators on the collection side must be >= 98% on the subset side */
         const MatchStats &st = c.activeStats();
         if (!qualityOk(st, opt.qualityRatio)) {
             c.decision = Decision::Manual;
             c.reason = ManualReason::QualityBelow;
-            c.note += QStringLiteral(" / 但 ") + qualityNote(st) + QStringLiteral(" 未达 98%");
+            c.note += QStringLiteral("/ but") + qualityNote(st) + QStringLiteral("Less than 98%");
             return c;
         }
         c.note += QStringLiteral(" / ") + qualityNote(st);
         return c;
     }
 
-    /* ---- 不满足自动条件时,判断要不要进人工队列 ---- */
+    /* ---- When the automatic conditions are not met, determine whether to enter the manual queue ---- */
     const double rBA = c.bToA.ratio();
     const double rAB = c.aToB.ratio();
     const double maxRatio = std::max(rBA, rAB);
@@ -394,19 +394,19 @@ Comparison decide(const DirEntry &dirA, const DirEntry &dirB,
     if (maxIdentical >= opt.manualIdenticalMin) {
         c.decision = Decision::Manual;
         c.reason = ManualReason::IdenticalDuplicates;
-        c.note = QStringLiteral("完全重复 %1 张,但包含条件不足").arg(maxIdentical);
+        c.note = QStringLiteral("Exactly duplicates %1 sheets, but contains insufficient conditions").arg(maxIdentical);
         return c;
     }
     if (maxRatio >= opt.manualRatio) {
         c.decision = Decision::Manual;
         c.reason = ManualReason::RatioInRange;
-        c.note = QStringLiteral("相似率 %1% 落在人工区间")
+        c.note = QStringLiteral("The similarity rate %1% falls within the artificial range")
                      .arg(QString::number(100.0 * maxRatio, 'f', 1));
         return c;
     }
 
     c.decision = Decision::None;
-    c.note = QStringLiteral("相似率不足(%1%)")
+    c.note = QStringLiteral("Insufficient similarity rate (%1%)")
                  .arg(QString::number(100.0 * maxRatio, 'f', 1));
     return c;
 }
@@ -417,11 +417,11 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
     out.images = images;
 
     /*
-     * 根目录规范化 + 去重(大小写/分隔符/末尾斜杠都不该产生两个根)。
-     * 比较用 lower,展示保留原样。
+     * Root directory normalization + deduplication (cases/separators/ending slashes should not produce two roots).
+     * For comparison, use lower, and keep the display as it is.
      */
     QStringList roots;
-    QHash<QString, QString> rootByKey;   // lower(abs) -> 原样 abs
+    QHash<QString, QString> rootByKey;   // lower(abs) -> as is abs
     for (const QString &r : rootsIn) {
         if (r.trimmed().isEmpty()) continue;
         const QString abs = QDir::cleanPath(QFileInfo(r.trimmed()).absoluteFilePath());
@@ -435,16 +435,16 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
     if (roots.isEmpty())
         return out;
 
-    QHash<QString, int> slotByDirKey;    // 顶层目录绝对路径(lower) -> dirs 下标
-    QHash<int, QStringList> relByDir;    // dirs 下标 -> 相对路径(用于算深度)
+    QHash<QString, int> slotByDirKey;    // Absolute path of top-level directory (lower) -> dirs subscript
+    QHash<int, QStringList> relByDir;    // dirs subscript -> relative path (used to calculate depth)
 
     for (int i = 0; i < images.size(); ++i) {
         const QString abs = QDir::cleanPath(QFileInfo(images[i].path).absoluteFilePath());
 
         /*
-         * 找出"包住这个文件"的根 —— 取**最长**的那个:
-         * 多根目录时理论上不会互相包含(输入校验会拦住),但真出现了也按最具体的算,
-         * 深度才是"相对它自己所属的根"。
+         * Find the root that wraps this file - take the longest one:
+         * In theory, multiple root directories will not include each other (input verification will block it), but if it does occur, the most specific calculation will be used.
+         * Depth is "relative to the root to which it belongs."
          */
         QString ownerRoot;
         QString rel;
@@ -452,18 +452,18 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
             const QString &rootAbs = it.value();
             const QString tmpRel = QDir(rootAbs).relativeFilePath(abs);
             if (tmpRel.startsWith(QStringLiteral("..")) || QDir::isAbsolutePath(tmpRel))
-                continue;   // 不在这个根下
+                continue;   // Not under this root
             if (tmpRel.length() >= rel.length() && !ownerRoot.isEmpty())
-                continue;   // 已有更长的相对路径 = 更具体的根
+                continue;   // Already have a longer relative path = more specific root
             ownerRoot = rootAbs;
             rel = tmpRel;
         }
         if (ownerRoot.isEmpty())
-            continue;   // 不在任何根目录下:直接忽略
+            continue;   // Not in any root directory: ignore it directly
 
         const QStringList parts = rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
         if (parts.size() < 2)
-            continue;   // 直接放在根目录下的文件不属于任何顶层子目录
+            continue;   // Files placed directly in the root directory do not belong to any top-level subdirectory
 
         const QString name = parts.first();
         const QString dirPath = QDir::cleanPath(ownerRoot + QLatin1Char('/') + name);
@@ -474,7 +474,7 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
         if (it == slotByDirKey.constEnd()) {
             DirEntry d;
             d.path = dirPath;
-            d.name = name;          // 只用于显示;跨根同名不代表同一个目录
+            d.name = name;          // For display only; the same name across roots does not represent the same directory
             slot = out.dirs.size();
             out.dirs << d;
             slotByDirKey.insert(dirKey, slot);
@@ -488,7 +488,7 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
         relByDir[slot] << rel;
     }
 
-    /* 匹配必须与遍历顺序无关:每个目录内的图片按路径排序 */
+    /* Matching must be independent of traversal order: images within each directory are sorted by path */
     for (DirEntry &d : out.dirs) {
         std::sort(d.images.begin(), d.images.end(), [&images](int x, int y) {
             return images[x].path < images[y].path;
@@ -498,7 +498,7 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
         });
     }
 
-    /* 深度 = 目录内最深图片的相对层级(直接放里面 = 1) */
+    /* Depth = relative level of the deepest image in the directory (directly placed inside = 1) */
     for (auto it = relByDir.constBegin(); it != relByDir.constEnd(); ++it) {
         int depth = 1;
         for (const QString &rel : it.value())
@@ -506,7 +506,7 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
         out.dirs[it.key()].depth = depth;
     }
 
-    /* 预排序：把"更像合集"的那个放前面，界面与日志的顺序才不会反直觉 */
+    /* Pre-sort: Put the one that is "more like a collection" first, so that the order of the interface and logs will not be counter-intuitive. */
     QVector<DirProfile> profiles;
     profiles.reserve(out.dirs.size());
     for (const DirEntry &d : std::as_const(out.dirs))
@@ -520,7 +520,7 @@ Analysis analyze(const QStringList &rootsIn, const QVector<ImageItem> &images, c
                 std::swap(ia, ib);
             }
             Comparison c = decide(out.dirs[ia], out.dirs[ib], images, opt);
-            // 下标必须在这里补上:调用方靠 a/b 找目录,漏了就整对被跳过
+            // The subscript must be added here: the caller relies on a/b to find the directory. If it is missing, the entire pair will be skipped.
             c.a = ia;
             c.b = ib;
             out.comparisons << c;
@@ -547,7 +547,7 @@ QStringList previewPaths(const DirEntry &dir, const Analysis &analysis)
         return out;
     }
 
-    // 第一张 / 中间两张 / 最后一张
+    // The first picture/the middle two pictures/the last picture
     out << all.at(0)
         << all.at(n / 2 - 1)
         << all.at(n / 2)
@@ -572,10 +572,10 @@ CompareView makeView(const Comparison &cmp, const DirEntry &dirA, const DirEntry
     }
 
     /*
-     * MatchStats 的 A/B 是"合集侧/子集侧"口径,不是"目录 A / 目录 B"。
-     * 合集是 B(KeepB)时 activeStats() 落在 aToB 上,那个结构里的 avg*A* 存的是
-     * 目录 B 的数据 —— 直接照抄会把界面上 A、B 两列的均值/大小/像素整列写反
-     * (连"谁更绿"都会跟着反)。这里显式映射一次。
+     * A/B of MatchStats is the "collection side/subset side" caliber, not the "catalog A / catalog B".
+     * When the collection is B (KeepB), activeStats() falls on aToB, and avg*A* in that structure is stored
+     * Directory B data - copying directly will reverse the mean/size/pixel values of the two columns A and B on the interface.
+     * (Even "who is greener" will be countered). Explicitly mapped here once.
      */
     const MatchStats &st = cmp.activeStats();
     const bool sideSwapped = (cmp.decision == Decision::KeepB);
@@ -590,13 +590,13 @@ CompareView makeView(const Comparison &cmp, const DirEntry &dirA, const DirEntry
     v.heightA  = sideSwapped ? st.avgHeightB  : st.avgHeightA;
     v.heightB  = sideSwapped ? st.avgHeightA  : st.avgHeightB;
     /*
-     * lb_duplicate_count 的口径:当前方向下"被判定相似/重复的图片对数"
-     * (matched 是子集侧匹配到的图片数,一对一匹配所以两者相等)。
-     * 这两项与方向无关:A 列永远是"目录 A 里被命中几张",B 列同理。
+     * The caliber of lb_duplicate_count: "Number of image pairs judged to be similar/duplicate" in the current direction
+     * (matched is the number of pictures matched on the subset side, one-to-one matching, so the two are equal).
+     * These two items have nothing to do with the direction: the A column is always "how many pictures were hit in the directory A", and the B column is the same.
      */
-    v.duplicateA = cmp.aToB.matched;   // A 侧被 B 匹配到的图片数
-    v.duplicateB = cmp.bToA.matched;   // B 侧被 A 匹配到的图片数
-    /* 一次都没匹配上时,质量/大小/分辨率没有统计意义 -> 界面显示 N/A */
+    v.duplicateA = cmp.aToB.matched;   // The number of pictures matched by B on the A side
+    v.duplicateB = cmp.bToA.matched;   // The number of pictures matched by A on the B side
+    /* When there is no match even once, the quality/size/resolution have no statistical significance -> the interface displays N/A */
     v.hasMatch = (cmp.bToA.matched > 0 || cmp.aToB.matched > 0);
 
     v.previewA = previewPaths(dirA, analysis);

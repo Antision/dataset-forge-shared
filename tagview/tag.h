@@ -5,10 +5,9 @@
  * @file tag.h
  * @brief The tag data layer: words, tags, the list and its undo history.
  *
- * This is the half of the old `tetag.*` that knows nothing about widgets, so
- * both programs can share it. The per-tag widget classes stayed in
- * tag_quick_editor (they are the editors' widget-based list, and the shared
- * list draws rows instead).
+ * This half of the tag layer knows nothing about widgets, so both programs can
+ * share it. Per-tag widget classes stay in tag_quick_editor; the shared list
+ * draws rows instead.
  *
  * The class names keep their `te` prefix on purpose: they are the tag layer's
  * own vocabulary (`teTag`, `teWord`, `teTagList`), and renaming them would be a
@@ -138,10 +137,8 @@ public:
      * @brief "This tag is on its way out."
      *
      * The editors merge one tag into another ("underwear" into "panties") and the
-     * merged-away tag has to disappear. That used to be expressed by writing
-     * teTag::deleteTag into `type`, i.e. the tag's *kind* was abused as a deletion
-     * signal, and every layer then had to test for it again. It is an explicit
-     * flag now, and teTagList::retire() is the one place that sets it and erases
+     * merged-away tag has to disappear. This explicit flag keeps deletion state
+     * out of `type`; teTagList::retire() is the one place that sets it and erases
      * the tag from its list.
      */
     bool retired=false;
@@ -341,16 +338,14 @@ inline teTagSnapshotList teSnapshotWithoutPlaceholders(const teTagSnapshotList& 
 /**
  * @brief The undo history of one tag list: whole states, oldest first.
  *
- * The old history stored one record per tag operation (insert / edit / erase /
- * move) with a weak_ptr to the tag and the row it used to be at. One click is
- * rarely one operation - a merge is "edit this, erase that" - so undoing a click
- * took several undos, each of which could leave the list half merged; and the
- * row indexes stopped being true as soon as anything above them moved, which is
- * what the "position in operationList is wrong" fallbacks were papering over.
+ * One click is rarely one operation - a merge is "edit this, erase that" - so
+ * recording individual operations would take several undos and could leave the
+ * list half merged; row indexes also stop being true as soon as anything above
+ * them moves.
  *
- * A step here is a pair of complete states instead: what the list looked like
+ * A step is therefore a pair of complete states: what the list looked like
  * before the gesture and after it. Undo applies the first, redo the second, and
- * nothing has to be replayed or searched for. One gesture is one step, always.
+ * nothing has to be replayed or searched for. One gesture is one step.
  */
 class teUndoHistory {
 public:
@@ -400,9 +395,7 @@ public:
 
     /* Adding, deleting or modifying a tag triggers nested modifications (a
      * rename can erase a duplicate, which erases the tag's widget, ...).
-     * A recursive mutex makes that re-entrancy safe without the old
-     * `locked_for_edit` counting hack, which was neither re-entrant nor
-     * thread safe.
+     * A recursive mutex makes that re-entrancy safe.
      */
     std::recursive_mutex tagsMt;
     /// While this is > 0 modifications are not pushed onto the undo stack.
@@ -640,9 +633,9 @@ public:
      * @brief Hands out the state one undo (or redo) has to restore.
      *
      * Consumes the step: the cursor moves, so the next call is the next step.
-     * The view applies the snapshots itself; it no longer reaches into the
-     * history (that was a friend declaration, and a friend cannot live in the
-     * shared library). Returns false when there is nothing to undo/redo.
+     * The view applies the snapshots itself rather than reaching into the
+     * history (a friend declaration cannot live in the shared library). Returns
+     * false when there is nothing to undo/redo.
      */
     bool takeUndoSnapshot(teTagSnapshotList& out);
     bool takeRedoSnapshot(teTagSnapshotList& out);
@@ -728,9 +721,8 @@ public:
      * Every hardcoded `type = teTag::deleteTag` site is meant to call this.
      *
      * While a RetireDeferrer is alive the erase is only queued: removing a tag
-     * from inside the loop that is reading the list pulled the ground out from
-     * under the editor that was still working on it (that is why the old code
-     * marked the tag and erased it after the loop).
+     * from inside the loop reading the list would invalidate the editor still
+     * working on it.
      */
     void retire(std::shared_ptr<teTag> tag){
         if(!tag)
@@ -906,7 +898,7 @@ struct ParsedPiece {
     bool sentence = false;
 };
 
-// [tag / sentence] -> 文本
+// [tag / sentence] -> Text
 template <class Getter>
 QString serializePieces(int count, Getter getter, bool includeSentence = true)
 {
@@ -927,14 +919,14 @@ QString serializePieces(int count, Getter getter, bool includeSentence = true)
 
         QString curText = static_cast<QString>(*tag);
 
-        // sentence 强制补句号
+        // sentence forced period complement
         if (curSentence) {
             curText = curText.trimmed();
             if (!curText.endsWith('.'))
                 curText += '.';
         }
 
-        // 处理前一个元素与当前元素之间的分隔
+        // Handles the separation between the previous element and the current element
         if (havePrev) {
 
             // tag -> tag
@@ -972,12 +964,12 @@ QString serializePieces(int count, Getter getter, bool includeSentence = true)
  *
  * A '.' inside a tag the table knows ("ssss.gridman", ". .", "...") is not the
  * end of a sentence; the comma-separated piece is simply a tag. Installed by the
- * program (tqe: the `ctags` index). Null keeps the old dot heuristics only.
+ * program (tqe: the `ctags` index). Null keeps the dot heuristics only.
  */
 using TagLookup = std::function<bool(const QString&)>;
 void setTagLookup(TagLookup lookup);
 
-// 文本 -> [tag / sentence]
+// Text -> [tag / sentence]
 QList<ParsedPiece> splitTextToPieces(const QString& raw);
 
 #endif // TAGVIEW_TAG_H

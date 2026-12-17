@@ -9,29 +9,29 @@ DedupImageDisplayWidget::DedupImageDisplayWidget(QWidget *parent) : QWidget(pare
 quint64 DedupImageDisplayWidget::setPixmap(const QPixmap &pix) {
     bool hadPrevious = !m_pix.isNull();
 
-    // 记录旧 viewport（以便在尺寸一致或可恢复时能保持）
+    // Log the old viewport (so that it can be maintained if the dimensions are consistent or recoverable)
     Viewport prevVp = { m_scale, m_pan };
 
     m_pix = pix;
-    ++m_serial;      // 换图序号:窗口靠它判断"我要等的那张图是否已经上屏"
-    // 不要用 m_pix.toImage().hasAlphaChannel() —— 那会把整张大图再转回 QImage。
-    // QPixmap::hasAlphaChannel() 直接问底层格式,是常数开销。
+    ++m_serial;      // Change picture serial number: The window relies on this to determine "whether the picture I want to wait for has been displayed on the screen."
+    // Don't use m_pix.toImage().hasAlphaChannel() - that will convert the entire large image back to QImage.
+    // QPixmap::hasAlphaChannel() directly asks the underlying format, which is a constant overhead.
     m_pixHasAlpha = m_pix.hasAlphaChannel();
 
-    // 更新 fit 边界，但不要强制重置 m_scale
+    // Update fit boundaries, but do not force a reset of m_scale
     adjustScaleToFit();
 
     if (!hadPrevious) {
-        // 首次加载图片：初始化 scale/pan 到适配
+        // Loading pictures for the first time: initializing scale/pan to adapt
         m_pan = QPointF(0,0);
         // ensure scale at least min
         m_scale = qBound(m_minScale, m_scale, m_maxScale);
     } else {
-        // 有先前图片时：尽量保留前一个视口
-        // 但是需要 clamp scale 到新的 min/max
+        // When there is a previous picture: try to keep the previous viewport
+        // But need clamp scale to new min/max
         m_scale = qBound(m_minScale, prevVp.scale, m_maxScale);
         m_pan = prevVp.pan;
-        // 防止切换时图片完全跑出视区；轻微 clamp 保证可见性
+        // Prevent the picture from completely running out of the viewport when switching; slightly clamp ensures visibility
         clampViewport();
     }
 
@@ -45,8 +45,8 @@ void DedupImageDisplayWidget::setStatusBadge(const QString &text, bool busy) {
     m_badgeText = text;
     m_badgeBusy = busy;
     /*
-     * 只重绘,不动 m_serial —— 角标/高亮的局部重绘必须和"换图"区分开,
-     * 否则窗口会以为"等的那张图已经上屏"而提前解锁按钮。
+     * Only redraw, do not move m_serial - Partial redrawing of corner markers/highlights must be distinguished from "image change".
+     * Otherwise, the window will think that "the picture you are waiting for is already on the screen" and unlock the button in advance.
      */
     update();
 }
@@ -56,8 +56,8 @@ void DedupImageDisplayWidget::setScanningVisual(bool on) {
         return;
     m_scanning = on;
     /*
-     * 不碰 m_serial:这只是"换个画法",不是换图。
-     * 动序号会让窗口误判"等的那张图已经上屏"。
+     * Don't touch m_serial:. This is just "changing the drawing method", not changing the picture.
+     * Changing the serial number will cause the window to misjudge that "the picture you are waiting for is already on the screen."
      */
     update();
 }
@@ -67,10 +67,10 @@ void DedupImageDisplayWidget::drawScanningOverlay(QPainter &p) const
     if (!m_scanning)
         return;
 
-    // 整块压一层很淡的暖色:画面"变浅",和平时一眼能区分开
+    // Apply a very light warm color to the whole piece: the picture will become "lighter" and can be distinguished from normal colors at a glance
     p.fillRect(rect(), QColor(255, 214, 130, 46));
 
-    // 粗边框:即使画面本身是黑的/白的,边框也一定看得见
+    // Thick border: Even if the screen itself is black/white, the border will always be visible
     p.setRenderHint(QPainter::Antialiasing, false);
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(QColor(255, 190, 80), 3));
@@ -88,17 +88,17 @@ void DedupImageDisplayWidget::preserveViewportFrom(const DedupImageDisplayWidget
 void DedupImageDisplayWidget::clampViewport() {
     if (m_pix.isNull()) return;
 
-    // 计算显示尺寸
+    // Calculate display size
     QSizeF s = QSizeF(m_pix.size()) * m_scale;
-    // 当前显示矩形
+    // Current display rectangle
     double left = (width() - s.width()) / 2.0 + m_pan.x();
     double top  = (height() - s.height()) / 2.0 + m_pan.y();
 
-    // 我们允许图片部分移出视区，但防止它完全移出：
-    // 保证 displayedRect 的任意一边与 widget 边有重叠（至少 1 px）
+    // We allow the image to move partially out of the viewport, but prevent it from moving completely:
+    // Ensure that any side of displayedRect overlaps with the side of widget (at least 1 px)
     QRectF dr(left, top, s.width(), s.height());
 
-    // 如果图片完全在右侧/下侧/左侧/上侧之外，则把 pan 调整回使图片与视区有 1px 重叠
+    // If the image is completely outside the right/bottom/left/top side, adjust pan back so that the image overlaps the viewport by 1px
     if (dr.right() < 1.0) {
         m_pan.setX(m_pan.x() + (1.0 - dr.right()));
     }
@@ -112,7 +112,7 @@ void DedupImageDisplayWidget::clampViewport() {
         m_pan.setY(m_pan.y() - (dr.top() - (height() - 1.0)));
     }
 
-    // 额外 clamp：保证 scale 在范围内
+    // Extra clamp: Guaranteed scale is in range
     m_scale = qBound(m_minScale, m_scale, m_maxScale);
 }
 
@@ -121,23 +121,23 @@ void DedupImageDisplayWidget::fitToWidget(bool center) {
     QSize img = m_pix.size();
     if (img.width() <= 0 || img.height() <= 0) return;
 
-    // 计算适配缩放（与 adjustScaleToFit 相同的逻辑，但这里我们 *设置* scale）
+    // Calculate adaptation scaling (same logic as adjustScaleToFit, but here we *set* scale)
     double sx = double(width()) / img.width();
     double sy = double(height()) / img.height();
     double target = qMin(sx, sy);
 
-    // 更新 minScale（保持一致性）
+    // Update minScale (for consistency)
     m_minScale = target;
 
-    // 把 scale 设置为刚好 fit（并 clamp）
+    // Set scale to exactly fit (and clamp)
     m_scale = qBound(m_minScale, target, m_maxScale);
 
-    // 可选：重置平移到居中（默认 true）
+    // Optional: Reset pan to center (default true)
     if (center) {
         m_pan = QPointF(0,0);
     }
 
-    // 防止图片完全跑出视区（小调整）
+    // Prevent the image from completely running out of the viewport (minor adjustment)
     clampViewport();
 
     update();
@@ -151,10 +151,10 @@ void DedupImageDisplayWidget::adjustScaleToFit() {
     double sy = double(height()) / img.height();
     double newMin = qMin(sx, sy);
 
-    // 不要无条件覆盖 m_scale —— 只更新 m_minScale 并 clamp 当前 scale
+    // Do not unconditionally overwrite m_scale - only update m_minScale and clamp current scale
     m_minScale = newMin;
     if (m_scale < m_minScale) m_scale = m_minScale;
-    // 不把 m_scale 直接设为 m_minScale（避免覆盖用户缩放）
+    // Do not set m_scale directly to m_minScale (to avoid overriding user scaling)
 }
 
 
@@ -166,7 +166,7 @@ QRectF DedupImageDisplayWidget::displayedRect() const {
     return QRectF(x, y, s.width(), s.height());
 }
 
-// helper: 生成并缓存棋盘格 pixmap
+// helper: Generate and cache the checkerboard pixmap
 static QPixmap makeCheckerboardPixmap(int tileSize = 10) {
     static QHash<int, QPixmap> cache;
     if (cache.contains(tileSize)) return cache.value(tileSize);
@@ -198,16 +198,16 @@ void DedupImageDisplayWidget::paintEvent(QPaintEvent *ev) {
 
     if (m_pix.isNull()) {
         p.fillRect(rect(), palette().window());
-        drawScanningOverlay(p);     // 没有图的时候也要能看出"正在扫描"
+        drawScanningOverlay(p);     // You should be able to see "Scanning" even when there is no picture.
         drawStatusBadge(p);
         emit imagePainted(m_serial);
         return;
     }
 
     /*
-     * 只做一次 blit —— 缩放和 overlay 合成已经在 ensureRenderCache() 里
-     * 按参数指纹缓存好了(见头文件里的说明)。
-     * 缓存正常时这里连一次缩放都不会发生,highlight 定时器/拖动重绘都不再重新采样大图。
+     * Do blit only once - scaling and overlay composition are already in ensureRenderCache()
+     * The parameter fingerprint is cached (see the instructions in the header file).
+     * When the cache is normal, even a zoom will not occur here, and highlight timer/drag redraw will no longer resample the large image.
      */
     if (!ensureRenderCache()) {
         p.fillRect(rect(), palette().window());
@@ -219,21 +219,21 @@ void DedupImageDisplayWidget::paintEvent(QPaintEvent *ev) {
 
     p.drawPixmap(0, 0, m_renderCache);
 
-    drawScanningOverlay(p);   // 先蒙层,角标再画在它上面(保证"扫描中"字样清晰)
+    drawScanningOverlay(p);   // Mask the layer first, and then draw the corner mark on it (make sure the words "Scanning" are clear)
     drawStatusBadge(p);
 
     emit imagePainted(m_serial);
 }
 
 /*
- * 左下角状态角标。
+ * Status badge in the lower left corner.
  *
- * 为什么要画在显示区里,而不是只靠侧栏/标题:
- *   · 侧栏在"切换中"是被清空的,空的框看起来像坏了,不像"正在加载";
- *   · 标题栏容易被忽略,而且窗口最大化时注意力都在图中间;
- *   · 最关键的是"相邻两对的图长得一模一样"时,画面根本没变化 ——
- *     用户必须有一个与图片内容无关的信号,才能知道到底切没切。
- * 所以这里常驻显示 pair 号,切换期间换成高亮的"切换中"。
+ * Why should it be drawn in the display area instead of just relying on the sidebar/title:
+ * · The sidebar is cleared when "switching", and the empty box looks broken, not like "loading";
+ * · The title bar is easily ignored, and when the window is maximized, attention is focused on the middle of the picture;
+ * · The most important thing is that when "two adjacent pairs of pictures look exactly the same", the picture does not change at all——
+ * Users must have a signal that has nothing to do with the image content in order to know whether it is cut or not.
+ * Therefore, the number pair is permanently displayed here, and is replaced by highlighted "Switching" during switching.
  */
 void DedupImageDisplayWidget::drawStatusBadge(QPainter &p) const
 {
@@ -278,9 +278,9 @@ bool DedupImageDisplayWidget::ensureRenderCache() const
     const qint64 pixKey = m_pix.cacheKey();
 
     /*
-     * 参数指纹命中就不用重新合成。
-     * 平移/缩放/尺寸/换图/overlay 开关都会改变指纹,所以不需要在
-     * setPixmap/setViewport/fitToWidget/resizeEvent 里逐处手工失效 —— 少一个漏点。
+     * If the parameter fingerprint hits, there is no need to resynthesize it.
+     * Pan/zoom/size/image change/overlay switches will change the fingerprint, so there is no need to
+     * Manual failure in setPixmap/setViewport/fitToWidget/resizeEvent is one missing point.
      */
     if (m_renderCacheValid
         && m_rcPixKey == pixKey
@@ -291,7 +291,7 @@ bool DedupImageDisplayWidget::ensureRenderCache() const
         return true;
     }
 
-    // 缓存按设备像素比分配,HiDPI 下才不会糊
+    // The cache is allocated according to the device pixel ratio. It will not be blurred under HiDPI.
     const QSize cacheSize(qCeil(sz.width() * dpr), qCeil(sz.height() * dpr));
     if (m_renderCache.isNull() || m_renderCache.size() != cacheSize) {
         m_renderCache = QPixmap(cacheSize);
@@ -330,7 +330,7 @@ void DedupImageDisplayWidget::zoomToScaleAtPoint(double newScale, const QPointF 
     // clamp
     newScale = qBound(m_minScale, newScale, m_maxScale);
 
-    // 以 pos 为焦点进行缩放
+    // Zoom with pos as focus
     QPointF mpos = pos;
     QPointF before = (mpos - QPointF(width()/2.0, height()/2.0) - m_pan) / m_scale;
     double oldScale = m_scale;
@@ -344,19 +344,19 @@ void DedupImageDisplayWidget::performLargeZoomOrRestoreAt(const QPointF &pos) {
     if (m_pix.isNull()) return;
 
     if (!m_isLargeZoomed) {
-        // 保存当前视口以便恢复
+        // Save the current viewport for restoration
         m_prevViewport = { m_scale, m_pan };
 
-        // 目标放大策略（把 widget 显示约 256×256 图像像素，或至少 1:1，或当前 * 8）
+        // Target upscaling strategy (put widget to display approximately 256×256 image pixels, or at least 1:1, or currently * 8)
         double byPixelGoalW = double(width()) / 256.0;
         double byPixelGoalH = double(height()) / 256.0;
-        double byPixelGoal = qMin(byPixelGoalW, byPixelGoalH); // 宽高任一小的一方作为目标
+        double byPixelGoal = qMin(byPixelGoalW, byPixelGoalH); // Either width or height is the target.
         double candidate = qMax(m_scale * 8.0, qMax(1.0, byPixelGoal));
         candidate = qBound(m_minScale, candidate, m_maxScale);
         zoomToScaleAtPoint(candidate, pos);
         m_isLargeZoomed = true;
     } else {
-        // 恢复之前保存的视口
+        // Restore a previously saved viewport
         m_scale = qBound(m_minScale, m_prevViewport.scale, m_maxScale);
         m_pan = m_prevViewport.pan;
         m_isLargeZoomed = false;
@@ -367,16 +367,16 @@ void DedupImageDisplayWidget::performLargeZoomOrRestoreAt(const QPointF &pos) {
 void DedupImageDisplayWidget::wheelEvent(QWheelEvent *ev) {
     if (m_pix.isNull()) { ev->ignore(); return; }
 
-    // 优先使用真实 Ctrl 键状态或外部 m_ctrlEnabled（兼容）
+    // Prioritizes use of real Ctrl key state or external m_ctrlEnabled (compatible)
     bool ctrlActive = m_ctrlPressed || (ev->modifiers() & Qt::ControlModifier);
 
     if (ctrlActive) {
-        // Ctrl 下滚轮用于切图（向外部发送 delta）
+        // Ctrl The lower roller is used to cut pictures (send delta to the outside)
         int d = ev->angleDelta().y();
         emit wheelScrolled(d);
         return;
     } else {
-        // 否则滚轮用于缩放。提高灵敏度：用指数函数根据 delta 调整
+        // Otherwise the scroll wheel is used for zooming. Improve sensitivity: Use exponential function to adjust according to delta
         double delta = double(ev->angleDelta().y());
         double factor = std::pow(1.003, delta);
         QPointF mpos = ev->position();
@@ -396,11 +396,11 @@ void DedupImageDisplayWidget::mousePressEvent(QMouseEvent *ev) {
         m_dragging = false;
         m_maybeClick = true;
     }
-    // 右键在 release 时处理（区分拖拽/短点击）
+    // Right-click processing at release (distinguish drag/short click)
 }
 
 void DedupImageDisplayWidget::mouseMoveEvent(QMouseEvent *ev) {
-    // 拖拽仅在 m_ctrlEnabled（外部启用）或 space/ctrl 按下时有效
+    // Drag only works when m_ctrlEnabled (external enable) or space/ctrl is pressed
     if(ev->buttons() & Qt::LeftButton){
 
         bool dragAllowed = !m_ctrlPressed;
@@ -430,15 +430,15 @@ void DedupImageDisplayWidget::mouseReleaseEvent(QMouseEvent *ev) {
         }
         // short click (distance small)
         if (ev->modifiers() & Qt::ControlModifier) {
-            emit leftClicked(); // 本地操作 — 记录为本地短切换
+            emit leftClicked(); // Local operation - recorded as local short switch
         } else {
             emit toggleRequested();
         }
         return;
     } else if (ev->button() == Qt::RightButton) {
-        // 右键：执行放大或恢复
+        // Right click: perform zoom or restore
         performLargeZoomOrRestoreAt(ev->position());
-        // 不自动 emit rightClicked()（如果你仍需右键信号再加 emit）
+        // Not automatic emit rightClicked() (if you still need to right-click the signal, add emit)
         return;
     }
 }
@@ -446,7 +446,7 @@ void DedupImageDisplayWidget::mouseReleaseEvent(QMouseEvent *ev) {
 void DedupImageDisplayWidget::resizeEvent(QResizeEvent *ev) {
     QWidget::resizeEvent(ev);
     adjustScaleToFit();
-    // 当控件尺寸变化时，如果处于 large-zoom 状态，保持比例但 clamp
+    // When the control size changes, if it is in the large-zoom state, the proportion is maintained but clamp
     m_scale = qBound(m_minScale, m_scale, m_maxScale);
     update();
 }
@@ -460,7 +460,7 @@ void DedupImageDisplayWidget::keyPressEvent(QKeyEvent *ev) {
         m_ctrlPressed = true;
     } else if (ev->key() == Qt::Key_Space) {
         m_spacePressed = true;
-        // 为了使 space drag 更可靠，强制获取焦点（避免 keyRelease 丢失情况）
+        // In order to make space drag more reliable, force acquisition of focus (to avoid keyRelease loss situation)
         if (!hasFocus())
             setFocus(Qt::MouseFocusReason);
         QWidget::keyPressEvent(ev);
@@ -486,7 +486,7 @@ void DedupImageDisplayWidget::keyReleaseEvent(QKeyEvent *ev) {
 }
 
 void DedupImageDisplayWidget::focusOutEvent(QFocusEvent *ev) {
-    // 如果控件失去焦点（例如外部窗口干扰），清理按键状态，避免“粘键”问题
+    // If the control loses focus (such as external window interference), clear the key state to avoid "sticky key" problems
     Q_UNUSED(ev);
     m_ctrlPressed = false;
     m_spacePressed = false;

@@ -2,15 +2,15 @@
 #define WINDOWGLYPHBUTTON_H
 
 /*
- * WindowGlyphButton - 主窗口和 LiteWidget2 共用的窗口按钮(关闭 / 最大化 /
- * 还原 / 最小化)。
+ * WindowGlyphButton - Window buttons shared by the main window and LiteWidget2 (Close / Maximize /
+ * restore/minimize).
  *
- * 不再用 PNG:三种状态(常态 / 悬停 / 按下)全部在 paintEvent 里画,1.5px
- * 线条,10x10 图形居中。这样在 150% / 200% 缩放下不会像位图那样发虚,也不
- * 用在 qrc 里给每个按钮准备两份图。
+ * The three states of PNG: (normal / hover / pressed) are all drawn in paintEvent, 1.5px
+ * Line, 10x10 graphics centered. In this way, under 150% / 200% zoom, it will not be as blurry as the bitmap, and it will not
+ * Used in qrc to prepare two pictures for each button.
  *
- * 尺寸:默认 sizeHint 30x24;主窗口把它放进菜单栏、LiteWidget2 放进 strip,
- * 两边都只需要 setFixedWidth(30) / setFixedHeight(条高)。
+ * Size: Default sizeHint 30x24; in the main window, put it into the menu bar, LiteWidget2 into strip,
+ * Only setFixedWidth(30) / setFixedHeight(bar height) is required on both sides.
  */
 
 #include <QIcon>

@@ -65,7 +65,7 @@ private:
     QImage m_image;
 
     double m_scale = 1.0;
-    QPointF m_offset {0.0, 0.0};   // 视口左上角对应的图像坐标
+    QPointF m_offset {0.0, 0.0};   // Image coordinates corresponding to the upper left corner of the viewport
     QPoint  m_lastMouse;
     QPoint  m_mousePressPos;
     bool    m_dragging = false;

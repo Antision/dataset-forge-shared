@@ -2,24 +2,23 @@
 #define FOLDERREGIONJUMP_H
 
 /*
- * "目录对比区域"之间跳转的**落点规则**(纯函数,单测覆盖)。
+ * **Placement rules** for jumping between "directory comparison areas" (pure function, single test coverage).
  *
- * 为什么单独拿出来:
- *   这段判定以前直接写在 ImageDeduplicateWindow 的两个函数里,只能靠人肉点界面
- *   验证,而它偏偏有两个容易写反的地方:
- *     · next 要求落到**Pending**(处理过的对不该再停下来);
- *     · prev 只要求**有效**(非 invalid),不要求 Pending —— 回看就是要看
- *       已经处理完的那一批;
- *   两者还都要求"区域键和当前行不一样"(区域 = A、B 的直属父目录对,
- *   见 pairDirSortKey / foldercompare::folderPairSortKey)。
- *   抽成纯函数之后,给的是一张 (区域键, 状态, 失效位) 表,和窗口解耦。
+ * Why take it out separately:
+ * After the judgment is extracted into a pure function, it can be directly tested individually, and it has two places that are easy to write in reverse:
+ * · next request fell to **Pending** (the processed pair should not be stopped again);
+ * · prev only requires **valid** (not invalid), Pending is not required - just look back.
+ * The batch that has been processed;
+ * Both also require that "the region key is different from the current row" (region = the immediate parent directory pair of A, B,
+ * See pairDirSortKey / foldercompare::folderPairSortKey).
+ * After extracting the pure function, what is given is a table (area key, status, failure bit), which is decoupled from the window.
  *
- * 行描述只用 state + invalidMask 两个字段,不碰文件/路径,所以这个头文件
- * 只依赖 pairstate_math.h,能被独立测试程序直接 include。
+ * The row description only uses two fields state + invalidMask and does not touch the file/path, so this header file
+ * Relying only on pairstate_math.h, the program can be independently tested directly on include.
  *
- * 访问方式用模板回调而不是 QVector:窗口里 m_pairs 可能上万条,而每次跳转
- * 真正要判定的只有"从当前行往后/往前到目标为止"那几行 —— 用 rowAt(i) 按需
- * 读,才不用为了跳一次把整表的区域键都算一遍(pairDirSortKey 要做路径规范化)。
+ * The access method uses template callback instead of QVector:. There may be tens of thousands of m_pairs in the QVector: window, and each jump
+ * What really needs to be determined is only the lines "from the current line backward/forward to the target" - use rowAt (i) on demand
+ * When reading, there is no need to count the area keys of the entire table just for one jump (pairDirSortKey requires path normalization).
  */
 
 #include "pairstate_math.h"
@@ -28,7 +27,7 @@
 
 namespace folderregion {
 
-/* 一行 = 一对。region 为空表示"这一行没有区域"(空 pair / 越界 / 两边取不到目录) */
+/* One row = one pair. region is empty, which means "there is no area in this line" (empty pair / out of bounds / cannot get the directory on both sides) */
 struct Row {
     QString  region;
     PairState state       = PairState::Pending;
@@ -36,17 +35,17 @@ struct Row {
 };
 
 /*
- * 向后跳:下一个区域的**第一条 Pending**。
+ * Jump back: **First line Pending** in the next area.
  *
- *   · 当前区域里剩下的同目录对直接跳过 —— 普通的 next 只挪一对,一个区域里
- *     几十对同目录图要按几十次才出得去;
- *   · 落点必须是 Pending:已经被 remove / jump 掉的对不是"下一个要做的事";
- *     另外失效位非 0 的也不收(那对引用的文件已经被别的对搬走了,停在那里
- *     什么也做不了);
- *   · 区域键和当前行相同的不算"下一个区域"。
+ * · The remaining pairs of the same directory in the current area are skipped directly - the ordinary next only moves one pair to one area
+ * Dozens of pairs of pictures in the same directory need to be clicked dozens of times to get out;
+ * · The drop point must be that Pending: has been dropped by remove / jump, not "the next thing to do";
+ * In addition, files with non-zero failure bits will not be accepted (the files referenced by that pair have been moved by other pairs and remain there.
+ * Nothing can be done);
+ * · If the area key is the same as the current row, it is not counted as the "next area".
  *
- * currentIndex < 0(还没开始/越界)时按"空区域"处理,即第一次 Pending 就落。
- * 找不到返回 -1。
+ * When currentIndex < 0 (not yet started/out of bounds), it is processed as "empty area", that is, Pending falls for the first time.
+ * Not found returns -1.
  */
 template <typename RowFn>
 inline int nextPendingRow(int rowCount, const RowFn &rowAt, int currentIndex)
@@ -55,28 +54,28 @@ inline int nextPendingRow(int rowCount, const RowFn &rowAt, int currentIndex)
 
     for (int i = (currentIndex < 0 ? 0 : currentIndex + 1); i < rowCount; ++i) {
         const Row r = rowAt(i);
-        if (r.region.isEmpty()) continue;                       // 空行没有区域,不算落点
-        if (r.region == cur.region) continue;                   // 还在当前区域里
-        if (r.state != PairState::Pending) continue;             // 只停 Pending
-        if (pairLooksInvalid(r.state, r.invalidMask)) continue;  // 失效的 Pending 也不收
+        if (r.region.isEmpty()) continue;                       // Empty lines have no area and are not counted as landing points.
+        if (r.region == cur.region) continue;                   // Still in the current area
+        if (r.state != PairState::Pending) continue;             // Stop only Pending
+        if (pairLooksInvalid(r.state, r.invalidMask)) continue;  // Invalid Pending will not be accepted either.
         return i;
     }
     return -1;
 }
 
 /*
- * 向前跳:上一个区域的**最靠下的一条有效对**。
+ * Jump forward: The lowest one in the previous area is effective against.
  *
- *   · "有效"= pairLooksInvalid() 为假,不看是不是 Pending —— 从后往前过的时候
- *     用户要看的就是这个区域尾部那一批(通常刚扫进来、或者刚刚处理完),
- *     要求 Pending 会让几乎所有回看都落空;
- *   · "最靠下"而不是"最靠上":落点必须是区域尾部。扫描是从尾往头走的,
- *     所以**第一次**遇到有效对就要停 —— 继续往前扫只会退化成"区域第一条",
- *     这正是以前写错的地方(赋值没 break,循环结束时留下的是最小下标);
- *   · 整个区域一对有效对都没有时,退到该区域最靠下的那一行:宁可停在一条
- *     失效对上,也不能"按了没反应"(用户会当成快捷键没接上)。
+ * · "Valid" = pairLooksInvalid() is false, regardless of whether it is Pending - when passing from back to front
+ * What the user wants to see is the batch at the end of this area (usually just scanned in, or just processed),
+ * Asking for Pending will make almost all lookbacks fail;
+ * · "Bottom" instead of "Top": the landing point must be at the end of the area. Scanning is from the end to the beginning.
+ * Therefore, you should stop when you encounter a valid pair for the first time - continuing to scan forward will only degenerate into the "first line in the area".
+ * This is exactly what I wrote wrong before (the assignment was not break, and the minimum subscript was left at the end of the loop);
+ * · When there is no valid pair in the entire area, retreat to the lowest row in the area: it is better to stop at one
+ * If the connection fails, there will be no "no response after pressing it" (the user will regard it as a shortcut key that has not been connected).
  *
- * currentIndex < 0 时从表尾开始找。找不到(前面没有别的区域)返回 -1。
+ * When currentIndex < 0, start searching from the end of the table. Not found (no other area in front) returns -1.
  */
 template <typename RowFn>
 inline int lastValidRowOfPreviousRegion(int rowCount, const RowFn &rowAt, int currentIndex)
@@ -86,13 +85,13 @@ inline int lastValidRowOfPreviousRegion(int rowCount, const RowFn &rowAt, int cu
 
     const Row cur = (currentIndex >= 0 && currentIndex < rowCount) ? rowAt(currentIndex) : Row{};
 
-    /* 1) 找上一个区域:从当前行往前,第一行"区域键和当前不同"的就是它的最靠下行 */
+    /* 1) Find the previous area: moving forward from the current line, the first line "region key is different from the current one" is the bottom line */
     QString prevRegion;
     int bottom = -1;
     for (int i = (currentIndex < 0 ? rowCount - 1 : currentIndex - 1); i >= 0; --i) {
         const Row r = rowAt(i);
-        if (r.region.isEmpty()) continue;      // 空行既不参与判定,也不当边界
-        if (r.region == cur.region) continue;  // 还在当前区域里
+        if (r.region.isEmpty()) continue;      // Empty lines neither participate in judgment nor serve as boundaries.
+        if (r.region == cur.region) continue;  // Still in the current area
         prevRegion = r.region;
         bottom = i;
         break;
@@ -100,11 +99,11 @@ inline int lastValidRowOfPreviousRegion(int rowCount, const RowFn &rowAt, int cu
     if (bottom < 0)
         return -1;
 
-    /* 2) 在这个区域里从尾往头找第一条有效对;没找到就用区域最靠下的那一行 */
+    /* 2) Find the first valid pair in this area from the end to the beginning; if not found, use the bottom row of the area. */
     for (int i = bottom; i >= 0; --i) {
         const Row r = rowAt(i);
-        if (r.region.isEmpty()) continue;      // 区域内部的空行不该截断扫描
-        if (r.region != prevRegion) break;     // 走出这个区域
+        if (r.region.isEmpty()) continue;      // Empty lines within regions should not truncate the scan
+        if (r.region != prevRegion) break;     // Get out of this area
         if (!pairLooksInvalid(r.state, r.invalidMask))
             return i;
     }

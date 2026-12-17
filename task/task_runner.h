@@ -6,12 +6,10 @@
  * @brief The one place background work is started from, so that "close the
  *        window" can never leave a thread behind.
  *
- * The pool is process-wide and its tasks are detached, which means nothing joins
- * them when a window goes away: main() used to wait for the pool *after* the
- * event loop had already returned, and a task that never finishes (the
- * autocomplete refresh loop, a network reply that never answered) simply kept
- * the process alive with no window - a zombie in the task manager that could
- * only be killed by hand.
+ * The pool is process-wide and its tasks are detached, so nothing joins them
+ * when a window goes away: waiting for the pool after the event loop returns
+ * lets a never-ending task (the autocomplete refresh loop, a network reply that
+ * never answers) keep the process alive with no window.
  *
  * Every long-lived task now (a) carries a name, so whatever is still running at
  * exit can be named in the log, and (b) can see g_appShuttingDown, so it can
@@ -51,7 +49,7 @@ void teWaitForTask(const char* name, std::chrono::milliseconds timeout);
  *
  * The name is what makes the shutdown log readable; the hook is what allows
  * teWaitForTask() to tell "still decoding one image" (fine, it will end) from
- * "looping forever" (the bug this file exists for).
+ * "looping forever".
  */
 template <typename F>
 void teDetachTask(const char* name, F&& fn)

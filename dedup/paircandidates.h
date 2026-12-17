@@ -7,7 +7,7 @@
  *
  * The merge window (tqe) has to find the same pairs the deduplication window
  * (gallery_info) shows, because "merge two training sets" is the same question
- * asked across two folders instead of inside one. It used to answer it with the
+ * asked across two folders instead of inside one. Answering it with only the
  * hashes alone - "pHash 12 / dHash 4 or it is not a candidate" - and that gate is
  * wrong for exactly the pairs that matter: a re-encoded, cropped or slightly
  * rotated copy of the same picture has a poor pHash and a bad dHash, so it never

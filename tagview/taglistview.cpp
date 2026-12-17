@@ -185,15 +185,15 @@ void TagListView::setSelectCurrentCore(std::shared_ptr<teTag> core,bool ifclear)
         this->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
         this->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     }else{
-        // Same meaning as the widget based list: the old current becomes an
+        // Same meaning as the widget based list: the previous current becomes an
         // additional selection, the new one is current, and the rest of the
         // selection is kept (Shift/Ctrl navigation depends on this).
         const QModelIndex old=this->currentIndex();
         if(old.isValid()&&old!=index)
             this->selectionModel()->select(old,QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        // NoUpdate only: this used to be setCurrentIndex(), which clears the
-        // selection, so a ref list mirroring a click into this list dropped the
-        // Shift range (select A, Shift+click B lost A - 2026-12-16).
+        // NoUpdate only: setCurrentIndex() would clear the
+        // selection, and a ref list mirroring a click into this list would drop the
+        // Shift range.
         this->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
         this->selectionModel()->select(index,QItemSelectionModel::Select|QItemSelectionModel::Rows);
     }
@@ -285,8 +285,8 @@ QPoint TagListView::tagDisplayAnchor(std::shared_ptr<teTag> core) const
 QString TagListView::getSelectText(){
     // The clipboard has to carry exactly what saving the caption would write:
     // tags joined with ", ", sentences on their own line, brackets kept glued to
-    // their word. Joining the rows with newlines (as this used to do) loses all
-    // of that. The widget based list already uses the same serializer.
+    // their word. Joining rows with newlines would lose all
+    // of that; the widget based list uses the same serializer.
     QVector<std::shared_ptr<teTag>> cores;
     if(m_model&&this){
         QModelIndexList rows = this->selectionModel()->selectedRows();
@@ -319,7 +319,7 @@ void TagListView::tagErase(int index){    hideTagDisplay();
         const int next = index<rows?index:rows-1;
         setSelectCurrentCore(showing_list->shareAt(next));
     }
-    // No scrollToTop() here: deleting a tag used to throw the list back to the
+    // No scrollToTop() here: deleting a tag must not throw the list back to the
     // first row, which makes cleaning up a long caption impossible (the row the
     // user is working on is gone after every delete). The model removes its rows
     // through beginRemoveRows/endRemoveRows, so the viewport keeps its offset on
@@ -355,8 +355,8 @@ void TagListView::tagErase(std::shared_ptr<teTag>tag){
                       .arg(erased.size()).arg(erased.join(QStringLiteral(", "))));
         const int left = m_model->rowCount();
         if(left>0){
-            // 删除后优先选中下面的 tag:被删行下方的邻居会顶上来,落在同一个
-            // 行号上;只有删到列表末尾(下面没有了)才落到上面的行。
+            // After deletion, the following tag: will be selected first. The neighbors below the deleted row will come up and fall into the same
+            // On the line number; only when deleted to the end of the list (nothing below) does it fall to the line above.
             setSelectCurrentCore(showing_list->shareAt(std::clamp(current<0?0:current,0,left-1)));
         }
         // The viewport keeps its offset (see tagErase(int)).
@@ -637,8 +637,8 @@ void TagListView::rereadCaptionFile()
         showing_list->isSaved=true;
     }
     // Detach the model/editors and reset the row state, then attach the same list
-    // again: reloading it in place left the view painted with the old rows until
-    // the cursor swept over them (2026-12-16). clear() forgets showing_list, so
+    // again: reloading in place would leave the view painted with the old rows
+    // until the cursor sweeps over them. clear() forgets showing_list, so
     // the list has to be kept here.
     teTagList* reloadList=showing_list;
     clear();
@@ -765,8 +765,8 @@ void TagListView::closeCaption()
 void TagListView::clear(teTagList *in){
     hideTagDisplay();
     // Editing state of the view's inline editor belongs to the old list: end it,
-    // otherwise its suggestion box outlives the picture (the editor is hidden by
-    // Qt through a QWidget*, which used to leave the box on screen).
+    // otherwise its suggestion box outlives the picture (Qt hides the editor as
+    // a plain QWidget, which leaves the box on screen).
     if(m_delegate)
         m_delegate->stopEditing();
     if(in==showing_list||in==nullptr){
@@ -843,12 +843,12 @@ private:
 /**
  * @brief Puts the list content back to `snapshot` and makes everyone re-read.
  *
- * The tags are rebuilt, so this is a heavier operation than the old per-tag
- * undo - and it is also the only one that is correct: a gesture can touch
- * several tags (a merge rewrites one and erases another), and replaying the
- * individual operations left the list half merged whenever one of them no
- * longer applied. Rebuilding also means the editors can simply be asked to read
- * the list again, which is the same path a freshly loaded picture takes.
+ * The tags are rebuilt, so this is a heavier operation than per-tag undo, but
+ * also the only correct one: a gesture can touch several tags (a merge rewrites
+ * one and erases another), and replaying the individual operations left the
+ * list half merged whenever one of them no longer applied. Rebuilding also
+ * means the editors can simply be asked to read the list again, which is the
+ * same path a freshly loaded picture takes.
  */
 
 void TagListView::applySnapshot(const teTagSnapshotList& snapshot)
@@ -858,8 +858,8 @@ void TagListView::applySnapshot(const teTagSnapshotList& snapshot)
     // The snapshot is applied through the list's ordinary row operations: the model
     // keeps its row bookkeeping, the editors see the destroy / insert callbacks
     // they always see, and the widget pool hands its widgets back on the way out.
-    // Rebuilding the tags behind the model's back (the first attempt) left all
-    // three of them looking at tags that were no longer in the list.
+    // Rebuilding the tags behind the model's back would leave its views looking
+    // at tags that are no longer in the list.
     teTagList::ChangeSuppressor suppress(showing_list);     // this is not an edit
     SnapshotGuard guard(m_editorHost);                                    // and it must not merge
     hideTagDisplay();
@@ -976,8 +976,8 @@ void TagListView::redo(){
 
 void TagListView::onTagEdited(std::shared_ptr<teTag>tag){
     // Editor controls may turn a tag into a copy of another one (a rename, a
-    // colour swap, ...). Merging keeps the list free of duplicates; the old
-    // code erased the tag twice here, which could take the index of a removed
+    // colour swap, ...). Merging keeps the list free of duplicates; erasing the
+    // tag twice here could take the index of a removed
     // row.
     if(showing_list&&tag&&showing_list->remove_duplicate(tag,true))
         telog("[TagListView::onTagEdited] merged a duplicated tag");
@@ -1039,7 +1039,7 @@ void TagListView::createMenu()
     // A popup does not reliably inherit the view's sheet on Windows; without this
     // the dataset viewer's tag menu was light while the window was dark.
     menu->setStyleSheet(commonui::menuSheet());
-    // Lucide 图标(common/ui/svgicon.h 运行时着色);旧的 menu_*.png 已删除。
+    // Lucide icon (common/ui/svgicon.h runtime coloring).
     editAction = menu->addAction(svgicon::menuIcon(":/icons/pen-line.svg"),"edit (F2/Ctrl+E)");
     deleteAction = menu->addAction(svgicon::menuIcon(":/icons/trash.svg"),"delete (Ctrl+D/Shift+D/del)");
     insertAction = menu->addAction(svgicon::menuIcon(":/icons/chevrons-up.svg"),"insert above (Ctrl+W/Shift+W)");
@@ -1287,7 +1287,7 @@ void TagListView::createModelAndDelegate()
     connect(m_delegate,&QAbstractItemDelegate::closeEditor,this,[this](QWidget*,QAbstractItemDelegate::EndEditHint){
         finishRowEdit(this->currentIndex().row());
         // Typing a tag ends with the keyboard back in the list: the next tag is
-        // one Ctrl+W away, without clicking the list again (2026-12-14).
+        // one Ctrl+W away, without clicking the list again.
         QTimer::singleShot(0,this,[this]{
             if(isVisible()&&!hasFocus())
                 setFocus(Qt::OtherFocusReason);
@@ -1696,8 +1696,7 @@ void TagListView::finishRowEdit(int row)
     }
     teTag* raw = m_model->index(row,0).data(TagListModel::TagCoreRole).value<teTag*>();
     if(raw&&static_cast<QString>(*raw).trimmed().isEmpty()){
-        // An empty tag is not worth keeping: this is how the old inline editor
-        // behaved for a freshly inserted tag.
+        // An empty tag is not worth keeping.
         telog("[teTagListWidget] dropping an empty tag");
         m_model->eraseTag(row);
         // The empty row is gone; land on the row that took its place (the one
@@ -1707,8 +1706,8 @@ void TagListView::finishRowEdit(int row)
             setSelectCurrentCore(showing_list->shareAt(std::clamp(row,0,left-1)));
         return;
     }
-    // 输入完毕后焦点回到这条 tag 上:连续 Ctrl+W 时下一条插在它旁边,
-    // Ctrl+D / Tab 也从它开始。
+    // After the input is completed, the focus returns to this tag: when Ctrl+W is continued, the next one is inserted next to it.
+    // Ctrl+D / Tab also starts with it.
     const QModelIndex index=m_model->index(row,0);
     if(this->currentIndex()!=index||!this->selectionModel()->isSelected(index))
         setSelectCurrentCore(showing_list?showing_list->shareAt(row):nullptr);
@@ -1759,7 +1758,7 @@ bool TagListView::eventFilter(QObject* watched,QEvent* event)
             if(!core)
                 break;
             if(m_editPopupAlways){
-                // The old behaviour: a click opened it, hovering then walks it
+                // Click opens the editor; hovering then walks it
                 // along the rows. Hovering alone never opens it.
                 if(tagDisplay->isVisible())
                     followTagDisplayCore(core);

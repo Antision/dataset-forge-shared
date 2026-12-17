@@ -6,8 +6,8 @@
  * @brief A QComboBox must not change its value because the pointer scrolled.
  *
  * The merge decision combos sit in a table: scrolling that table with the wheel
- * over a combo used to flip the decision one step per notch - and one notch too
- * many lands on "Remove both", which recycles a training image on Save all.
+ * over a combo must not flip the decision - one notch too many lands on
+ * "Remove both", which recycles a training image on Save all.
  * A wheel belongs to the list under the pointer, not to a closed combo.
  *
  * The filter is installed on the application (once per process) so every combo

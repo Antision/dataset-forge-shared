@@ -16,7 +16,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #if defined(_MSC_VER)
-#  include <nmmintrin.h>   // _mm_popcnt_u64:verifyOrbPair 的手写 Hamming 用
+#  include <nmmintrin.h>   // _mm_popcnt_u64:verifyOrbPair's handwriting Hamming
 #  define DEDUP_OPTIMIZE_ON()  __pragma(optimize("", on))
 #  define DEDUP_OPTIMIZE_OFF() __pragma(optimize("", off))
 #else
@@ -32,7 +32,7 @@ void dedup::computeSHA256(const QByteArray &data, char *outRaw32)
     QCryptographicHash h(QCryptographicHash::Sha256);
     if (!data.isEmpty())
         h.addData(data);
-    const QByteArray digest = h.result(); // 32字节
+    const QByteArray digest = h.result(); // 32 bytes
     std::memset(outRaw32, 0, 32);
     std::memcpy(outRaw32, digest.constData(),
                 static_cast<size_t>(std::min<int>(32, digest.size())));
@@ -103,33 +103,33 @@ QImage dedup::makeThumbnailFromFile(const QString &path, int maxSize)
     if (path.isEmpty() || maxSize <= 0) return QImage();
 
     /*
-     * 优先走 QImageReader 的"缩放解码"。
+     * Prioritize the "zoom decoding" of QImageReader.
      *
-     * 列表懒加载会一口气为几十行各生成 2 张缩略图。如果每张都先把
-     * 1600x2200 的大图完整解码成 BGR(约 10MP / 30MB)再缩到 128,
-     * 光是内存带宽和越界访问就够把 UI 卡死。
+     * Lazy loading of the list will generate 2 thumbnails for each of dozens of rows in one go. If each picture is taken first
+     * The large image of 1600x2200 is completely decoded into BGR (about 10MP / 30MB) and then reduced to 128,
+     * The memory bandwidth and out-of-bounds access alone are enough to freeze UI.
      *
-     * QImageReader::setScaledSize 会让底层解码器在解码阶段就直接输出目标尺寸:
-     *   - JPEG(经 libjpeg):走 DCT 1/2,1/4,1/8 缩放,只算需要的系数;
-     *   - PNG:逐行抽样;
-     * 不能缩放解码的格式(某些 TIFF/BMP 插件)则退化为全解码,行为与原来一致。
+     * QImageReader::setScaledSize will cause the underlying decoder to directly output the target size during the decoding stage:
+     * - JPEG (via libjpeg): Go to DCT 1/2, 1/4, 1/8 scaling, and only calculate the required coefficients;
+     * - PNG: progressive sampling;
+     * Format that cannot be scaled decoded (some TIFF/BMP plug-ins) fall back to full decoding.
      */
     {
         QImageReader reader(path);
-        reader.setAutoTransform(true);   // 尊重 EXIF 方向,和"打开图片"看到的一致
+        reader.setAutoTransform(true);   // Respect the EXIF direction, which is consistent with what you see in "Open Image"
         if (reader.canRead()) {
             const QSize src = reader.size();
             if (src.isValid() && src.width() > 0 && src.height() > 0) {
-                // 大图用"至少缩到这么多"来算,解码器只会给不小于这个尺寸的结果,
-                // 然后再用 OpenCV 做最后一步到精确尺寸的缩放(质量更稳)。
+                // For large images, use "shrink at least this much". The decoder will only give results that are no smaller than this size.
+                // Then use OpenCV to do the final step of scaling to the exact size (the quality is more stable).
                 const double scale = std::min(1.0,
                     static_cast<double>(maxSize) / static_cast<double>(std::max(src.width(), src.height())));
                 const int tw = std::max(1, static_cast<int>(std::lround(src.width()  * scale)));
                 const int th = std::max(1, static_cast<int>(std::lround(src.height() * scale)));
 
                 /*
-                 * 只求"缩小解码"这一个好处:目标尺寸比原图小才设置,
-                 * 原图本来就 ≤ maxSize 的话直接全读(反正很小)。
+                 * Just seek the benefit of "reduced decoding": set the target size smaller than the original image.
+                 * If the original image is ≤ maxSize, just read it in full (it is very small anyway).
                  */
                 if (scale < 1.0)
                     reader.setScaledSize(QSize(tw, th));
@@ -138,7 +138,7 @@ QImage dedup::makeThumbnailFromFile(const QString &path, int maxSize)
                 if (!img.isNull()) {
                     if (img.width() <= maxSize && img.height() <= maxSize)
                         return img;
-                    // 缩放解码给的是"不小于"目标尺寸的结果,再精确缩一次
+                    // The scaling decoding gives a result that is "not smaller than" the target size, and then shrink it accurately again.
                     return img.scaled(maxSize, maxSize, Qt::KeepAspectRatio,
                                       Qt::SmoothTransformation);
                 }
@@ -146,7 +146,7 @@ QImage dedup::makeThumbnailFromFile(const QString &path, int maxSize)
         }
     }
 
-    // 兜底:交给原来的 OpenCV 全解码路径(部分插件不支持缩放解码)
+    // Fall back to OpenCV full decoding path (some plug-ins do not support zoom decoding)
     const QByteArray data = readDataFromPath(path);
     if (data.isEmpty()) return QImage();
     try {
@@ -156,7 +156,7 @@ QImage dedup::makeThumbnailFromFile(const QString &path, int maxSize)
     }
 }
 
-/* ==================== 图片格式识别 & 质量估计 ==================== */
+/* ==================== Image format recognition & quality estimation ==================== */
 
 QString dedup::detectImageFormat(const QByteArray &data)
 {
@@ -178,17 +178,16 @@ QString dedup::detectImageFormat(const QByteArray &data)
 }
 
 /*
- * WebP 的质量估计在 webpquality.cpp 里（RFC 6386 的 bool 解码器 + VP8 量化
- * 索引），那边不依赖 Qt/OpenCV，方便用独立探针拿真实文件回归。
+ * The quality of WebP is estimated in webpquality.cpp (RFC 6386's bool decoder + VP8 quantization
+ * Index), which does not rely on Qt/OpenCV, so it is convenient to use independent probes to return real files.
  *
- * 旧实现直接读帧头第 10 个字节当 quant index，实际读到的是"高度"的高字节；
- * 而且把关键帧判断写反了（RFC 6386: bit0=0 才是 keyframe），所以所有有损
- * WebP 都返回 -1，最后由 qualityRank 兜底成 60，看上去像"算出来的 60"。
+ * Note: The 10th byte of the frame header is not quant index (but the high byte of the height), and RFC is in 6386
+ * bit0=0 is keyframe; webpquality.cpp is analyzed by RFC 6386.
  */
 
-/* 两处的"无损"常量必须一致，改一处忘了另一处会在编译期直接报出来。 */
+/* The "lossless" constants in the two places must be consistent. If you change one and forget the other, it will be reported directly during compilation. */
 static_assert(kLosslessQuality == webpquality::kLosslessQuality,
-              "dedup::kLosslessQuality 与 webpquality::kLosslessQuality 必须一致");
+              "dedup::kLosslessQuality and webpquality::kLosslessQuality must be consistent");
 
 int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHint)
 {
@@ -196,7 +195,7 @@ int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHin
 
     QString fmt = detectImageFormat(data);
     if (fmt.isEmpty()) {
-        // 退回到扩展名(有些格式头比较特殊,例如 jpe)
+        // Return to extension (some format headers are special, such as jpe)
         fmt = formatHint.toLower();
         if (fmt.startsWith(QLatin1String("jp")) &&
             (fmt.endsWith(QLatin1Char('g')) || fmt.endsWith(QLatin1Char('e'))))
@@ -222,11 +221,11 @@ int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHin
     }
 
     if (fmt == QLatin1String("png"))
-        return kLosslessQuality;   // PNG为无损格式
+        return kLosslessQuality;   // PNG is a lossless format
 
     if (fmt == QLatin1String("webp"))
         return webpquality::estimate(reinterpret_cast<const uchar*>(data.constData()),
-                                     static_cast<size_t>(data.size())); // 无损->101,有损->估计值
+                                     static_cast<size_t>(data.size())); // Lossless->101, lossy->estimated value
 
     return -1;
 }
@@ -234,11 +233,10 @@ int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHin
 namespace {
 
 /*
- * 统一成 CV_8UC1 再算哈希。
+ * Unify it into CV_8UC1 and then calculate the hash.
  *
- * 崩溃根因：带 alpha 的 PNG 是 4 通道，原来的 `else gray = img.clone();`
- * 把 4 通道直接丢给 cv::dct，OpenCV 抛 CV_Assert（单通道）——异常没人接，
- * 直接 terminate/abort。16 位图也会让 dHash 的 ptr<uchar> 读错行。
+ * PNG with alpha is 4 channels, directly giving it to cv::dct will trigger single channel CV_Assert;
+ * The 16-bit image will also cause dHash to read the wrong line through ptr<uchar>, so it is uniformly converted to CV_8UC1.
  */
 cv::Mat gray8ForHash(const cv::Mat &src)
 {
@@ -291,8 +289,8 @@ uint64_t dedup::computePHash(const cv::Mat &img) {
 namespace {
 
 /*
- * kNN(k=2)的结果:最近邻下标、最近距离、次近距离。
- * verifyOrbPair 只用到这三样东西(ratio test + 双向互查)。
+ * The results of kNN (k=2): nearest neighbor subscript, nearest distance, next closest distance.
+ * verifyOrbPair only uses these three things (ratio test + two-way mutual query).
  */
 struct KnnHit {
     int bestIdx    = -1;
@@ -301,22 +299,22 @@ struct KnnHit {
 };
 
 /*
- * 手写 Hamming kNN,替代 cv::BFMatcher::knnMatch(..., 2)。
+ * Handwritten Hamming kNN, replacing cv::BFMatcher::knnMatch(..., 2).
  *
- * 为什么要自己写(实测,800x800 描述子,本机 Debug 构建):
+ * Why write it yourself (actual test, 800x800 descriptor, native Debug build):
  *     cv::BFMatcher::knnMatch      12~13 ms
- *     这段 popcnt 双循环           1.5~2 ms
- * 建对阶段每对候选图要跑两遍,几万对就是几分钟的差距 —— 这就是"扫完卡很久"的大头。
- * BFMatcher 慢不在算法,而在:通用 distance 分发、每次查询要维护/排序 k 个候选、
- * 以及内部再套一层 parallel_for_(800 个查询拆给线程池,单次调用的调度开销比计算还大)。
- * 而这里的数据量只有 800x32B x 2 = 51KB,整个塞在 L2 里,双重循环最快。
+ * This section popcnt double cycle 1.5~2 ms
+ * In the pair building stage, each pair of candidate pictures needs to be run twice, and the difference between tens of thousands of pairs is just a few minutes - this is the big reason why "it takes a long time to scan the card".
+ * BFMatcher is slow not in the algorithm, but in: general distance distribution, maintaining/sorting k candidates for each query,
+ * And an internal layer of parallel_for_ (800 queries are split into the thread pool, and the scheduling overhead of a single call is greater than the calculation).
+ * The amount of data here is only 800x32B x 2 = 51KB, the whole thing is stuffed in L2, and the double cycle is the fastest.
  *
- * 语义必须和 BFMatcher 一致:距离相同取下标小的那个(best 用严格小于,
- * second 用 严格小于 secondDist),这样结果与老实现逐位相同(已用 30 对真实
- * 描述子对比验证过首近邻完全一致)。
+ * The semantics must be consistent with BFMatcher: if the distance is the same, take the smaller one (best uses strictly less than,
+ * second uses strictly less than secondDist), so that the result is the same bit by bit as the old implementation (30 pairs of real
+ * Descriptor comparison verifies that the first nearest neighbor is completely consistent).
  *
- * 注意:本工程日常跑的是 Debug(/Od),所以这里显式打开优化 ——
- * 纯数值循环,没有副作用,开优化不改变语义。
+ * Note: This project runs daily on Debug (/Od), so optimization is explicitly turned on here——
+ * Pure numerical loop, no side effects, optimization does not change the semantics.
  */
 DEDUP_OPTIMIZE_ON()
 static inline int hammingWords(const quint64 *a, const quint64 *b, int words)
@@ -357,7 +355,7 @@ static bool knn2Hamming(const cv::Mat &A, const cv::Mat &B, std::vector<KnnHit> 
 }
 DEDUP_OPTIMIZE_OFF()
 
-/* cv::BFMatcher 兜底(描述子不是 8 字节整数倍 / 内存不连续时才走这里) */
+/* cv::BFMatcher Go to the bottom of this (the descriptor is not an integer multiple of 8 bytes / the memory is not continuous) */
 static void knn2Bf(const cv::Mat &A, const cv::Mat &B, std::vector<KnnHit> &out)
 {
     cv::BFMatcher matcher(cv::NORM_HAMMING, /*crossCheck=*/false);
@@ -375,8 +373,8 @@ static void knn2Bf(const cv::Mat &A, const cv::Mat &B, std::vector<KnnHit> &out)
 }
 
 /*
- * 一个方向的 kNN + Lowe ratio test。
- * 返回"通过 ratio 的命中数";out 供调用方做双向互查。
+ * kNN + Lowe ratio test in one direction.
+ * Returns "the number of hits through ratio"; out is provided for the caller to do two-way mutual checking.
  */
 static int knn2AndRatio(const cv::Mat &A, const cv::Mat &B, double ratio,
                         std::vector<KnnHit> &out)
@@ -405,9 +403,9 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
     if (descA.cols != descB.cols) return r;
 
     /*
-     * 几何校验必须有坐标。没有坐标(或者行数对不上,例如缓存被截断)时
-     * 直接返回"不匹配" —— 宁可漏,也不能退回到"只看描述子统计"那个
-     * 会把草稿/成品压到 0.1、把无关图抬到 0.09 的不可靠口径。
+     * Geometry checks must have coordinates. When there are no coordinates (or the number of lines does not match, for example, the cache is truncated)
+     * Directly return "no match" - it is better to miss than to fall back to "only look at descriptor statistics"
+     * It will reduce the draft/finished product to 0.1, and raise the irrelevant figure to 0.09.
      */
     if (ptsA.empty() || ptsB.empty()) return r;
     if (ptsA.type() != CV_32F || ptsB.type() != CV_32F) return r;
@@ -419,8 +417,9 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
 
     try {
         /*
-         * 先做一遍单向筛选:如果 A->B 里通过 ratio test 的都不到 minGood,
-         * 反向那一遍(最贵的操作)就不用算了,绝大多数候选对在这里被挡掉。
+         * One-way pre-check first: if the ratio-test pass count from A to B is
+         * below minGood, skip the reverse pass (the expensive step). Most
+         * candidate pairs are rejected here.
          */
         std::vector<KnnHit> ab;
         const int forwardPass = knn2AndRatio(descA, descB, double(opt.loweRatio), ab);
@@ -430,19 +429,19 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
         knn2AndRatio(descB, descA, double(opt.loweRatio), ba);
 
         /*
-         * ===== 必须双向互查,单向 knnMatch 会要命 =====
+         * ===== Must check each other in both directions, one-way knnMatch will be fatal =====
          *
-         * 只用 A->B 的 kNN 时,没有"一个 B 点只能被一个 A 点认领"的约束:
-         * A 里几十个描述子可以同时把 B 的同一个描述子当成最佳匹配。
-         * 于是 estimateAffinePartial2D 会给出一个【尺度≈0】的退化解 ——
-         * 把 A 的一整片区域压成 B 的同一个点,重投影误差当然极小,
-         * 内点数一路飙到几十个。
+         * When only using kNN of A->B, there is no constraint that "one B point can only be claimed by one A point":
+         * Dozens of descriptors in A can simultaneously regard the same descriptor in B as the best match.
+         * So estimateAffinePartial2D will give a degenerate solution of [scale ≈ 0]——
+         * If the entire area of A is compressed into the same point of B, the reprojection error will of course be extremely small.
+         * The number of internal points soared to dozens.
          *
-         * 实测:一张 390x844 的手机界面截图和一张 2131x3409 的插画,
-         * 这样能"匹配"出 55 命中 / 53 内点 / 一致率 0.96,而 B 侧内点包围盒是 0x0
-         * (全部落在同一个点上)。这是纯粹的假阳性。
+         * Actual measurement: a screenshot of the mobile phone interface of 390x844 and an illustration of 2131x3409,
+         * This can "match" 55 hits / 53 interior points / consistency rate 0.96, and the B side interior point bounding box is 0x0
+         * (all fall into the same spot). This is pure false positive.
          *
-         * 双向都过 ratio test、且互为最佳,才留下。
+         * Only after passing ratio test in both directions and being the best for each other will we stay.
          */
         std::vector<cv::Point2f> src, dst;
         src.reserve(size_t(descA.rows));
@@ -455,7 +454,7 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
             const int ib = h.bestIdx;
             if (ib < 0 || ib >= int(ba.size())) continue;
             const KnnHit &hb = ba[size_t(ib)];
-            if (hb.bestIdx != ia) continue;              // 不是互为最佳 -> 丢掉
+            if (hb.bestIdx != ia) continue;              // Not the best for each other -> throw away
             if (hb.secondDist == INT_MAX) continue;
             if (!(double(hb.bestDist) < double(opt.loweRatio) * double(hb.secondDist))) continue;
 
@@ -466,9 +465,9 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
         if (r.good < opt.minGood) return r;
 
         /*
-         * 相似变换(旋转 + 等比缩放 + 平移)而不是单应:
-         * 4 个自由度,点少的时候不会像 8 自由度的单应那样拟合出荒谬透视,
-         * 把"碰巧有点对应"的两张图也凑成一张。
+         * Similarity transformation (rotation + scaling + translation) instead of homography:
+         * With 4 degrees of freedom, when there are fewer points, it will not fit an absurd perspective like the 8-degree-of-freedom homography.
+         * Combine the two pictures that "happen to have some correspondence" into one.
          */
         cv::Mat inlierMask;
         const cv::Mat M = cv::estimateAffinePartial2D(src, dst, inlierMask,
@@ -477,9 +476,9 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
         if (M.empty() || inlierMask.empty()) return r;
 
         /*
-         * 尺度合理性校验:两张图在提取前都已经把长边缩到 1024 以内,
-         * 所以同一张图的两个版本之间,相似变换的尺度应该接近 1。
-         * 尺度塌成 0(上面说的退化解)或者大到离谱,一律不认。
+         * Scale rationality check: The long sides of both pictures have been reduced to less than 1024 before extraction.
+         * Therefore, the scale of similarity transformation between two versions of the same picture should be close to 1.
+         * If the scale collapses to 0 (the degenerate solution mentioned above) or is ridiculously large, we will not recognize it.
          */
         const double scale = std::sqrt(double(M.at<double>(0, 0)) * M.at<double>(0, 0)
                                        + double(M.at<double>(1, 0)) * M.at<double>(1, 0));
@@ -491,7 +490,7 @@ dedup::OrbVerifyResult dedup::verifyOrbPair(const cv::Mat &descA, const cv::Mat 
         r.matched     = (r.inliers >= opt.minInliers)
                         && (r.inlierRatio >= opt.minInlierRatio);
     } catch (...) {
-        // OpenCV 内部异常(内存/极端输入)当成"不匹配",绝不让它冒出去打断扫描
+        // OpenCV Internal exceptions (memory/extreme input) are treated as "mismatches" and will never be allowed to pop up to interrupt scanning.
         r.inliers     = 0;
         r.inlierRatio = 0.0;
         r.coverage    = 0.0;
@@ -549,11 +548,11 @@ cv::Mat dedup::loadMat(const QByteArray &bytes) {
 QByteArray dedup::readDataFromPath(const QString &path){
     QFile f(path);
     if (!f.exists()) {
-        // 文件不存在
+        // File does not exist
         return QByteArray{};
     }
     if (!f.open(QIODevice::ReadOnly)) {
-        // 打开失败（权限/锁等）
+        // Open failed (permissions/locks, etc.)
         return QByteArray{};
     }
     return f.readAll();
@@ -570,7 +569,7 @@ cv::Mat dedup::readImageBGR(const QByteArray &bytes) {
     return img;
 }
 
-// 估算 quality 的辅助函数（基于 libjpeg 标准表最小二乘匹配）
+// Auxiliary function for estimating quality (based on libjpeg standard table least squares matching)
 
 
 static inline double jpegQualityToScale(int q) {
@@ -596,7 +595,7 @@ static double tableError(const JQUANT_TBL* tbl,
 
         const double diff = static_cast<double>(actual - predicted);
 
-        // 归一化，避免大数值主导误差
+        // Normalization to avoid large numerical values dominating errors
         const double denom = std::max(1.0, static_cast<double>(std::max(actual, predicted)));
         err += (diff * diff) / (denom * denom);
     }
@@ -668,11 +667,11 @@ JpegQualityEstimate dedup::estimateJpegQuality(jpeg_decompress_struct* cinfo) {
     result.quality = bestQ;
     result.error = bestError;
 
-    // 经验阈值：越小越像“标准 IJG/libjpeg 质量缩放表”
-    // exact match 时 error = 0
+    // Experience threshold: The smaller the value, the more like the "standard IJG/libjpeg quality scaling table"
+    // exact match when error = 0
     result.likelyStandardIJG = (bestQ != -1 && bestError < 0.002);
 
-    // 置信度只是工程上的启发式指标，不是数学意义上的概率
+    // Confidence is only a heuristic indicator in engineering, not a probability in the mathematical sense.
     if (bestQ != -1 && std::isfinite(bestError)) {
         result.confidence = std::exp(-bestError * 14.0);
         result.confidence = std::clamp(result.confidence, 0.0, 1.0);
@@ -681,7 +680,7 @@ JpegQualityEstimate dedup::estimateJpegQuality(jpeg_decompress_struct* cinfo) {
     return result;
 }
 /*
- * 返回: tuple(grayDiff, pixelDiffRatio, meanDiff)
+ * Return: tuple(grayDiff, pixelDiffRatio, meanDiff)
  * - grayDiff: CV_8UC1, per-pixel absdiff magnitude (0..255)
  * - pixelDiffRatio: double (0..1) = fraction of pixels with grayDiff > thresh
  * - meanDiff: double (0..1) = mean(grayDiff)/255.0
@@ -708,13 +707,13 @@ std::tuple<cv::Mat, double, double> dedup::computePixelDiff(const cv::Mat &aBGR_
     double meanDiff = (m[0] / 255.0); // 0..1
 
     /*
-     * 差异像素占比。
+     * Difference pixel ratio.
      *
-     * threshVal <= 0 时不需要额外造一张二值掩码:
-     *   THRESH_BINARY(0) 的语义是 th = (gray > 0) ? 255 : 0,
-     *   所以 countNonZero(th) 恒等于 countNonZero(gray)。
-     * 32MP 下这张掩码就是 31MB,批量扫描时每个任务都省一张,直接压低内存峰值
-     * (峰值太高会让分配失败,失败又会被上层静默吞掉变成 pix diff = 1)。
+     * When threshVal <= 0, there is no need to create an additional binary mask:
+     * The semantics of THRESH_BINARY(0) is th = (gray > 0) ? 255 : 0,
+     * So countNonZero(th) is equal to countNonZero(gray).
+     * 32MP The next mask is 31MB. During batch scanning, one mask is saved for each task, which directly reduces the memory peak value.
+     * (If the peak value is too high, the allocation will fail, and the failure will be silently swallowed by the upper layer and become pix diff = 1).
      */
     double nonZero = 0.0;
     double total = (double)(gray.rows * gray.cols);
@@ -769,10 +768,10 @@ QImage dedup::cvMatToQImageRGB32(const cv::Mat &src)
         cv::cvtColor(src, bgra, cv::COLOR_GRAY2BGRA);
         break;
     case 3:
-        cv::cvtColor(src, bgra, cv::COLOR_BGR2BGRA);   // alpha 自动置 255
+        cv::cvtColor(src, bgra, cv::COLOR_BGR2BGRA);   // alpha automatically set to 255
         break;
     case 4: {
-        // QImage::Format_RGB32 没有 alpha,先压成 3 通道再扩回来
+        // QImage::Format_RGB32 There is no alpha, first compress it into 3 channels and then expand it back
         cv::Mat bgr;
         cv::cvtColor(src, bgr, cv::COLOR_BGRA2BGR);
         cv::cvtColor(bgr, bgra, cv::COLOR_BGR2BGRA);
@@ -781,7 +780,7 @@ QImage dedup::cvMatToQImageRGB32(const cv::Mat &src)
     default:
         return QImage();
     }
-    // BGRA 的内存排布就是 0xffRRGGBB,和 Format_RGB32 一致
+    // The memory arrangement of BGRA is 0xffRRGGBB, which is the same as Format_RGB32
     return QImage(reinterpret_cast<const uchar*>(bgra.data), bgra.cols, bgra.rows,
                   static_cast<int>(bgra.step), QImage::Format_RGB32).copy();
 }
@@ -791,24 +790,22 @@ QImage dedup::cvMatToDisplayQImage(const cv::Mat &src)
     if (src.empty()) return QImage();
 
     /*
-     * ============ 先统一位深/通道,再谈显示 ============
+     * ============ Unify the bit depth/channel first, then talk about display ============
      *
-     * 扫描/建对只关心像素内容:16 位 PNG、gray+alpha 的 2 通道 PNG 都能正常
-     * 解码、算 pHash、跑 ORB,于是它们会出现在 pair 列表里。
-     * 但显示这一路以前只接受 CV_8U 且 1/3/4 通道 —— 遇到这些格式会走到
-     * cvMatToQImageRGB32 顶部的 `depth != CV_8U` 直接返回空 QImage。
-     * 后台任务看到 imgA/imgB 为空就 return,也不告诉界面,
-     * 结果就是【某一对图怎么切都不上屏】,而其它对一切正常。
+     * Scanning/pairing only cares about pixel content: 16-bit PNG, 2-channel PNG of gray+alpha are all normal
+     * Decode, calculate pHash, and run ORB, so they will appear in the pair list.
+     * If the display path only accepts CV_8U and 1/3/4 channels, these formats will return empty QImage,
+     * The background task exits when it sees the empty matrix, causing the pair of images to fail to appear on the screen.
      *
-     * 这里把能显示的都归一化到 8U,并且把 2 通道(灰度+alpha)补成 BGRA;
-     * 真正的 alpha 判断仍然交给下面那段(它只处理 4x8U),
-     * 所以不会破坏"不透明走 RGB32 快速路径"的优化。
+     * Here, everything that can be displayed is normalized to 8U, and the 2 channels (grayscale + alpha) are supplemented to BGRA;
+     * The real alpha judgment is still left to the following paragraph (it only handles 4x8U),
+     * Therefore, the optimization of "opaquely taking the RGB32 fast path" will not be destroyed.
      */
     cv::Mat work = src;
     if (work.depth() != CV_8U) {
         switch (work.depth()) {
         case CV_16U:
-            // 65535 -> 255;这是 16 位 PNG/TIFF 最常见的映射
+            // 65535 -> 255;This is the most common mapping of 16-bit PNG/TIFF
             work.convertTo(work, CV_8U, 1.0 / 257.0);
             break;
         case CV_16S:
@@ -816,7 +813,7 @@ QImage dedup::cvMatToDisplayQImage(const cv::Mat &src)
             break;
         case CV_32F:
         case CV_64F:
-            // 绝大多数是 [0,1] 的浮点图;超出范围的由 convertTo 饱和截断
+            // The vast majority are floating point maps of [0,1]; those outside the range are truncated by convertTo saturation
             work.convertTo(work, CV_8U, 255.0);
             break;
         default:
@@ -825,9 +822,9 @@ QImage dedup::cvMatToDisplayQImage(const cv::Mat &src)
     }
 
     /*
-     * 2 通道 = 灰度 + alpha(PNG 常见)。
-     * cv::cvtColor 没有 GRAY+ALPHA -> BGRA 的一步转换,拆开做:
-     * 灰度扩成 BGR,再把第二通道塞回 alpha 位。
+     * 2 channels = grayscale + alpha (PNG common).
+     * cv::cvtColor does not have a one-step conversion of GRAY+ALPHA -> BGRA. Take it apart and do:
+     * The grayscale is expanded to BGR, and then the second channel is inserted back into the alpha position.
      */
     if (work.channels() == 2) {
         std::vector<cv::Mat> ch;
@@ -843,12 +840,12 @@ QImage dedup::cvMatToDisplayQImage(const cv::Mat &src)
         return QImage();
 
     /*
-     * 只有 4 通道 8 位才可能存在真正的透明像素。
-     * 这里抽一遍 alpha 通道看最小值是不是 255:
-     *   - 是   -> 全不透明,走 RGB32(UI 线程零转换,而且绘制时不会走棋盘格);
-     *   - 不是 -> 真的有透明区域,保留 RGBA 让显示控件画棋盘格。
-     * 这一步(抽通道 + minMaxLoc)在后台做,32MP 实测 29ms,和它省下的
-     * 每次切图 24ms x2 相比是划算的 —— 更别说 highlight 时还会反复重绘。
+     * True transparent pixels are only possible with 4-channel 8-bit.
+     * Here, sample the alpha channel to see if the minimum value is 255:
+     * - Yes -> Fully opaque, go RGB32 (UI thread zero conversion, and will not go checkerboard when drawing);
+     * - No -> There is really a transparent area, keep RGBA to let the display control draw a checkerboard.
+     * This step (pumping channel + minMaxLoc) is done in the background, 32MP is actually measured 29ms, and it saves
+     * It's a bargain compared to 24ms x2 every time - not to mention the repeated redraws when highlight.
      */
     if (work.channels() == 4) {
         try {
@@ -860,13 +857,13 @@ QImage dedup::cvMatToDisplayQImage(const cv::Mat &src)
                 return cvMatToQImageRGBA(work);
 
             /*
-             * 全不透明分支:BGRA 在内存里的字节序就是 [B][G][R][A],
-             * A 又恰好全是 255 —— 这正是 QImage::Format_RGB32 要求的 0xffRRGGBB 排布,
-             * 所以【直接拷一次】就是合法的 RGB32 图,不需要任何颜色转换。
+             * Fully opaque branch: The byte order of BGRA in memory is [B][G][R][A],
+             * A happens to be all 255 - this is exactly the 0xffRRGGBB arrangement required by QImage::Format_RGB32,
+             * Therefore, [copy it directly once] is the legal RGB32 image, without any color conversion.
              *
-             * 走 cvMatToQImageRGB32 的话要 BGRA->BGR->BGRA 两遍转换再拷一次,
-             * 32MP 实测 78ms;这里一次拷贝,实测 ~39ms。
-             * (alpha 全 255 已经由上面 minMaxLoc 保证,不是"假设"。)
+             * Using cvMatToQImageRGB32 would convert twice and copy once: 78ms
+             * for 32MP, versus about 39ms for one copy here. All alpha values are
+             * 255, as guaranteed by the minMaxLoc check above.
              */
             QImage fast(work.cols, work.rows, QImage::Format_RGB32);
             const size_t rowBytes = static_cast<size_t>(work.cols) * 4;
@@ -880,7 +877,7 @@ QImage dedup::cvMatToDisplayQImage(const cv::Mat &src)
             }
             return fast;
         } catch (...) {
-            // 判断失败就退回 RGB32(不透明),不影响功能
+            // If the judgment fails, it will be returned to RGB32 (opaque), which does not affect the function.
         }
     }
     return cvMatToQImageRGB32(work);
@@ -896,19 +893,18 @@ void dedup::alignPairToCommonSize(const cv::Mat &A, const cv::Mat &B, cv::Mat &o
     const int targetH = std::max(A.rows, B.rows);
 
     auto prepare = [&](const cv::Mat &src, cv::Mat &dst){
-        // 尺寸正好等于公共画布:一次拷贝就够(copyTo 会自己按需分配 dst)
+        // The size is exactly equal to the public canvas: one copy is enough (copyTo will allocate dst on demand)
         if (src.cols == targetW && src.rows == targetH) {
             src.copyTo(dst);
             return;
         }
 
         /*
-         * 缩放系数取两轴里更小的那个(因为 target 取 max,所以 s >= 1):
-         *   - 两条边都比对方小 -> 放大到"其中一条边先够到对方",另一条边补边;
-         *   - 一条边更大、一条更小 -> s == 1,完全不缩放,只补边。
-         * 关键是【每条分支都必须补到 targetW×targetH】:
-         * 旧代码在 s≈1 时直接 copyTo 不补边,再靠调用方 "resize 到同一尺寸" 收尾,
-         * 于是那张图被硬拉变形(用户报的"图片对里一张图的长或宽被拉到变形")。
+         * The scaling factor takes the smaller of the two axes (because target takes max, so s >= 1):
+         * - Both sides are smaller than the other side -> Zoom in to "one side reaches the other side first", and the other side complements the side;
+         * - One edge is larger and the other is smaller -> s == 1, no scaling at all, only edge enhancement.
+         * Each branch must be supplemented to targetW×targetH:. If s≈1, directly copyTo is not supplemented.
+         * The caller will resize stretch the image to the same size.
          */
         const double sx = (double)targetW / src.cols;
         const double sy = (double)targetH / src.rows;
@@ -933,8 +929,8 @@ void dedup::alignPairToCommonSize(const cv::Mat &A, const cv::Mat &B, cv::Mat &o
 
     if (outA.size() != outB.size()) {
         /*
-         * 兜底:理论上到不了这里(上面每条分支都会补成 targetW×targetH)。
-         * 万一到了也用补边对齐 —— 绝不 resize 硬拉,那正是长宽比失真的来源。
+         * Bottom line: Theoretically you can't get here (each branch above will be supplemented into targetW×targetH).
+         * In case it comes, use the supplementary edge alignment - never resize hard pull, that is the source of aspect ratio distortion.
          */
         cv::Mat tmpA, tmpB;
         prepare(outA, tmpA);
@@ -956,7 +952,7 @@ bool dedup::isUnderOrEqual(const QString &path, const QString &dir)
     QString d = QDir::toNativeSeparators(QDir::cleanPath(dir));
     p.replace('\\', '/');
     d.replace('\\', '/');
-    // 去掉 dir 结尾的斜杠(注意盘符根目录 "E:/" 会变成 "E:")
+    // Remove the slash at the end of dir (note that the drive letter root directory "E:/" will become "E:")
     while (d.endsWith(QLatin1Char('/')))
         d.chop(1);
     if (d.isEmpty()) return false;
@@ -973,11 +969,11 @@ QString dedup::topLevelSubDirOf(const QString &rootFolder, const QString &filePa
     rel.replace('\\', '/');
     rel = QDir::cleanPath(rel);
     if (rel.isEmpty() || rel == QLatin1String(".")) return QString();
-    // 不在 rootFolder 之下(例如换了盘符)就谈不上"顶层子目录"
+    // If it is not under rootFolder (for example, if the drive letter is changed), there is no "top-level subdirectory".
     if (rel.startsWith(QLatin1String(".."))) return QString();
 
     const int slash = rel.indexOf(QLatin1Char('/'));
-    if (slash < 0) return QString();          // 直接放在 rootFolder 下
+    if (slash < 0) return QString();          // Place it directly under rootFolder
     return rel.left(slash);
 }
 
@@ -988,14 +984,12 @@ cv::Mat dedup::ensureBGR8(const cv::Mat &src) {
     int ch = src.channels();
     int depth = src.depth();
     /*
-     * 已经是 8UC3 就直接把原矩阵交出去(引用计数,零拷贝)。
+     * If it is already 8UC3, just hand over the original matrix directly (reference counting, zero copy).
      *
-     * 这里原来是 `return src.clone();` —— 每次白拷一整张图。
-     * 32MP(4626x7016)一张就是 93MB,而 computePixelDiff 每个任务要调两次,
-     * 批量扫描时这个 clone 是纯浪费:调用方(computePixelDiff / makeThumbnail)
-     * 全都只读,不会写这两个矩阵。
-     * 而且它抬高了瞬时内存峰值 —— 内存不够时分配失败会被上层静默吞掉,
-     * 表现就是"一堆图片对 pix diff 变成 1"。
+     * Directly return the original matrix (reference count, zero copy): caller (computePixelDiff/
+     * makeThumbnail) are all read-only and will not write to this matrix. clone A picture of 32MP takes up more than 93MB each time,
+     * It will also increase the instantaneous memory peak value. When the memory is insufficient, allocation failure may be swallowed up by the upper layer, resulting in pix diff
+     * Record as 1.
      */
     if (src.type() == CV_8UC3) return src;
     if (ch == 4) {
@@ -1034,7 +1028,7 @@ cv::Mat dedup::ensureBGR8(const cv::Mat &src) {
 }
 
 /* ================================================================== */
-/*  current_sha256.json(下载器写的"当前目录 SHA 清单")                 */
+/*  current_sha256.json ("Current directory SHA list" written by the downloader) */
 /* ================================================================== */
 
 QString dedup::shaRecordKey(const QString &absPath)
@@ -1055,7 +1049,7 @@ QHash<QString, dedup::ShaRecordEntry> dedup::loadShaRecords(const QStringList &r
         QString d = QDir::cleanPath(QDir::fromNativeSeparators(root));
         if (d.isEmpty())
             continue;
-        // root 自己是文件时退到它的目录
+        // root returns to its directory when it is a file
         const QFileInfo rfi(d);
         if (rfi.isFile())
             d = rfi.absolutePath();
@@ -1077,9 +1071,9 @@ QHash<QString, dedup::ShaRecordEntry> dedup::loadShaRecords(const QStringList &r
                             ? top.value(QStringLiteral("files")).toObject() : top;
 
                         /*
-                         * 这是"当前目录快照",不是历史:磁盘上已经不存在/被移走的
-                         * 路径不能再当缓存命中。读的时候顺手清掉并写回(写回失败
-                         * 也不影响本次结果,只是下次还会再清一次)。
+                         * This is a "current directory snapshot", not history: it no longer exists on disk/has been moved.
+                         * The path can no longer be used as a cache hit. When reading, clear it easily and write it back (write-back fails
+                         * It will not affect the result of this time, but it will be cleared again next time).
                          */
                         QJsonObject cleanFiles;
                         bool changed = false;
@@ -1111,7 +1105,7 @@ QHash<QString, dedup::ShaRecordEntry> dedup::loadShaRecords(const QStringList &r
                                 continue;
 
                             const QString key = shaRecordKey(abs);
-                            if (!out.contains(key))       // 先找到的更近,优先
+                            if (!out.contains(key))       // The one found first is closer and given priority.
                                 out.insert(key, rec);
                         }
                         if (changed && hasFilesObj) {
@@ -1145,7 +1139,7 @@ int dedup::writeShaRecords(const QString &root, const QVector<ShaWriteItem> &ite
 
     const QString dir = QDir::cleanPath(QDir::fromNativeSeparators(root));
     if (dir.isEmpty() || !QDir().mkpath(dir)) {
-        if (outErr) *outErr = QStringLiteral("无法创建目录:%1").arg(root);
+        if (outErr) *outErr = QStringLiteral("Unable to create directory:%1").arg(root);
         return -1;
     }
     const QString path = QDir(dir).filePath(QStringLiteral("current_sha256.json"));

@@ -21,9 +21,9 @@
 #include <utility>
 
 template <
-    typename Key,          // 缓存的键类型
-    typename Value,        // 缓存的值类型（支持自定义类型）
-    auto Capacity,         // 缓存容量（作为非类型模板参数，编译期确定）
+    typename Key,          // Cache key type
+    typename Value,        // Cached value type (supports custom types)
+    auto Capacity,         // Cache capacity (as a non-type template parameter, determined at compile time)
     typename KeyHasher = std::hash<Key>,
     typename KeyEqual = std::equal_to<Key>
     >
@@ -33,50 +33,50 @@ class LRUCache {
 private:
     using Node = typename std::pair<Key, Value>;
 
-    // 1. 双向链表：维护访问顺序。头部是最近使用，尾部是最久未使用。
+    // 1. Doubly linked list: maintain access sequence. The head is the most recently used, and the tail is the least used.
     std::list<Node> lruList;
 
-    // 2. 哈希表：实现 O(1) 查找。存储键 -> 链表迭代器的映射。
+    // 2. Hash table: implement O(1) lookup. A map that stores keys -> linked list iterators.
     std::unordered_map<Key, typename std::list<Node>::iterator, KeyHasher, KeyEqual> cacheMap;
 
 public:
     LRUCache() = default;
 
-    // 获取缓存中的元素
-    // 如果命中，将元素移到链表头部（标记为最近使用），并返回值的引用
+    // Get elements from cache
+    // If hit, moves the element to the head of the linked list (marked as recently used) and returns a reference to the value
     Value& get(const Key& key) {
         auto it = cacheMap.find(key);
         if (it == cacheMap.end()) {
             throw std::out_of_range("Key not found in LRUCache");
         }
 
-        // 将访问到的节点移动到链表头部
+        // Move the visited node to the head of the linked list
         lruList.splice(lruList.begin(), lruList, it->second);
         return it->second->second;
     }
 
-    // 放入一个键值对
+    // Put a key-value pair
     std::optional<Key> put(const Key& key, const Value& value) {
         auto it = cacheMap.find(key);
         std::optional<Key> ret;
-        // 1. 如果键已存在，更新值并移到表头
+        // 1. If the key already exists, update the value and move it to the head of the table
         if (it != cacheMap.end()) {
             it->second->second = value;
             lruList.splice(lruList.begin(), lruList, it->second);
             return ret;
         }
 
-        // 2. 如果键不存在，插入新节点
-        // 先检查容量是否已满
+        // 2. If the key does not exist, insert a new node
+        // First check whether the capacity is full
         if (cacheMap.size() >= Capacity) {
-            // 容量已满，淘汰尾部元素（最久未使用）
+            // The capacity is full, the tail element (the longest unused element) is eliminated.
             auto& oldestNode = lruList.back();
-            cacheMap.erase(oldestNode.first); // 从哈希表中删除
+            cacheMap.erase(oldestNode.first); // Remove from hash table
             ret = oldestNode.first;
-            lruList.pop_back();               // 从链表中删除
+            lruList.pop_back();               // Remove from linked list
         }
 
-        // 插入新节点到链表头部，并在哈希表中记录其位置
+        // Insert a new node into the head of the linked list and record its position in the hash table
         lruList.push_front({key, value});
         cacheMap[key] = lruList.begin();
         return ret;
@@ -91,9 +91,9 @@ public:
             return false;
     }
     /*
-     * 只摘掉一个键(不碰其它项)。
-     * 缓存表里记着"已在缓存"而矩阵其实已经释放时,需要精确地去掉这一条 ——
-     * 用 clear() 会把整个 LRU 一起清空,导致后面每一张图都要重新解码。
+     * Remove only one key (leaving other items untouched).
+     * When the cache table records "already cached" but the matrix has actually been released, this entry needs to be removed accurately -
+     * Using clear() will clear the entire LRU together, causing every subsequent picture to be re-decoded.
      */
     bool erase(const Key& key) {
         auto it = cacheMap.find(key);
@@ -102,10 +102,10 @@ public:
         cacheMap.erase(it);
         return true;
     }
-    // 辅助函数：检查缓存是否为空
+    // Helper function: Check if cache is empty
     bool empty() const { return cacheMap.empty(); }
 
-    // 辅助函数：获取当前元素数量
+    // Auxiliary function: get the current number of elements
     size_t size() const { return cacheMap.size(); }
     void clear() noexcept {
         cacheMap.clear();

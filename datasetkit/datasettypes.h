@@ -50,7 +50,7 @@ QString captionPathFor(const QString& imagePath);
 /// base name (so `a.b.jpg` pairs with `a.b.txt`), case folded.
 QString stemKeyOf(const QString& fileNameOrPath);
 
-/// Folder key used to keep pairing inside one directory: relative path with
+/// Folder key that keeps pairing inside one directory: relative path with
 /// '/' separators, case folded.
 QString folderKeyOf(const QString& relativeFolder);
 

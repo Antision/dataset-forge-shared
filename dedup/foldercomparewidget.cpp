@@ -27,12 +27,12 @@ namespace {
 
 constexpr int kThumbW = 168;
 constexpr int kThumbH = 126;
-/* 队列行:每侧是一个 2x2 预览块,单张缩略图 52px(方形,等比缩放居中) */
+/* Queue row: Each side is a 2x2 preview block, single thumbnail 52px (square, scaled and centered) */
 constexpr int kQueueThumb    = 52;
-constexpr int kQueueMargin   = 6;    // 行内边距
-constexpr int kQueueBlockGap = 10;   // A 块与 B 块之间
+constexpr int kQueueMargin   = 6;    // inline margin
+constexpr int kQueueBlockGap = 10;   // Between A block and B block
 
-/* A 更优 -> 绿;平局 -> 白;B 更优 -> 红 */
+/* A better -> green; draw -> white; B better -> red */
 const QColor kColorBetter(0, 200, 100);
 const QColor kColorWorse(255, 90, 90);
 const QColor kColorNeutral(255, 255, 255);
@@ -48,13 +48,13 @@ QLabel *makeThumb()
 }
 
 /*
- * 只解码到缩略图大小。
- * 两个坑:
- *   1) QImageReader::setScaledSize 只有部分解码器支持(JPEG 支持,PNG 之类可能被
- *      忽略),这时 read() 会返回整张原图。直接把原图塞进固定尺寸的 QLabel 会被
- *      "居中裁掉",看起来就像缩略图被裁了一块。所以读出来之后无条件再等比缩一次。
- *   2) 高 DPI 屏上按逻辑像素取图会糊:按 devicePixelRatio 放大解码再设回去。
- * 全程 Qt::KeepAspectRatio,不拉伸。
+ * Only decodes to thumbnail size.
+ * Two pitfalls:
+ * 1) QImageReader::setScaledSize is only supported by some decoders (JPEG is supported, PNG and the like may be
+ * Ignore), then read() will return the entire original image. Directly inserting the original image into the fixed size QLabel will be
+ * "Centered crop" looks like a piece of the thumbnail has been cropped. So after reading it out, scale it down again unconditionally.
+ * 2) High DPI The picture taken according to the logical pixels on the screen will be blurry: press devicePixelRatio to enlarge the decoding and then set it back.
+ * The whole process Qt::KeepAspectRatio, no stretching.
  */
 QPixmap loadThumb(const QString &path, const QSize &box, qreal dpr)
 {
@@ -88,7 +88,7 @@ QColor betterColor(double a, double b, double eps = 1e-9)
     return kColorNeutral;
 }
 
-/* 指标标签的底色由窗口样式表给,这里只改颜色 —— 逐条设置时不能带上其他声明 */
+/* The background color of the indicator label is given by the window style sheet. Only the color is changed here - no other statements can be included when setting it one by one. */
 void setLabelColor(QLabel *l, const QColor &c)
 {
     l->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(c.name()));
@@ -103,7 +103,7 @@ FolderCompareWidget::FolderCompareWidget(QWidget *parent)
     ui->setupUi(this);
     setWindowTitle(QStringLiteral("Folder Compare"));
 
-    // 先把 .ui 的按钮样式留一份基线,后面高亮/取消高亮都基于它
+    // First, leave a baseline for the button style of .ui. Later highlighting/unhighlighting will be based on it.
     m_baseStyleKeepA = ui->btn_keep_a->styleSheet();
     m_baseStyleKeepB = ui->btn_keep_b->styleSheet();
 
@@ -113,17 +113,17 @@ FolderCompareWidget::FolderCompareWidget(QWidget *parent)
     ui->lb_folder_a_path->setCursor(Qt::PointingHandCursor);
     ui->lb_folder_b_path->setCursor(Qt::PointingHandCursor);
     /*
-     * 路径标签自己不做宽度主张:宽度由布局给,文字按可用宽度中间省略。
-     * 用 Ignored 横向量,省略后的文本长度就不会反过来把布局撑宽(否则会来回抖)。
+     * The path tag itself does not make width recommendations: the width is given by the layout, and the text is omitted in the middle according to the available width.
+     * Use Ignored horizontal amount, and the omitted text length will not in turn widen the layout (otherwise it will jitter back and forth).
      */
     for (QLabel *l : {ui->lb_folder_a_path, ui->lb_folder_b_path})
         l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     /*
-     * 中间列表 = 整个人工队列。
-     * 每一行照 ImageDeduplicateWindow 的 pair 列表来做:A/B 各一张缩略图 + 目录名 +
-     * 张数 + 结论徽标。点一行就跳到那一对(已答过的会撤销原结论重新问),
-     * 选中即切换,不需要双击。
+     * Intermediate list = entire human queue.
+     * Each line is made according to the pair list of ImageDeduplicateWindow: A/B each has a thumbnail + directory name +
+     * Number of sheets + conclusion logo. Click on a line to jump to that pair (if you have already answered, the original conclusion will be revoked and the question will be asked again),
+     * Select to switch, no need to double-click.
      */
     setupLayout();
 
@@ -135,7 +135,7 @@ FolderCompareWidget::FolderCompareWidget(QWidget *parent)
     ui->listView->setUniformItemSizes(true);
     ui->listView->setMinimumWidth(320);
     ui->listView->setMouseTracking(true);
-    // 行宽有限:横向滚动条比省略号更碍事,文字尾部用省略号就好
+    // Line width is limited: the horizontal scroll bar is more obstructive than the ellipsis, just use an ellipsis at the end of the text
     ui->listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ui->listView->setTextElideMode(Qt::ElideRight);
     connect(ui->listView, &QListView::clicked,
@@ -150,14 +150,14 @@ FolderCompareWidget::~FolderCompareWidget()
 void FolderCompareWidget::setupLayout()
 {
     /*
-     * 只有两栏:左(当前目录对的路径/指标/按钮) | 右(人工队列)。
-     * 队列每行自己就带 A/B 各 2x2 预览图 —— 需求要的就是这个,
-     * 不再额外开一个右侧预览面板(同一个目录画两遍,既占地方又容易对不上)。
+     * There are only two columns: left (path/indicator/button of the current directory pair) | right (manual queue).
+     * Each row of the queue has its own preview of A/B and 2x2 - this is what you need,
+     * No more opening an additional preview panel on the right (drawing the same directory twice takes up space and is easy to misalign).
      */
     ui->splitter->setStretchFactor(0, 3);
     ui->splitter->setStretchFactor(1, 7);
 
-    // 队列行:两侧各 2x2 张 52px 缩略图 + 文字 -> 至少 620 宽才不挤
+    // Queue row: 2x2 on each side 52px thumbnail + text -> at least 620 wide to not crowd
     ui->listView->setMinimumWidth(620);
 
     const QSize need = ui->layoutWidget ? ui->layoutWidget->sizeHint() : QSize(360, 520);
@@ -178,9 +178,9 @@ void FolderCompareWidget::setQueue(const QVector<QueueEntry> &items, int current
         return;
 
     /*
-     * 缩略图在这里一次缩好:队列一般只有个位数到十几个目录对,
-     * 用 QImageReader::setScaledSize 读比"整图解码再缩放"快一个量级,
-     * 而且只读每边第一张预览图(用户只需要认出这是哪个目录)。
+     * The thumbnails are reduced here at once: the queue generally has only single digits to a dozen directory pairs,
+     * Reading with QImageReader::setScaledSize is one order of magnitude faster than "whole image decoding and then scaling".
+     * And only the first preview image on each side is read (the user only needs to recognize which directory it is).
      */
     QVector<QueueEntry> prepared = items;
     for (int i = 0; i < prepared.size(); ++i) {
@@ -246,7 +246,7 @@ void FolderCompareWidget::on_list_row_clicked(const QModelIndex &index)
 
 void FolderCompareWidget::on_btn_previous_clicked()
 {
-    // 回到上一对;撤销/重答由调用方处理(见 presentNextFolderCompare)
+    // Go back to the previous pair; undo/redo is handled by the caller (see presentNextFolderCompare)
     emit previous();
 }
 
@@ -254,9 +254,9 @@ void FolderCompareWidget::setView(const foldercompare::CompareView &view)
 {
     m_view = view;
 
-    ui->lb_folder_a_path->setToolTip(QStringLiteral("点击在资源管理器中打开:%1").arg(view.dirA));
-    ui->lb_folder_b_path->setToolTip(QStringLiteral("点击在资源管理器中打开:%1").arg(view.dirB));
-    // 文本不直接写:统一交给 updatePathLabels() 按可用宽度做中间省略
+    ui->lb_folder_a_path->setToolTip(QStringLiteral("Click to open in explorer:%1").arg(view.dirA));
+    ui->lb_folder_b_path->setToolTip(QStringLiteral("Click to open in explorer:%1").arg(view.dirB));
+    // The text is not written directly: it is uniformly handed over to updatePathLabels() and the middle is omitted according to the available width.
     m_pathA = QDir::toNativeSeparators(view.dirA);
     m_pathB = QDir::toNativeSeparators(view.dirB);
     updatePathLabels();
@@ -271,70 +271,70 @@ void FolderCompareWidget::updateLabels()
     const auto &v = m_view;
     const QString kNa = QStringLiteral("N/A");
 
-    // ---- 递归图片数:多的那边绿,平的白色,少的红 ----
+    // ---- Number of recursive pictures: more green, flat white, less red ----
     setLabelColor(ui->lb_filecount, betterColor(v.countA, v.countB));
-    ui->lb_filecount->setText(QStringLiteral("图片数  A %1 / B %2").arg(v.countA).arg(v.countB));
-    ui->lb_filecount->setToolTip(QStringLiteral("递归图片总数,含不相似图片。A 更多=绿,平=白,B 更多=红。"));
+    ui->lb_filecount->setText(QStringLiteral("Number of pictures A %1 / B %2").arg(v.countA).arg(v.countB));
+    ui->lb_filecount->setToolTip(QStringLiteral("The total number of recursive pictures, including dissimilar pictures. A more=green, flat=white, B more=red."));
 
-    // ---- 平均质量(只统计相似匹配到的图片;没有匹配项时显示 N/A) ----
+    // ----Average quality (only statistically matched pictures; when there are no matches, N/A is displayed) ----
     if (v.hasMatch) {
         setLabelColor(ui->lb_avg_quality, betterColor(v.qualityA, v.qualityB));
         ui->lb_avg_quality->setText(
-            QStringLiteral("平均质量  A %1 / B %2")
+            QStringLiteral("Average quality A %1 / B %2")
                 .arg(foldercompare::formatDouble(v.qualityA, 4),
                      foldercompare::formatDouble(v.qualityB, 4)));
     } else {
         setLabelColor(ui->lb_avg_quality, kColorNeutral);
-        ui->lb_avg_quality->setText(QStringLiteral("平均质量  A %1 / B %2").arg(kNa, kNa));
+        ui->lb_avg_quality->setText(QStringLiteral("Average quality A %1 / B %2").arg(kNa, kNa));
     }
     ui->lb_avg_quality->setToolTip(
-        QStringLiteral("只统计与对方相似匹配到的图片;压缩质量是估算值,不是最终视觉结论。"));
+        QStringLiteral("Only the pictures that are similar to each other are counted; the compression quality is an estimate, not the final visual conclusion."));
 
-    // ---- 平均分辨率:显示 WxH,比较按像素总数(宽*高) ----
+    // ----Average resolution: Display WxH, comparison by total number of pixels (width*height) ----
     if (v.hasMatch) {
         setLabelColor(ui->lb_avg_resolution, betterColor(v.pixelsA, v.pixelsB));
         ui->lb_avg_resolution->setText(
-            QStringLiteral("平均分辨率  A %1x%2 / B %3x%4")
+            QStringLiteral("Average resolution A %1x%2 / B %3x%4")
                 .arg(qRound(v.widthA)).arg(qRound(v.heightA))
                 .arg(qRound(v.widthB)).arg(qRound(v.heightB)));
     } else {
         setLabelColor(ui->lb_avg_resolution, kColorNeutral);
-        ui->lb_avg_resolution->setText(QStringLiteral("平均分辨率  A %1 / B %1").arg(kNa));
+        ui->lb_avg_resolution->setText(QStringLiteral("Average resolution A %1 / B %1").arg(kNa));
     }
     ui->lb_avg_resolution->setToolTip(
-        QStringLiteral("按平均像素总数(宽*高)比较,不是按字符串比较。"));
+        QStringLiteral("Compare by average total number of pixels (width*height), not by string."));
 
-    // ---- 平均文件大小(MB,6 位小数) ----
+    // ---- Average file size (MB, 6 decimal places) ----
     if (v.hasMatch) {
         setLabelColor(ui->lb_avg_filesize, betterColor(v.sizeA, v.sizeB));
         ui->lb_avg_filesize->setText(
-            QStringLiteral("平均大小  A %1 MB / B %2 MB")
+            QStringLiteral("Average size A %1 MB / B %2 MB")
                 .arg(foldercompare::formatDouble(v.sizeA, 6),
                      foldercompare::formatDouble(v.sizeB, 6)));
     } else {
         setLabelColor(ui->lb_avg_filesize, kColorNeutral);
-        ui->lb_avg_filesize->setText(QStringLiteral("平均大小  A %1 / B %2").arg(kNa, kNa));
+        ui->lb_avg_filesize->setText(QStringLiteral("Average size A %1 / B %2").arg(kNa, kNa));
     }
-    ui->lb_avg_filesize->setToolTip(QStringLiteral("只统计相似匹配到的图片,单位 MB。"));
+    ui->lb_avg_filesize->setToolTip(QStringLiteral("Only count similarly matched pictures, unit MB."));
 
     /*
-     * ---- 相似/重复数量 ----
-     * 语义 = 各侧"被相似命中的图片数"(不是对数,也不是"可被覆盖的文件数")。
-     * 这是纯计数:命中多只说明重叠多,不代表这一侧更该留 ——
-     * 所以用中性色,不要套"A 更优=绿"的规则(提示词 §5.2)。
+     * ---- Number of similarities/duplications ----
+     * Semantics = "Number of images hit by similarity" on each side (not logarithmic, not "Number of files that can be overwritten").
+     * This is a pure count: more hits only means more overlap, but it does not mean that this side should be kept more——
+     * So use neutral colors and don't follow the "A Better = Green" rule (cue word §5.2).
      */
     setLabelColor(ui->lb_duplicate_count, kColorNeutral);
     ui->lb_duplicate_count->setText(
-        QStringLiteral("相似命中  A %1 / B %2").arg(v.duplicateA).arg(v.duplicateB));
-    QString dupTip = QStringLiteral("两侧各自被相似命中的图片数(一对一匹配),计数不代表优劣。");
+        QStringLiteral("Similar hits A %1 / B %2").arg(v.duplicateA).arg(v.duplicateB));
+    QString dupTip = QStringLiteral("The number of pictures with similar hits on both sides (one-to-one matching), the count does not represent the superiority or inferiority.");
     if (!v.note.isEmpty())
-        dupTip += QStringLiteral("\n判定依据:%1").arg(v.note);
+        dupTip += QStringLiteral("\n Judgment basis: %1").arg(v.note);
     ui->lb_duplicate_count->setToolTip(dupTip);
 
-    // ---- 判定依据(为什么把你叫到这个人工资格) ----
+    // ---- Judgment basis (why you are called to this artificial qualification) ----
     QString note = v.note;
     if (!v.keepHint.isEmpty()) {
-        note = QStringLiteral("建议保留 %1 · %2").arg(v.keepHint, v.note);
+        note = QStringLiteral("It is recommended to keep %1 · %2").arg(v.keepHint, v.note);
     }
     if (ui->lb_note)
         ui->lb_note->setText(note);
@@ -345,7 +345,7 @@ void FolderCompareWidget::applyHintHighlight()
     const bool hintA = (m_view.keepHint == QLatin1String("A"));
     const bool hintB = (m_view.keepHint == QLatin1String("B"));
 
-    // 追加一条规则(而不是替换整表):保留 .ui 的底色/悬停,只加一圈提示边框
+    // Add a rule (instead of replacing the entire table): keep the background color/hover of .ui and only add a prompt border
     const QString rule = QStringLiteral("\nQPushButton{border:2px solid %1;}").arg(kColorBetter.name());
     ui->btn_keep_a->setStyleSheet(hintA ? m_baseStyleKeepA + rule : m_baseStyleKeepA);
     ui->btn_keep_b->setStyleSheet(hintB ? m_baseStyleKeepB + rule : m_baseStyleKeepB);
@@ -368,7 +368,7 @@ void FolderCompareWidget::on_btn_jump_clicked()
 
 void FolderCompareWidget::closeEvent(QCloseEvent *event)
 {
-    // 交给调用方收尾(剩余目录对按 jump 处理),否则主窗口会一直等一个不会再来的决定
+    // Leave it to the caller to finish (the remaining directory pairs are processed as jump), otherwise the main window will wait for a decision that will never come again.
     emit closedByUser();
     QWidget::closeEvent(event);
 }
@@ -384,13 +384,13 @@ void FolderCompareWidget::updatePathLabels()
     auto elide = [](QLabel *l, const QString &full) {
         if (!l)
             return;
-        // 标签还没被布局过时宽度不可信,给个下限,等 resize 事件再补
+        // The label has not been laid out yet and the width is not trustworthy. Give a lower limit and wait for the resize event to add it.
         const int avail = qMax(80, l->width() - 8);
         const QString shown = full.isEmpty()
                                   ? QString()
                                   : l->fontMetrics().elidedText(full, Qt::ElideMiddle, avail);
         if (l->text() != shown)
-            l->setText(shown);   // 只在真要变时写,避免 resize -> setText -> 重新布局的死循环
+            l->setText(shown);   // Only write when changes are really needed to avoid the endless loop of resize -> setText -> re-layout
     };
     elide(ui->lb_folder_a_path, m_pathA);
     elide(ui->lb_folder_b_path, m_pathB);
@@ -404,9 +404,9 @@ void FolderCompareWidget::openFolderOf(const QString &path)
     const QFileInfo fi(path);
     if (fi.isDir()) {
         /*
-         * 这两个标签是"目录",用户点它就是想进去看。
-         * utils::revealFileInExplorer() 对目录是"打开父目录并选中它",不符合这里的预期,
-         * 所以目录走 ShellExecute 的 open(等价于资源管理器双击),失败再退回定位。
+         * These two labels are "directories", and the user clicks them just to see them.
+         * utils::revealFileInExplorer() for directories is "open the parent directory and select it", which does not meet the expectations here.
+         * Therefore, the directory goes from ShellExecute to open (equivalent to double-clicking in the resource manager), and returns to positioning after failure.
          */
         if (QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absoluteFilePath())))
             return;
@@ -418,9 +418,9 @@ bool FolderCompareWidget::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == ui->lb_folder_a_path || watched == ui->lb_folder_b_path) {
         /*
-         * 标签宽度由布局决定,而且是在 setView 之后才定下来,所以不能只在 setView 里
-         * 算一次省略(那时宽度还是初值)。这里跟着标签自己的 resize 重算。
-         * updatePathLabels 内部有"内容没变就不写"的保护,不会和布局互相触发。
+         * The label width is determined by the layout, and is determined after setView, so it cannot only be in setView
+         * Count as an omission (the width is still the initial value at that time). Here it is recalculated following the label's own resize.
+         * updatePathLabels has internal protection of "no writing if the content does not change" and will not trigger each other with the layout.
          */
         if (event->type() == QEvent::Resize) {
             updatePathLabels();
@@ -437,12 +437,12 @@ bool FolderCompareWidget::eventFilter(QObject *watched, QEvent *event)
 
 
 /* ==========================================================================
- *  人工队列:model + delegate
+ * Manual queue: model + delegate
  *
- *  为什么不用 QStandardItemModel 塞字符串(上一版就是那么干的):
- *  目录对比较里"这是哪两个目录"是唯一需要一眼认出的信息,纯文本行要读完路径
- *  才知道,而且列宽一窄就只剩省略号。这里照 DuplicatePairListView 的做法,
- *  把两侧首图缩成 52px 直接画在行里,再配两行文字,扫一眼就能定位。
+ * Why not use QStandardItemModel to stuff the string (that’s what the previous version did):
+ * In directory comparison, "Which two directories are these?" is the only information that needs to be recognized at a glance. The path must be read through the plain text line.
+ * Only then did I realize that when the column width becomes narrower, only ellipses remain. Here is what DuplicatePairListView does,
+ * Shrink the first image on both sides to 52px and draw it directly on the line, then add two lines of text, and you can locate it at a glance.
  * ========================================================================== */
 
 FolderQueueModel::FolderQueueModel(QObject *parent)
@@ -502,7 +502,7 @@ QSize FolderQueueDelegate::sizeHint(const QStyleOptionViewItem &option,
 {
     Q_UNUSED(option);
     Q_UNUSED(index);
-    // 两侧各一个 2x2 预览块(2*52 + 1px 缝) + 上下 margin
+    // One 2x2 preview block on each side (2*52 + 1px seam) + upper and lower margin
     return QSize(640, kQueueThumb * 2 + 1 + 2 * kQueueMargin);
 }
 
@@ -519,8 +519,8 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
         return;
 
     painter->save();
-    // 与 ImageDeduplicateWindow 的 pair 列表保持同一套观感:
-    // 选中 = 墨绿底、悬停 = 紫灰底、普通 = near-black;文字 12px。
+    // Keep the same look and feel as pair list of ImageDeduplicateWindow:
+    // Selected = dark green background, hover = purple gray background, normal = near-black; text 12px.
     const QRect r = option.rect;
     const bool selected = (option.state & QStyle::State_Selected) != 0;
     if (selected)
@@ -531,12 +531,12 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
         painter->fillRect(r, QColor(24, 24, 40));
 
     const int m = kQueueMargin;
-    const int gap = 1;                       // 2x2 内部缝
+    const int gap = 1;                       // 2x2 Internal seam
     const int blockW = kQueueThumb * 2 + gap;
 
-    // ---- A 侧 2x2 ----
+    // ---- A side 2x2 ----
     const QRect blockA(r.left() + m, r.top() + m, blockW, blockW);
-    // ---- B 侧 2x2 ----
+    // ---- B side 2x2 ----
     const QRect blockB(blockA.right() + 1 + kQueueBlockGap, r.top() + m, blockW, blockW);
 
     auto drawBlock = [&](const QRect &block, const QVector<QImage> &imgs) {
@@ -546,7 +546,7 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
                              kQueueThumb, kQueueThumb);
             painter->fillRect(cell, QColor(12, 12, 24));
             if (i >= imgs.size() || imgs[i].isNull()) {
-                // 图片不足 4 张:留空位,不重复引用同一张造成误导
+                // There are less than 4 pictures: leave blank space and do not quote the same picture repeatedly to cause misleading
                 painter->setPen(QColor(70, 70, 90));
                 painter->drawText(cell, Qt::AlignCenter, QStringLiteral("-"));
                 continue;
@@ -562,7 +562,7 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
     drawBlock(blockA, e->thumbsA);
     drawBlock(blockB, e->thumbsB);
 
-    // A / B 的角标:2x2 左上角那一格压一个小字母,避免两团图分不清哪边是 A
+    // The corner mark of A / B is: 2x2. Press a small letter in the upper left corner to avoid confusion between the two pictures which side is A.
     auto drawTag = [&](const QRect &block, const QString &text, const QColor &color) {
         const QRect tag(block.left() + 2, block.top() + 2, 14, 14);
         painter->fillRect(tag, QColor(0, 0, 0, 190));
@@ -576,7 +576,7 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
     drawTag(blockA, QStringLiteral("A"), QColor(95, 215, 164));
     drawTag(blockB, QStringLiteral("B"), QColor(255, 138, 138));
 
-    // ---- 右侧文字 ----
+    // ---- Text on the right ----
     const int textLeft = blockB.right() + 1 + kQueueBlockGap + 4;
     const int textWidth = qMax(120, r.right() - textLeft - m);
 
@@ -587,7 +587,7 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
     const int lineH = fm.height() + 2;
     int y = r.top() + m;
 
-    // 第 1 行:序号 + 两个目录名 + 张数
+    // Line 1: serial number + two directory names + number of sheets
     painter->setPen(QColor(230, 230, 230));
     const QString line1 = QStringLiteral("%1. %2 (%3)  vs  %4 (%5)")
                               .arg(index.row() + 1)
@@ -597,27 +597,27 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
                       fm.elidedText(line1, Qt::ElideMiddle, textWidth));
     y += lineH;
 
-    // 第 2 行:结论
+    // Line 2: Conclusion
     QString line2;
     QColor color2(160, 160, 175);
     if (e->decision == QLatin1String("jump")) {
-        line2 = QStringLiteral("已跳过：这两个目录之间不比较");
+        line2 = QStringLiteral("Skipped: No comparison between these two directories");
         color2 = QColor(232, 182, 92);
     } else if (!e->decision.isEmpty()) {
-        line2 = QStringLiteral("已选择：保留 %1").arg(e->decision);
+        line2 = QStringLiteral("Selected: Reserved %1").arg(e->decision);
         color2 = QColor(95, 215, 164);
     } else if (e->current) {
-        line2 = QStringLiteral("正在处理");
+        line2 = QStringLiteral("Processing");
         color2 = QColor(120, 190, 255);
     } else {
-        line2 = QStringLiteral("待处理");
+        line2 = QStringLiteral("Pending");
     }
     painter->setPen(color2);
     painter->drawText(textLeft, y + fm.ascent(),
                       fm.elidedText(line2, Qt::ElideMiddle, textWidth));
     y += lineH;
 
-    // 第 3、4 行:两条完整路径(中间省略) —— pair 列表里也是这么放的
+    // Lines 3 and 4: Two complete paths (omitted in the middle) - pair is also listed this way
     painter->setPen(QColor(170, 210, 255));
     painter->drawText(textLeft, y + fm.ascent(),
                       fm.elidedText(QDir::toNativeSeparators(e->dirA), Qt::ElideMiddle, textWidth));
@@ -625,7 +625,7 @@ void FolderQueueDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
     painter->drawText(textLeft, y + fm.ascent(),
                       fm.elidedText(QDir::toNativeSeparators(e->dirB), Qt::ElideMiddle, textWidth));
 
-    // 当前行左侧竖条
+    // Vertical bar on the left side of the current line
     if (e->current)
         painter->fillRect(QRect(r.left(), r.top(), 3, r.height()), QColor(120, 190, 255));
 

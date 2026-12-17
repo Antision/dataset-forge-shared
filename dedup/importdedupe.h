@@ -16,35 +16,35 @@ class ImageDeduplicateWindow;
 
 /*
  * ============================================================================
- *  导入去重 / 画廊整理会话
+ * Import deduplication/gallery organizer session
  * ============================================================================
  *
- * 场景:E-H(B)缺文件时从 Pawchive(A)补,两边的目录结构不一样。
- * 以前的做法是"先把 B 里与 A 重复的删掉,再把 A 里缺的搬过去",于是大量文件
- * 先删后建、白折腾一遍磁盘。这个会话把整个流程做成一次操作:
+ * Scenario: When E-H (B) lacks files, fill them from Pawchive (A). The directory structures on both sides are different.
+ * After the session merged "Clean up the files in B that are duplicated with A and fill in the missing files in A" into one plan
+ * Operations to be performed to avoid deleting and then creating duplicate disks:
  *
- *   阶段一(二进制)  递归扫描 A、B 的【所有】文件(图片/PSD/视频/其它都算),
- *                    按 大小 -> SHA-256 -> 逐字节校验 找出内容完全相同的文件,
- *                    再按"同哈希组"规则决定每组只留一份实体、以及它该落在 B 的哪个
- *                    相对路径(A 的相对路径就是目标结构的基准)。
+ * Stage 1 (binary) recursively scans [all] files of A and B (pictures/PSD/ videos/others are counted),
+ * Press Size -> SHA-256 -> Verify byte by byte to find files with exactly the same content.
+ * Then follow the "same hash group" rule to decide which entity in each group should be left in B
+ * Relative path (the relative path of A is the basis of the target structure).
  *
- *   阶段二(人工)    二进制没匹配上的【图片】交给现有的 ImageDeduplicateWindow
- *                    (延迟执行模式)做视觉比较,由用户决定保留哪一边。窗口里
- *                    不能改磁盘 —— 否则 previous/jump 这些导航动作会带着写盘。
+ * Phase 2 (manual) The [image] that does not match the binary is handed over to the existing ImageDeduplicateWindow
+ * (Delayed Execution Mode) Do a visual comparison and let the user decide which side to keep. in the window
+ * The disk cannot be changed - otherwise previous/jump these navigation actions will cause disk writing.
  *
- *   阶段三(收尾)    A 独有 -> 留在 A;B 独有 -> 挪到所在目录的 not_in_a/;
- *                    计划内部统一分配不冲突的目标名,冲突的加 _num 后缀。
+ * Phase 3 (Finishing) A unique -> stay in A; B unique -> move to not_in_a/ in the directory where it is located;
+ * The plan internally allocates non-conflicting target names, and adds the _num suffix to conflicting ones.
  *
- * 所有真实文件操作都推迟到【窗口关闭之后】由 executePlan() 统一执行:
- * 先做安全检查(源还在不在、内容变没变、目标有没有冲突、有没有互相矛盾的操作),
- * 再按 回收站 -> 移动 的顺序执行,失败的单条记录、单条跳过,不牵连其它文件。
+ * All real file operations are postponed until [after the window is closed] and are uniformly executed by executePlan():
+ * Do a security check first (whether the source is still there, whether the content has changed, whether there is any conflict in the target, and whether there are any conflicting operations),
+ * Then press the Recycle Bin -> Move sequence to execute. The failed single record will be skipped and other files will not be involved.
  *
- * 日志:通过 logMessage 信号发给 MainWindow 的 LogWidget(首次错误自动弹出),
- *       同时把计划与每条操作的执行结果写进一份 JSONL 操作日志(可事后核对)。
+ * Log: LogWidget sent to MainWindow through logMessage signal (the first error pops up automatically),
+ * At the same time, write the plan and the execution results of each operation into a JSONL operation log (which can be checked afterwards).
  */
 namespace importdedupe {
 
-/* 日志级别(取值与 MainWindow::appendDownloadLog / ktb::LogLevel 对齐) */
+/* Log level (the value is aligned with MainWindow::appendDownloadLog / ktb::LogLevel) */
 enum class Level : int {
     Info    = 0,
     Detail  = 1,
@@ -53,67 +53,67 @@ enum class Level : int {
     Error   = 4
 };
 
-/* 计划里的一条文件操作 */
+/* A file operation in the plan */
 struct FileOp {
     enum class Kind {
-        Trash,   // 移到系统回收站(永不永久删除)
-        Move     // 移动(必要时跨盘:复制 + 校验 + 删源)
+        Trash,   // Move to system recycle bin (never permanently deleted)
+        Move     // Move (across disks if necessary: copy + verify + delete source)
     };
 
     Kind    kind = Kind::Trash;
     QString source;
-    QString target;      // Move 专用
-    QString reason;      // 人话说明(写进日志与计划文件)
-    QString origin;      // 来源标记:"binary:<hash16>" / "pair:<A路径>"
-    int     decisionSeq = 0;   // 冲突裁决用(见 PairInfo::decisionSeq)
+    QString target;      // Move dedicated
+    QString reason;      // Human explanation (written into logs and plan files)
+    QString origin;      // Source tag: "binary:<hash16>" / "pair:<path in A>"
+    int     decisionSeq = 0;   // For conflict resolution (see PairInfo::decisionSeq)
 
-    /* 计划时的源文件快照,执行前用它核对"文件有没有被外部改过" */
+    /* A snapshot of the source file during planning. Use it to check "whether the file has been modified externally" before execution. */
     qint64     sourceSize    = -1;
     qint64     sourceMtimeMs = -1;
-    QByteArray sourceHash;     // 可能为空(没算过哈希的文件)
+    QByteArray sourceHash;     // May be empty (files that have not been hashed)
 };
 
 /*
- * 一个被扫描到的文件(相对路径 + 内容指纹)。
- * 放在命名空间里(而不是会话类的私有嵌套类型)是为了让 .cpp 里的自由函数
- * —— 扫描 / 哈希 / 分组 / 校验 —— 能直接拿它当参数,不必把实现揉进类里。
+ * A scanned file (relative path + content fingerprint).
+ * Putting it in the namespace (rather than a private nested type of the session class) is to make the free functions in .cpp
+ * ——Scan / Hash / Group / Verify —— You can use it directly as a parameter without having to put the implementation into the class.
  */
 struct ScannedFile {
     bool       fromA = true;
-    QString    rel;        // 相对各自根的路径,统一用 '/'
+    QString    rel;        // For paths relative to their respective roots, use '/'
     QString    abs;
     qint64     size = 0;
     qint64     mtimeMs = 0;
-    QByteArray hash;       // 32 字节 SHA-256;没参与哈希的文件为空
+    QByteArray hash;       // 32 bytes SHA-256; files not participating in hashing are empty
 };
 
-/* 阶段一(二进制扫描)的结果:扫描线程写一次,之后只读 */
+/* Results of Phase 1 (Binary Scan): The scanning thread writes once and then reads only */
 struct ScanResult {
     QString rootA, rootB;
-    QVector<ScannedFile> files;      // A 的全部在前、B 的全部在后,各自按自然序
-    QVector<QVector<int>> groups;    // 同哈希组;元素顺序 = files 下标顺序
+    QVector<ScannedFile> files;      // All of A come first, and all of B come last, in natural order.
+    QVector<QVector<int>> groups;    // Same hash group; element order = files subscript order
 
     int skippedSymlinks   = 0;
     int skippedCacheFiles = 0;
-    int skippedQuarantine = 0;       // duplicate / .recycle_bin* 目录里的文件
+    int skippedQuarantine = 0;       // Files in the duplicate / .recycle_bin* directory
     int hashFailures      = 0;
-    int collisionSplits   = 0;       // 逐字节校验拆出来的"哈希碰撞"组
+    int collisionSplits   = 0;       // "Hash collision" group separated by byte-by-byte verification
 };
 
-/* 用户在窗口里的最终判定(UI 线程快照给执行线程) */
+/* The user’s final decision in the window (UI thread snapshot to the execution thread) */
 struct PairDecision {
     QString pathA, pathB;
     int state = 0;
     int seq = 0;
     /*
-     * 本对删过哪几侧(位掩码,见 pairstate_math.h)。
-     * 失效对上的"只删一侧"是复合态:state 留在 Invalid*,删除只记在这里;
-     * 计划生成器必须用 ownRemovalBits 一起判断,否则这次删除会被静默丢掉。
+     * Which sides of this pair have been deleted (bit mask, see pairstate_math.h).
+     * The "only delete one side" on the failed pair is a composite state: state remains in Invalid*, and the deletion is only recorded here;
+     * The plan generator must use ownRemovalBits to judge together, otherwise this deletion will be silently discarded.
      */
     int removedMask = 0;
 };
 
-/* 执行阶段逐条操作的执行结果(写进 JSONL 操作日志) */
+/* The execution results of each operation in the execution phase (written into the JSONL operation log) */
 struct OpOutcome {
     int     index = -1;
     QString status;      // ok / skipped / failed
@@ -122,16 +122,16 @@ struct OpOutcome {
 };
 
 /*
- * 单个文件在计划里的处置状态。
- * 它是"阶段一 → 阶段二 → 阶段三"之间传递结果的载体:
- * 只有 Unhandled 的文件才会落到"未匹配"规则(以及视觉比较候选)里。
+ * The disposition status of a single file in the plan.
+ * It is the carrier for transmitting results between "Phase 1 → Phase 2 → Phase 3":
+ * Only files with Unhandled will fall into the "unmatched" rule (and visual comparison candidates).
  */
 enum class Disp {
-    Unhandled,        // 还没有任何处置
-    Trash,            // 计划送系统回收站
-    MoveToTarget,     // 计划移动到 target(要么搬进 B 的目标路径,要么进 not_in_a)
-    InPlaceAtTarget,  // 内容已经在目标位置上,不需要动
-    KeepInA           // 保留在 A(不产生操作)
+    Unhandled,        // No resolution yet
+    Trash,            // Plan to send to system recycle bin
+    MoveToTarget,     // Plan to move to target (either move into the target path of B or not_in_a)
+    InPlaceAtTarget,  // The content is already at the target location, no need to move
+    KeepInA           // Reserved at A (no operation generated)
 };
 
 class ImportDedupeSession : public QObject
@@ -139,150 +139,148 @@ class ImportDedupeSession : public QObject
     Q_OBJECT
 
 public:
-    /* 会话所处阶段(Idle = 没有正在进行的会话) */
+    /* Session stage (Idle = no ongoing session) */
     enum class Phase { Idle, Scanning, AwaitingUser, Executing };
 
     explicit ImportDedupeSession(QObject *parent = nullptr);
     ~ImportDedupeSession() override;
 
     /*
-     * 开始一次导入整理。rootA = 结构基准(Pawchive),rootB = 来源兼目标(E-H)。
-     * window 由 main() 创建、MainWindow 持有,这里只借用(不接管生命周期)。
-     * 路径合法性由调用方(MainWindow)先校验。
+     * Start an import arrangement. rootA = structural datum (Pawchive), rootB = source and target (E-H).
+     * window is created by main() and held by MainWindow. It is only borrowed here (without taking over the life cycle).
+     * The legality of the path is first verified by the caller (MainWindow).
      */
     void start(const QString &rootA, const QString &rootB, ImageDeduplicateWindow *window);
 
-    /* 会话还没结束(扫描中 / 等用户在窗口里做决定 / 正在执行计划) */
+    /* The session has not ended yet (scanning / waiting for the user to make a decision in the window / executing the plan) */
     bool isActive() const { return m_phase != Phase::Idle; }
     /*
-     * 后台线程是不是还活着(扫描/执行)。
+     * Is the background thread still alive (scanning/executing).
      *
-     * 以前 isActive() 只看 m_phase:线程因为取消/异常提前退出时没有人改 phase,
-     * 这个会话就永远"活着" —— 界面上表现为"上一次导入整理还没结束"，
-     * 可去重窗口里一个任务都没有,只能重启程序。
+     * Previously isActive() only looked at m_phase: when the thread exited early due to cancellation/exception and no one changed phase,
+     * This session will always be "alive" - the interface shows "the last import and sorting has not ended yet",
+     * But there is no task in the deduplication window, so the program can only be restarted.
      */
     bool hasLiveWorker() const {
         return m_scanRunning.load(std::memory_order_relaxed)
             || m_execRunning.load(std::memory_order_relaxed);
     }
     /*
-     * 会话状态自检。返回 true 表示发现了一个"没有对应后台线程 / 没有对应窗口"
-     * 的死会话,并且已经把它复位成 Idle(调用方可以安全地重新 start)。
+     * Session state self-test. Returning true means that a "no corresponding background thread/no corresponding window" was found.
+     * 's dead session, and has reset it to Idle (the caller can safely reset to start).
      *
-     * 触发条件(全部要求"确实没人替它干活"):
-     *   Scanning  但没有扫描线程
-     *   Executing 但没有执行线程
-     *   AwaitingUser,窗口已经不在任何会话里(既没在跑本次导入,也没有排队)
+     * Trigger conditions (all requirements are "there is really no one working for it"):
+     * Scanning but no scanning thread
+     * Executing but there is no execution thread
+     * AwaitingUser, the window is no longer in any session (this import is neither running nor queued)
      */
     bool recoverStaleSession();
-    /* 正在做耗时的后台工作(扫描或执行) */
+    /* Doing time-consuming background work (scanning or executing) */
     bool isBusy() const {
         const Phase p = m_phase;
         return p == Phase::Scanning || p == Phase::Executing;
     }
     /*
-     * 关窗询问的行为:
-     *   Ask      真弹框问"执行整理 / 继续比较 / 放弃本次整理";
-     *   Execute  不问,直接执行(无人值守/测试);
-     *   Abort    不问,直接放弃(测试"放弃"这条路径)。
+     * The behavior of closing the window and asking:
+     * Ask real pop-up box asks "Execute sorting/Continue comparison/Abandon this sorting";
+     * Execute Don’t ask, execute directly (unattended/test);
+     * Abort Don't ask, just give up (test the "give up" path).
      */
     enum class ClosePrompt { Ask, Execute, Abort };
     void setClosePrompt(ClosePrompt p) { m_closePrompt.store(static_cast<int>(p)); }
-    /* 测试/无人值守用:关掉"还有未处理图片对"的确认框,直接按当前结果执行 */
+    /* Test/unattended use: Turn off the confirmation box of "There are still unprocessed image pairs" and execute directly according to the current results. */
     void setInteractiveCloseConfirm(bool on) {
         setClosePrompt(on ? ClosePrompt::Ask : ClosePrompt::Execute);
     }
 
-    /* 最近一次计划的统计(报告/测试用) */
+    /* Statistics of the latest plan (for reporting/testing) */
     int     lastPlannedMoves() const   { return m_lastMoves.load(std::memory_order_relaxed); }
     int     lastPlannedTrashes() const { return m_lastTrashes.load(std::memory_order_relaxed); }
     QString lastPlanLogPath() const    { return m_lastPlanLogPath; }
-    /* 执行结果:成功/跳过/失败的条数 */
+    /* Execution results: Number of successful/skipped/failed items */
     int lastExecutedOk() const      { return m_lastOk.load(std::memory_order_relaxed); }
     int lastExecutedSkipped() const { return m_lastSkipped.load(std::memory_order_relaxed); }
     int lastExecutedFailed() const  { return m_lastFailed.load(std::memory_order_relaxed); }
 
     /*
-     * 纯函数形式的"自然排序键"(与 dedupe_move_to_trash.py 的 natural_key 同语义:
-     * a2 < a10)。扫描顺序与同哈希组的元素顺序都用它,保证结果可复现。
-     * 暴露出来是为了让测试能独立核对顺序规则。
+     * "Natural sort key" in pure functional form (same semantics as natural_key of dedupe_move_to_trash.py:
+     * a2 < a10). It is used in both the scanning order and the order of elements in the same hash group to ensure that the results are reproducible.
+     * Exposed so that tests can independently check the ordering rules.
      */
     static QString naturalKey(const QString &text);
-    /* B 独有文件的目标路径:所在目录下的 not_in_a/;已经在 not_in_a 里就原地不动 */
+    /* The target path of the unique file B: not_in_a/ in the directory where it is located; it is already in not_in_a and remains in place. */
     /*
-     * "B 独有"文件的去处:<B根>/not_in_a/<相对 B 根的路径>。
-     * 已经在 not_in_a 之下时返回原路径(不再嵌套)。
+     * Destination of "B unique" files: <B root>/not_in_a/<path relative to B root>.
+     * When already under not_in_a, return to the original path (no longer nested).
      */
     static QString notInATargetPath(const QString &bFilePath, const QString &rootB);
 
 signals:
-    /* 一行日志(level 见 importdedupe::Level) */
+    /* One line of log (level see importdedupe::Level) */
     void logMessage(const QString &line, int level);
-    /* 会话彻底结束:ok 表示没有任何错误,failed 条数为 0 */
+    /* The session is completely ended: ok means there are no errors, and the number of failed is 0 */
     void sessionFinished(bool ok, const QString &summary);
     /*
-     * 用户在关窗询问里选了"放弃本次整理":计划一条都没执行,磁盘没有被修改。
-     * 和 sessionFinished(false) 分开 —— 主动放弃不是"出错",不该弹红色错误提示。
+     * The user chose "abandon this cleanup" in the window closing query: none of the plans were executed and the disk was not modified.
+     * Separate from sessionFinished (false) - giving up voluntarily is not an "error", and a red error message should not pop up.
      */
     void sessionAborted(const QString &summary);
 
 private:
-    /* ---- UI 线程 / 后台线程之间传递的一次会话上下文 ---- */
+    /* ---- A session context passed between UI thread/background thread ---- */
     struct SessionData {
         QString rootA, rootB, rootALower, rootBLower;
         std::shared_ptr<const ScanResult> scan;
-        /* 阶段一(二进制)生成的操作与每个文件的处置 */
+        /* Phase 1 (binary) generation operations and per-file disposition */
         QVector<FileOp> binaryOps;
         QVector<Disp>   disp;
-        /* 视觉比较候选(绝对路径);阶段一被安排掉的文件不在里面 */
+        /* Visual comparison candidates (absolute paths); files scheduled in stage one are not included */
         QStringList candidateA, candidateB;
-        QSet<QString> excludedLower;    // 规范化路径(小写)
-        /* 用户判定(UI 线程在窗口关闭时快照) */
+        QSet<QString> excludedLower;    // Normalized path (lowercase)
+        /* User judgment (UI thread snapshot when the window is closed) */
         QVector<PairDecision> decisions;
     };
 
     void log(const QString &line, Level level = Level::Info);
     /*
-     * 会话日志同时落盘一份。
+     * A copy of the session log is placed at the same time.
      *
-     * 为什么需要:导入整理的日志原来只进 MainWindow 的"Download Log"窗口,
-     * 而用户看到弹出来的是"去重日志"(它只接 ImageDeduplicateWindow 的信号),
-     * 于是"弹了个空窗口、什么都没发生"。现在两边都写,并且从开始扫之前
-     * 就落一份文本日志(<logDir>/import_dedupe/import_YYYYMMDD_HHmmss.log),
-     * 卡住时不用再靠猜:每一步都有时间戳。
+     * Session logs are also written to text logs
+     * (<logDir>/import_dedupe/import_YYYYMMDD_HHmmss.log), and forwarded to the log window;
+     * The disk is placed before scanning starts, and each step is timestamped, so you can locate it directly if it gets stuck.
      */
     void openSessionLog();
     void writeSessionLog(const QString &line);
 
-    /* ============ 阶段一:二进制扫描(后台线程) ============ */
+    /* ============ Phase 1: Binary Scan (Background Thread) ============ */
     void startScan();
     void scanThreadMain(std::shared_ptr<SessionData> data);
     /*
-     * 扫描线程因为取消而提前退出时,回到 UI 线程把"扫描中"状态收掉。
-     * 以前这里是裸 return:线程没了、phase 还停在 Scanning,会话就此变成
-     * 一个点不动的僵尸(见 recoverStaleSession 的注释)。
+     * When the scanning thread exits early due to cancellation, return to the UI thread to close the "scanning" status.
+     * Otherwise, phase will still stop at Scanning after the thread exits, and the session will become an inoperable residual state.
+     * (See comments for recoverStaleSession).
      */
     void abortScanOnUi();
     void hopToUi(const std::function<void()> &fn);
     void onScanFinished(std::shared_ptr<SessionData> data);
 
-    /* ============ 阶段二:把候选图片交给 ImageDeduplicateWindow ============ */
+    /* ============ Phase 2: Hand over the candidate images to ImageDeduplicateWindow ============ */
     void openWindowForUser(std::shared_ptr<SessionData> data);
     /*
-     * 窗口关闭后的收尾。
-     * takeDecisionsFromWindow=false 用于"没有图片需要人工比较"的路径:
-     * 这时窗口里残留的是【上一次会话】的结果,不能拿来当本次判定。
+     * The ending after the window closes.
+     * takeDecisionsFromWindow=false path for "no pictures requiring manual comparison":
+     * What remains in the window at this time is the result of the [last session] and cannot be used as this judgment.
      */
     void onWindowClosed(bool takeDecisionsFromWindow);
     /*
-     * 用户在关窗询问里选了"放弃":丢弃计划,什么都不执行,磁盘保持原样。
-     * 注意二进制阶段的"重复文件"也只是记在内存里的计划(Trash/Move 操作列表),
-     * 真正的回收站/移动从来都只发生在 executeOps() 里 —— 所以放弃就是"不执行"。
+     * The user selected "abandon" in the window-closing query: discard the plan, execute nothing, and leave the disk as is.
+     * Note that the "duplicate files" in the binary stage are only plans recorded in memory (Trash/Move operation list),
+     * The real recycle bin/move never happens only in executeOps() - so giving up means "not executing".
      */
     void abortSession();
-    void executeOnly();      // 没有候选图片:跳过窗口,直接执行计划
+    void executeOnly();      // No candidate image: skip the window and execute the plan directly
 
-    /* ============ 阶段三:生成并执行计划(后台线程) ============ */
+    /* ============ Phase 3: Generate and execute plan (background thread) ============ */
     void startExecution(std::shared_ptr<SessionData> data);
     void execThreadMain(std::shared_ptr<SessionData> data);
     void finishSession(bool ok, const QString &summary);
@@ -290,37 +288,37 @@ private:
     Phase m_phase = Phase::Idle;
 
     /*
-     * 后台线程存活标记(线程入口置位、出口复位,RAII 保证异常也能复位)。
-     * 和 m_phase 配合判断"会话是不是已经死了",见 recoverStaleSession()。
+     * Background thread survival mark (thread entry is set, exit is reset, RAII ensures that exceptions can also be reset).
+     * Cooperate with m_phase to determine "whether the session is dead", see recoverStaleSession().
      */
     std::atomic<bool> m_scanRunning{false};
     std::atomic<bool> m_execRunning{false};
     /*
-     * 扫描线程已经把结果投递给 UI(hopToUi(onScanFinished))。
+     * The scanning thread has delivered the result to UI(hopToUi(onScanFinished)).
      *
-     * 线程退出到 UI 真正处理这条排队消息之间有一小段"没人跑、phase 还是
-     * Scanning"的空档;没有这个标记的话,那期间点一下导入整理就会把
-     * 几分钟的扫描结果当成死会话扔掉。
+     * The thread exits to UI. There is a short period between actually processing this queued message. "No one runs, phase or
+     * Scanning" gap; if there is no such mark, during that period, clicking on the import and sorting will
+     * The scan results of a few minutes are discarded as dead sessions.
      */
     std::atomic<bool> m_scanResultPending{false};
 
-    /* 会话文本日志(见 openSessionLog) */
+    /* Session text log (see openSessionLog) */
     QString    m_sessionLogPath;
     std::mutex m_sessionLogMutex;
 
     QString m_rootA, m_rootB;
     ImageDeduplicateWindow *m_window = nullptr;
     /*
-     * 把图片交给窗口时窗口的 sessionSerial(见 ImageDeduplicateWindow::sessionSerial)。
-     * 关窗回调先比对:号变了说明窗口已被别的会话(clear file / remove cover /
-     * 普通去重)换过数据,importPairResults() 不是本次导入整理的判定,必须放弃。
+     * sessionSerial of the window when handing the picture to the window (see ImageDeduplicateWindow::sessionSerial).
+     * The window closing callback first compares: the number has changed, indicating that the window has been used by another session (clear file / remove cover /
+     * Ordinary deduplication) has changed the data, importPairResults() is not the judgment of this import and sorting, and must be abandoned.
      */
     quint64 m_windowSessionSerial = 0;
 
-    std::shared_ptr<SessionData> m_data;   // 只在 UI 线程用
+    std::shared_ptr<SessionData> m_data;   // Only used in UI thread
 
     std::atomic<bool> m_cancel{false};
-    /* 关窗询问的方式,见 ClosePrompt */
+    /* For the method of closing the window and asking, see ClosePrompt */
     std::atomic<int>  m_closePrompt{static_cast<int>(ClosePrompt::Ask)};
 
     std::atomic<int>  m_lastMoves{0};

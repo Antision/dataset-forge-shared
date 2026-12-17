@@ -11,7 +11,7 @@ namespace {
 using uchar = unsigned char;
 
 constexpr int kLosslessQuality = webpquality::kLosslessQuality;
-constexpr int kNotFound = -2;   // 内部用:没找到图像数据(顶层再映射成 -1)
+constexpr int kNotFound = -2;   // Internal use: image data not found (top-level mapped to -1)
 
 uint32_t readLE32(const uchar *p)
 {
@@ -22,20 +22,19 @@ uint32_t readLE32(const uchar *p)
 }
 
 /*
- * RFC 6386 §7.3 的 bool 解码器。
+ * RFC 6386 §7.3 of the bool decoder.
  *
- * 这一段是整件事的关键：VP8 的帧头（包括量化索引）不是按字节对齐的，而是
- * 用算术编码的 bit 流写的。以前那段代码直接读 q[9]，读到的其实是帧头里
- * "高度"的高字节，所以不管图片质量好坏都只会得到 0/100 这种假值。
+ * The VP8 frame header (content index) is written in the arithmetic-encoded bit stream, which is not byte aligned;
+ * Reading q[9] directly will get the high byte of "height", which cannot reflect the quality.
  *
- * 实现严格照 RFC 的参考解码器：
+ * Implement a reference decoder strictly compliant with RFC:
  *   init: value = (buf[0] << 8) | buf[1]; range = 255; bit_count = 0
  *   read_bool: split = 1 + ((range - 1) * prob >> 8)
  *              value >= split << 8 ? 1 : 0
- *              然后 while (range < 128) 左移并每 8 位补一个字节。
+ * Then while (range < 128) is shifted left and padded every 8 bits by one byte.
  *
- * 越界时把 ok 置 false 并继续返回 0，让调用方走完语法后统一判失败，
- * 避免在半个字段上直接返回导致后面越读越远。
+ * When out of bounds, set ok to false and continue to return 0, allowing the caller to complete the syntax and determine failure uniformly.
+ * Avoid returning directly on half a field, which will cause further reading later.
  */
 class BoolDecoder
 {
@@ -74,7 +73,7 @@ public:
                 if (m_pos < m_size)
                     m_value |= m_data[m_pos];
                 else
-                    m_ok = false;   // 截断:后面补 0,但整次解析判失败
+                    m_ok = false;   // Truncation: 0 is added at the end, but the entire analysis fails.
                 ++m_pos;
             }
         }
@@ -89,7 +88,7 @@ public:
         return v;
     }
 
-    /* 有符号字面量:先幅度(高位在前),再 1 位符号(0 正 / 1 负)。 */
+    /* Signed literals: magnitude first (high bit first), then 1-bit sign (0 positive / 1 negative). */
     int readSigned(int magnitudeBits)
     {
         const int magnitude = static_cast<int>(readLiteral(magnitudeBits));
@@ -109,36 +108,36 @@ private:
 
 struct Vp8QuantInfo
 {
-    int yacQi = 0;                  // VP8 帧头里的基准 Y-AC 量化索引(0..127)
-    bool hasSegmentData = false;    // 是否真的带了 segment 量化特征
-    bool absoluteSegments = false;  // true=绝对值,false=相对 yacQi 的增量
+    int yacQi = 0;                  // VP8 Reference in frame header Y-AC Quantization index (0..127)
+    bool hasSegmentData = false;    // Whether it really has the segment quantification feature?
+    bool absoluteSegments = false;  // true=absolute value, false=increment relative to yacQi
     bool hasValue[4] = { false, false, false, false };
     int segmentQi[4] = { 0, 0, 0, 0 };
 };
 
 /*
- * 解析 keyframe 的压缩帧头，一直读到 §9.6 的 yac_qi。
+ * Parse the compressed frame header of keyframe and read yac_qi in §9.6.
  *
- * 字段顺序(RFC 6386 §9.2 ~ §9.6)：
- *   color_space L(1), clamp_type L(1)              [仅 keyframe]
+ * Field order (RFC 6386 §9.2 ~ §9.6):
+ * color_space L(1), clamp_type L(1) [keyframe only]
  *   segmentation_enabled L(1)
- *     若开启: update_mb_segmentation_map L(1), update_segment_feature_data L(1)
- *       若更新特征: segment_feature_mode L(1), 4 × [flag L(1) + magnitude L(7) + sign L(1)],
- *                   4 × [flag L(1) + magnitude L(6) + sign L(1)]   (后 4 个是 loop filter)
- *       若更新 map: 3 × [flag L(1) + prob L(8)]
+ * If turned on: update_mb_segmentation_map L(1), update_segment_feature_data L(1)
+ * If the features are updated: segment_feature_mode L(1), 4 × [flag L(1) + magnitude L(7) + sign L(1)],
+ * 4 × [flag L(1) + magnitude L(6) + sign L(1)] (the last 4 are loop filter)
+ * If updated map: 3 × [flag L(1) + prob L(8)]
  *   filter_type L(1), loop_filter_level L(6), sharpness_level L(3)
  *   loop_filter_adj_enable L(1)
- *     若开启: mode_ref_lf_delta_update L(1)
- *       若更新: 4 × [flag L(1) + magnitude L(6) + sign L(1)]
+ * If turned on: mode_ref_lf_delta_update L(1)
+ * If updated: 4 × [flag L(1) + magnitude L(6) + sign L(1)]
  *               4 × [flag L(1) + magnitude L(6) + sign L(1)]
  *   nbr_dct_partitions L(2)
  *   yac_qi L(7)
  *
- * segment_feature_mode 的取值以 RFC 6386 §19.2 / erratum 7519 为准：
- *   0 = delta(相对 yac_qi)，1 = absolute。
- *   §9.3 的正文把这两个值写反了，erratum 明确指出 §19.2 才是对的。
- *   实测也验证了这一点：一张 quality≈90 的图读到 mode=1、段值 {12,11,9,7}，
- *   按绝对值解释与编码设定吻合；按增量解释会变成 24/23/21/19，明显过低。
+ * The value of segment_feature_mode is subject to RFC 6386 §19.2 / erratum 7519:
+ * 0 = delta (relative to yac_qi), 1 = absolute.
+ * The text of §9.3 has these two values ​​reversed, but erratum clearly points out that §19.2 is correct.
+ * Actual measurement has also verified this: a picture of quality≈90 reads mode=1, segment value {12,11,9,7},
+ * The absolute value interpretation is consistent with the encoding setting; the incremental interpretation will become 24/23/21/19, which is obviously too low.
  */
 bool parseVp8QuantInfo(const uchar *p, int n, Vp8QuantInfo &info)
 {
@@ -166,7 +165,7 @@ bool parseVp8QuantInfo(const uchar *p, int n, Vp8QuantInfo &info)
                     info.hasValue[i] = true;
                 }
             }
-            // 循环滤波的 4 个段特征：与质量无关，但必须读掉，否则后面全错位
+            // The 4 segment features of loop filtering: have nothing to do with quality, but must be read, otherwise all the following will be misaligned
             for (int i = 0; i < 4; ++i) {
                 if (br.readLiteral(1))
                     br.readSigned(6);
@@ -200,7 +199,7 @@ bool parseVp8QuantInfo(const uchar *p, int n, Vp8QuantInfo &info)
     return br.ok();
 }
 
-/* 4 个段的量化索引取平均。没有段数据时就是 yac_qi 本身。 */
+/* The quantization index of the 4 segments is averaged. When there is no segment data, it is yac_qi itself. */
 double effectiveQuantIndex(const Vp8QuantInfo &info)
 {
     if (!info.hasSegmentData)
@@ -219,21 +218,21 @@ double effectiveQuantIndex(const Vp8QuantInfo &info)
 }
 
 /*
- * 量化索引 -> 质量分。
+ * Quantitative index -> quality score.
  *
- * 标定方法(不是拍脑袋)：用 libwebp 默认参数(segments=4, sns-strength=50)
- * 对同一张 1412x1256 的图分别编码 quality=5..95，然后用本文件同一个解析器
- * 从码流里读出"段平均 yac_qi"，得到：
+ * Calibration method (not patting the head): Use libwebp default parameters (segments=4, sns-strength=50)
+ * Encode the same 1412x1256 picture separately with quality=5..95, and then use the same parser of this file
+ * Read "segment average yac_qi" from the code stream and get:
  *
  *   quality :  95   90   85   80   75   70   60   50   40   30   20   10    5
  *   q(avg)  : 4.5  9.8 16.0 22.2 29.8 32.5 37.8 44.0 50.2 58.2 68.2 81.8 92.0
  *
- * 这里把表反过来用：给一个 q，线性插值出 quality。
+ * Here, the table is used in reverse: given a q, linear interpolation produces quality.
  *
- * 为什么不用 libwebp 的 quality->q 公式直接反解：那个公式里还有
- * sns_strength 和每个 segment 的 alpha(内容相关，码流里没有)，固定假设
- * 一个 alpha 会系统性偏低(实测 q=44 会被算成 29)。用编码器自己的标定曲线，
- * 至少和"大多数人用默认参数压出来的 webp"是对齐的；典型误差约 ±5 分。
+ * Why not use the quality->q formula of libwebp to directly reverse the solution: There are also
+ * sns_strength and alpha of each segment (content related, not in the code stream), fixed assumption
+ * A alpha will be systematically low (measured q=44 will be counted as 29). Use the encoder's own calibration curve,
+ * At least it is aligned with "webp, which most people press with default parameters"; the typical error is about ±5 points.
  */
 int qualityFromQuantIndex(double q)
 {
@@ -261,9 +260,9 @@ int qualityFromQuantIndex(double q)
 }
 
 /*
- * 遍历一层 RIFF chunk，找到 VP8 / VP8L 就返回。
- * depth 只用于 ANMF(动画帧)：ANMF 的 payload 前 16 字节是帧头，后面才是
- * 真正的 VP8/VP8L 子 chunk，递归一层即可。
+ * Traverse one layer of RIFF chunk, find VP8 / VP8L and return.
+ * depth is only used for ANMF (animation frame): The first 16 bytes of payload of ANMF are the frame header, and the following is
+ * The real VP8/VP8L sub-chunk, just one level of recursion.
  */
 
 int scanChunks(const uchar *p, int n, int depth)
@@ -296,10 +295,10 @@ int scanChunks(const uchar *p, int n, int depth)
                 std::min<uint32_t>(subSize, static_cast<uint32_t>(subAvail)));
             const int r = scanChunks(p + payload + 16, bytes, depth + 1);
             if (r != kNotFound)
-                return r;   // 第一帧就确定结果(静态图/动画首帧都是 keyframe)
+                return r;   // The result is determined in the first frame (the first frame of static image/animation is keyframe)
         }
 
-        // chunk 按偶数字节对齐；advance 用 64 位算，避免恶意 chunkSize 溢出
+        // chunk is aligned by even bytes; advance uses 64-bit calculations to avoid malicious chunkSize overflows
         const uint64_t advance = static_cast<uint64_t>(chunkSize) + (chunkSize & 1u);
         if (advance == 0 || advance > static_cast<uint64_t>(avail))
             break;

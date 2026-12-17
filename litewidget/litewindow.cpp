@@ -24,10 +24,10 @@
 namespace {
 
 constexpr int kResizeBorder = 6;
-constexpr int kSnapDistance = 8;      // 拖到屏幕顶 +8px 内最大化
-constexpr int kTearOffDistance = 24;  // 最大化状态下拖 24px 还原
+constexpr int kSnapDistance = 8;      // Drag to the top of the screen to maximize within +8px
+constexpr int kTearOffDistance = 24;  // Drag 24px to restore in maximized state
 
-/// 进程内的窗口几何记忆(key -> 上次的几何)。不落盘:重启回到推荐尺寸。
+/// In-process window geometry memory (key -> last geometry). Does not drop: Restart to return to recommended size.
 QHash<QString, QRect> s_savedGeometry;
 
 } // namespace
@@ -44,7 +44,7 @@ LiteWindow::LiteWindow(QWidget* parent)
     setMinimumSize(320, 160);
     setWindowTitle(QStringLiteral("LiteWindow"));
 
-    // 基类那层"1px 边框里的内容容器"用不上:本类的内容在标题栏下面,自己摆。
+    // The base class layer "1px Content Container in the Border" is not used: the content of this class is placed under the title bar and is placed by yourself.
     delete takeContentWidget();
     if (QLayout* outer = layout())
         outer->setContentsMargins(0, 0, 0, 0);
@@ -54,11 +54,11 @@ LiteWindow::LiteWindow(QWidget* parent)
     m_content->setAutoFillBackground(false);
 
     /*
-     * 内容面板的统一底色。规则写在窗口上、按 objectName 选中内容面板:
-     * 消费方的 ui->setupUi(contentWidget()) 不会改掉这个名字,面板因此默认
-     * 就是 kPanelColor;面板自己带样式表时(QSS 优先级按"自己的表更高")
-     * 仍然可以覆盖。没这条规则时面板不画底,直接透出宿主窗口的 QSS ——
-     * 主窗口那把 `QWidget{background: rgb(15,31,23)}` 就是这么漏进日志窗口的。
+     * A unified background color for content panels. The rules are written on the window, press objectName to select the content panel:
+     * The consumer's ui->setupUi(contentWidget()) will not change this name, so the panel defaults
+     * That is kPanelColor; when the panel has its own style sheet (QSS priority is according to "own table is higher")
+     * Can still be covered. Without this rule, the panel will not draw the bottom, and the QSS of the host window will directly be revealed——
+     * This is how the `QWidget{background: rgb(15,31,23)}` in the main window leaked into the log window.
      */
     setStyleSheet(QStringLiteral(
         "QWidget#litewindowContent { background-color: rgb(14, 14, 14); }"));
@@ -71,10 +71,10 @@ LiteWindow::LiteWindow(QWidget* parent)
             [this] { setMaximizedFlag(!m_maximized); });
     connect(m_minimizeButton, &QPushButton::clicked, this, &QWidget::showMinimized);
 
-    // 这里不要 resize:一 resize 就置上 WA_Resized,show() 时就不会再按
-    // sizeHint() 定尺寸,派生类重写的 sizeHint() 全部失效(filterWidget 是
-    // 430x780 的竖窗,结果每次开出来都是 640x480 的横窗)。第一次显示时在
-    // showEvent 里按 sizeHint 定。
+    // There is no need to set resize: to resize here. If WA_Resized, show() is set, it will not be pressed again.
+    // sizeHint() has fixed size, and sizeHint() overridden by derived classes is all invalid (filterWidget is
+    // The vertical window of 430x780 turns out to be the horizontal window of 640x480 every time it is opened). First shown in
+    // Press sizeHint in showEvent.
     layoutChildren();
 }
 
@@ -217,7 +217,7 @@ void LiteWindow::layoutChildren()
         const int top = m_titleBarHeight;
         m_content->setGeometry(inset, top, width() - 2 * inset,
                                height() - top - inset);
-        // 面板多半会铺自己的深色底(QSS),不裁会把左下/右下画成直角。
+        // Most of the panels will be laid with their own dark background (QSS), and the lower left/lower right will be drawn at right angles without cutting.
         const QPainterPath clip = litewidget2::contentPath(
             QRectF(QPointF(0, 0), QSizeF(m_content->size())),
             qMax(0.0, m_cornerRadius - inset));
@@ -298,8 +298,8 @@ void LiteWindow::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    // 三层填充:浅灰外框 → 条灰内框 → body,和 LiteWidget2 同一套。
-    // 任务进行中时,内框(也就是标题栏那一条)换成暗绿色。
+    // Three layers of filling: light gray outer frame → striped gray inner frame → body, the same set as LiteWidget2.
+    // When the task is in progress, the inner frame (that is, the title bar) changes to dark green.
     const QColor& strip = m_busy ? litewidget2::kStripColorBusy
                                  : litewidget2::kStripColor;
     const qreal radius = m_maximized ? 0.0 : m_cornerRadius;
@@ -382,10 +382,10 @@ void LiteWindow::resizeEvent(QResizeEvent* event)
 bool LiteWindow::event(QEvent* event)
 {
     /*
-     * 标题栏是 self-paint 的(paintEvent 直接读 windowTitle())。Qt 只为原生
-     * 标题栏处理 QEvent::WindowTitleChange,frameless 窗口不会因此自动重绘,
-     * 于是 setWindowTitle() 后文字要等到焦点/点击带来下一次 paint 才变。
-     * 这里显式 update(),让所有 "A 12" / "B 11" 这类即时标题立即刷新。
+     * The title bar is self-paint (paintEvent directly reads windowTitle()). Qt only for native
+     * Title bar processing QEvent::WindowTitleChange, frameless window will not be automatically redrawn.
+     * So the text after setWindowTitle() will not change until the next time focus/click brings paint.
+     * Explicit update() is used here to refresh all real-time titles such as "A 12" / "B 11" immediately.
      */
     const bool handled = QWidget::event(event);
     if (event && event->type() == QEvent::WindowTitleChange)
@@ -435,8 +435,8 @@ void LiteWindow::showEvent(QShowEvent* event)
     // The image preview opts out: it is a viewer, not a prompt (see
     // activatesOnShow()).
     liteRaiseOnTop(this, activatesOnShow());
-    // 子控件(表格、列表、按钮)收到鼠标移动,窗口自己的 mouseMoveEvent 不会跑,
-    // 边缘光标的复位只能靠一个应用级过滤器(见 eventFilter)。只在显示期间装。
+    // When child controls (tables, lists, buttons) receive mouse movement, the window's own mouseMoveEvent will not run.
+    // The edge cursor can only be reset by an application-level filter (see eventFilter). Only installed during display.
     if (!m_cursorFilterInstalled) {
         qApp->installEventFilter(this);
         m_cursorFilterInstalled = true;
@@ -450,8 +450,8 @@ void LiteWindow::showEvent(QShowEvent* event)
     if (!screen)
         screen = QGuiApplication::primaryScreen();
 
-    // 第一次显示、调用方也没显式 resize 过:按 sizeHint() 定尺寸。
-    // (必须在 setMinimumSize 之前:那里可能顺手 resize,把 WA_Resized 置上。)
+    // It is displayed for the first time, and the caller did not display resize: press sizeHint() to set the size.
+    // (Must be before setMinimumSize: there can be easily resize, put WA_Resized.)
     if (!testAttribute(Qt::WA_Resized) && !hasStoredGeometry()) {
         QSize hint = sizeHint();
         if (screen)
@@ -476,7 +476,7 @@ void LiteWindow::showEvent(QShowEvent* event)
     }
 
     QRect geometry = *it;
-    // 按"上次那块屏"来夹:新窗口可能被系统摆到光标所在的另一块屏上。
+    // Press "Last screen" to clip: the new window may be placed by the system on another screen where the cursor is.
     QScreen* target = QGuiApplication::screenAt(geometry.center());
     if (!target)
         target = screen;
@@ -667,9 +667,9 @@ void LiteWindow::performResize(const QPoint& global)
         return;
 
     /*
-     * 拖上边拉高度,光标一路拉到屏幕顶端 = 竖向最大化(普通窗口都这样):
-     * 宽度和左边不动,高度铺满工作区。这里只显示预览,松开鼠标才落位。
-     * 拖回来离开顶边就取消。
+     * Drag the upper edge to pull the height, and drag the cursor all the way to the top of the screen = vertical maximize (this is the case for ordinary windows):
+     * The width and left side remain unchanged, and the height fills the work area. Only the preview is displayed here, and it will be placed when you release the mouse.
+     * Drag it back away from the top edge to cancel.
      */
     if (m_resizeEdges == EdgeTop) {
         QScreen* screen = QGuiApplication::screenAt(global);
@@ -756,11 +756,9 @@ void LiteWindow::mouseMoveEvent(QMouseEvent* event)
     QScreen* screen = QGuiApplication::screenAt(global);
     if (screen && windowsnap::atTopEdge(global, screen, kSnapDistance)) {
         /*
-         * 只显示"将要落在这里"的预览,松开鼠标才真的最大化。
-         *
-         * 以前一到顶边就 applyMaximized():窗口从光标下面跳走,而且最大化会
-         * 重建原生窗口句柄、丢掉这次拖拽的鼠标抓取 —— 表现就是"拖上去立刻放大,
-         * 想拖回来也拖不动"。原生窗口是拖动中给预览、松开才吸附。
+         * During dragging, only a preview of "it will fall here" is displayed, and it is truly maximized when you release the mouse.
+         * Do not drag applyMaximized(): Maximizing will rebuild the native window handle and lose this time
+         * When dragging and grabbing the mouse, the window will jump away from under the cursor and cannot be dragged back.
          */
         m_snapTarget = windowsnap::maximizeRect(screen);
         if (!m_snapPreview)
@@ -773,8 +771,8 @@ void LiteWindow::mouseMoveEvent(QMouseEvent* event)
         m_snapPreview->hideNow();
     m_snapTarget = QRect();
 
-    // 位置和尺寸一起写:跨屏时系统可能顺手改掉尺寸,这里每帧把按下时的尺寸
-    // 也 assert 回去,窗口不会"越拖越小"。
+    // Write the position and size together: the system may easily change the size when crossing screens. Here, the size when pressed is displayed in each frame.
+    // Also if assert goes back, the window will not "get smaller and smaller".
     const QPoint target = global - m_dragOffset;
     setGeometry(QRect(target, m_dragSize.isValid() ? m_dragSize : size()));
     event->accept();
@@ -789,7 +787,7 @@ void LiteWindow::mouseReleaseEvent(QMouseEvent* event)
         if (m_snapPreview)
             m_snapPreview->hideNow();
         if (m_resizeSnapTarget.isValid()) {
-            // 拉高度拉到屏幕顶端:松开这一刻竖向最大化(宽度/左边保持不动)。
+            // Pull the height to the top of the screen: release it to maximize it vertically (the width/left side remains unchanged).
             setGeometry(m_resizeSnapTarget);
             m_resizeSnapTarget = QRect();
         }
@@ -838,7 +836,7 @@ bool LiteWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
     if (eventType == "windows_generic_MSG") {
         MSG* msg = static_cast<MSG*>(message);
         if (msg->message == WM_NCCALCSIZE && msg->wParam) {
-            *result = 0;   // 无边框:整窗都是客户区
+            *result = 0;   // Borderless: the entire window is the client area
             return true;
         }
     }

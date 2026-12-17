@@ -2,19 +2,19 @@
 #define LITEWIDGET_H
 
 /*
- * LiteWidget - 最简无边框顶层窗口:深灰 1px 边框 + 内容。
+ * LiteWidget - The simplest borderless top-level window: dark gray 1px border + content.
  *
- * 没有标题栏、没有圆角、没有关闭按钮、没有拖动把手 —— 显示 / 隐藏 / 关闭全由
- * 管理者决定(hide() 即视为关闭,它自己不会产生"关闭"语义)。它存在的理由是
- * 二级按钮的菜单(SC-02)、重命名对话框(DS-05)、溯源浮窗(MERGE-10)这类
- * "贴在别的东西旁边的一小块内容",不需要 LiteWidget2 那条凸起条。
+ * No title bar, no rounded corners, no close button, no drag handle - show/hide/close all by yourself
+ * The manager decides (hide() is considered closed, it does not generate "closed" semantics by itself). its reason for existence is
+ * Secondary button menu (SC-02), rename dialog box (DS-05), traceability floating window (MERGE-10), etc.
+ * "A small piece of content posted next to something else" does not need the raised strip of LiteWidget2.
  *
- * 约定:
- *   · 构造时不 show();尺寸由内容决定,管理者可以显式 resize()/move();
- *   · setContentWidget() 接管所有权,之后再设一次会删掉上一个;
- *   · 默认 Qt::Tool:不出现在任务栏,也不会被主窗口盖住;
- *   · 需要"鼠标穿透的预览态"时用 setNoActivate(true) 或直接设
- *     WA_TransparentForMouseEvents(菜单自己管,这里只提供开关)。
+ * Agreement:
+ * · The show(); size is not determined by the content when constructing, and the administrator can explicitly resize()/move();
+ * · setContentWidget() takes over ownership, and setting it again will delete the previous one;
+ * · By default, Qt::Tool: does not appear in the taskbar, nor is it covered by the main window;
+ * · When you need "mouse penetration preview state", use setNoActivate (true) or set it directly
+ * WA_TransparentForMouseEvents (Manage the menu yourself, only switches are provided here).
  */
 
 #include <QWidget>
@@ -45,11 +45,9 @@ void liteCenterOnFirstShow(QWidget* window);
  * come forward on *every* double click, when show() is already a no-op.
  *
  * `activate` = false brings the window forward *without* taking the keyboard.
- * The image preview uses it: it is a viewer that appears next to the window the
- * user is working in, and taking the focus there silently moved every arrow key
- * (and Ctrl+C) to the preview until the user clicked back into the main window -
- * reported as "after the image display window is open the tag list arrows stop
- * working" (2026-12-14).
+ * The image preview uses it: it is a viewer beside the active window, and
+ * taking focus there would redirect arrow keys and Ctrl+C to the preview until
+ * the user clicked back into the main window.
  */
 void liteRaiseOnTop(QWidget* window, bool activate = true);
 
@@ -60,13 +58,13 @@ public:
     explicit LiteWidget(QWidget* parent = nullptr);
     ~LiteWidget() override;
 
-    /// 接管 widget 的所有权并把它放进 1px 边框里面。
+    /// Takes ownership of widget and puts it inside the 1px frame.
     void setContentWidget(QWidget* widget);
     QWidget* contentWidget() const { return m_content; }
-    /// 内容区的布局;内容 widget 还没有布局时自动建一个(无边距)。
+    /// The layout of the content area; content widget will automatically create one if there is no layout yet (no borders).
     QVBoxLayout* contentLayout() const;
 
-    /// true = 显示时不激活、不接受焦点(菜单预览态用)。
+    /// true = Inactive when displayed, does not accept focus (used in menu preview state).
     void setNoActivate(bool on);
     bool noActivate() const { return m_noActivate; }
 
@@ -74,9 +72,9 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
     /**
-     * @brief 把内容容器从 1px 边框里拿出来交给调用方(不再拥有它)。
+     * @brief takes the content container out of the 1px bounding box and hands it to the caller (no longer owns it).
      *
-     * 派生类要自己摆内容时用(LiteWindow 有标题栏,内容不在边框里)。
+     * Use it when the derived class wants to place its own content (LiteWindow has a title bar, but the content is not in the border).
      */
     QWidget* takeContentWidget();
 

@@ -226,7 +226,7 @@ void SuggestionEdit::keyPressEvent(QKeyEvent *event) {
         }
     }
     // No suggestion list on screen: the arrows are the text editor's - Up goes
-    // to the start of the line, Down to the end (2026-12-15).
+    // to the start of the line, Down to the end.
     if (event->key() == Qt::Key_Up) {
         home(false);
         event->accept();

@@ -1,8 +1,8 @@
 <RCC>
-    <!-- 两个程序共用的小图标(Lucide 1.80,ISC)。
-         · scroll-chevron-* :datasetkit 的滚动条要用 TagListView 的那四个;
-           tqe 原来放在 :/icons/ 下,gi 没有,所以这里给一份 :/common/ 的副本。
-         · 其余是训练集窗口的工具栏 / 右键菜单 / 文件夹卡片用的。 -->
+    <!-- A small icon shared by both programs (Lucide 1.80, ISC).
+         · scroll-chevron-*: The scroll bars of datasetkit should use the four scroll bars of TagListView;
+           tqe was originally placed under :/icons/, but gi is not there, so here is a copy of :/common/.
+         · The rest are used for the toolbar/right-click menu/folder card of the training set window. -->
     <qresource prefix="/common">
         <file alias="scroll-chevron-up.svg">icons/scroll-chevron-up.svg</file>
         <file alias="scroll-chevron-down.svg">icons/scroll-chevron-down.svg</file>

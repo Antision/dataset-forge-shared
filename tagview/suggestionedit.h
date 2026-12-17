@@ -35,8 +35,8 @@ public:
         // Hiding the editor ends the edit. The refresh worker below has to stop
         // here: it reads this widget from another thread, and a worker that only
         // ever stops through stop() would keep a pool thread (and a dangling
-        // `this`) for the rest of the session - a tag edit that ended because the
-        // window was closed used to be one of them.
+        // `this`) for the rest of the session, including edits ended by closing
+        // the window.
         lineeditfocusflag = false;
         lineEditUpdateMutexCV.notify_all();
         QLineEdit::hideEvent(event);

@@ -5,10 +5,8 @@
  * @file taglistview.h
  * @brief The model/view based tag list: one row per tag, drawn by TagDelegate.
  *
- * This class used to live in tag_quick_editor/tetaglistwidget.* next to the
- * widget based list the editors still use. Everything program-specific now
- * arrives through interfaces (CaptionSource, TagEditorHost, TagViewHost), so the
- * list itself is shared with gallery_info.
+ * Program-specific behaviour arrives through interfaces (CaptionSource,
+ * TagEditorHost, TagViewHost), so the list itself is shared with gallery_info.
  */
 
 #include "taglistmodel.h"
@@ -293,8 +291,8 @@ signals:
     /// The context menu asked to activate/deactivate the selected merge rows.
     void mergeActivateRequested(bool activate);
     /// Shift+F or the context menu asked to fetch wiki data. `full` is true for
-    /// "fetch wiki"; the old alias/definition-only entry is gone (the Tag Wiki
-    /// settings' "Don't fetch thumbnails" controls thumbnail downloads instead).
+    /// "fetch wiki"; thumbnail downloads are controlled by the Tag Wiki
+    /// settings' "Don't fetch thumbnails".
     void wikiFetchRequested(bool full);
     /// The context menu asked to open the Tag Wiki manager at the clicked tag.
     void wikiOpenRequested(const QString& tag);

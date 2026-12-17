@@ -8,33 +8,33 @@ public:
     explicit DedupImageDisplayWidget(QWidget *parent = nullptr);
 
     /*
-     * 换图。返回值是这一张图的"上屏序号"(自增)。
+     * Change picture. The return value is the "upper screen serial number" (incremented by itself) of this picture.
      *
-     * 为什么需要序号:窗口要判断"上一次 onDisplayImagePainted 到底画的是
-     * 不是我刚换上去的那张图"。仅凭"paint 事件来过"是不够的 ——
-     * 角标/高亮的局部重绘也会触发 paintEvent,如果按"有 paint 就算上屏",
-     * 会在新图还没到的时候提前解锁按钮、清掉"切换中"角标。
-     * 换图时序号+1,窗口记住自己要等的是哪一号;两边对上才算真的上屏。
+     * Why the serial number is needed: The window needs to determine what was drawn last time onDisplayImagePainted
+     * It's not the picture I just replaced." It is not enough to just rely on "paint event has happened"——
+     * Partial redrawing of the corner mark/highlight will also trigger paintEvent. If you press "paint is on the screen",
+     * The button will be unlocked in advance and the "switching" icon will be cleared before the new picture arrives.
+     * When changing pictures, the serial number is +1, and the window remembers which number it is waiting for; only when the two sides are aligned, it is considered to be on the screen.
      */
     quint64 setPixmap(const QPixmap &pix);
 
     /*
-     * 左下角状态角标:空串 = 不画。
+     * Status subscript in the lower left corner: empty string = not drawn.
      *
-     * busy=true 时用高亮色("切换中 · pair 12 / 340"),否则用暗色
-     * (常驻显示"pair 12 / 340")。常驻的用途是:两张相邻的图长得一模一样时,
-     * 用户没法靠"画面变没变"判断到底切没切 —— 看角标上的号码就行。
+     * When busy=true, use the highlight color ("Switching · pair 12 / 340"), otherwise use the dark color
+     * (The permanent display is "pair 12 / 340"). The permanent use is: when two adjacent pictures look exactly the same,
+     * Users can't judge whether to cut or not by "whether the screen changes" - just look at the number on the corner mark.
      */
     void setStatusBadge(const QString &text, bool busy = false);
 
     /*
-     * "正在扫描"提示:整块画面压一层半透明暖色 + 四周画一圈粗边框。
+     * "Scanning" prompt: Apply a layer of translucent warm color to the entire screen + draw a thick border around it.
      *
-     * 为什么不用 QSS 边框:本控件是自己 paintEvent 全权绘制的
-     * (setAttribute(Qt::WA_OpaquePaintEvent)),样式表里的 border/background
-     * 对普通 QWidget 不起作用,必须在 paint 里画。
-     * 目的是让用户在"拖入图片后正在比对"的这段时间里,一眼看出窗口状态变了,
-     * 别在扫描期间又拖一张新图进来。
+     * Why not use QSS border: This control is drawn by myself paintEvent with full authority
+     * (setAttribute(Qt::WA_OpaquePaintEvent)), border/background in the style sheet
+     * It does not work for ordinary QWidget, it must be drawn in paint.
+     * The purpose is to allow the user to see at a glance that the window status has changed during the period of "after dragging in the image and comparing it".
+     * Don't drag in a new image while scanning.
      */
     void setScanningVisual(bool on);
     bool scanningVisual() const { return m_scanning; }
@@ -49,11 +49,11 @@ public:
     void setViewport(const Viewport &v) { m_scale = v.scale; m_pan = v.pan; update(); }
     void fitToWidget(bool center = true);
 signals:
-    void imagePainted(quint64 serial);   // 参数 = 这一帧画的是第几号 pixmap
+    void imagePainted(quint64 serial);   // Parameter = Which number is this frame drawn? pixmap
     void leftClicked();
     void rightClicked();
-    void toggleRequested();            // 短点击（在 dragEnabled 模式下） -> 切换 A/B
-    void wheelScrolled(int delta);     // delta >0 向前，<0 向后
+    void toggleRequested();            // Short click (in dragEnabled mode) -> switch to A/B
+    void wheelScrolled(int delta);     // delta >0 forward, <0 backward
 
 protected:
     void paintEvent(QPaintEvent *ev) override;
@@ -63,20 +63,20 @@ protected:
     void mouseReleaseEvent(QMouseEvent *ev) override;
     void resizeEvent(QResizeEvent *ev) override;
 
-    // 新增：处理键盘状态（Ctrl / Space）
+    // New: Handling keyboard status (Ctrl/Space)
     void keyPressEvent(QKeyEvent *ev) override;
     void keyReleaseEvent(QKeyEvent *ev) override;
 
-    // 新增：当控件失去焦点时清理按键状态（防止 keyRelease 丢失）
+    // New: Clean the key state when the control loses focus (prevent keyRelease from being lost)
     void focusOutEvent(QFocusEvent *ev) override;
 
 private:
     QPixmap m_pix;
-    bool m_pixHasAlpha = false;      // NEW: 当前 pixmap 是否包含 alpha 通道
-    quint64 m_serial = 0;            // 换图序号(见 setPixmap 的说明)
-    QString m_badgeText;             // 左下角状态角标
+    bool m_pixHasAlpha = false;      // NEW: Whether the current pixmap contains the alpha channel
+    quint64 m_serial = 0;            // Change the picture serial number (see the description of setPixmap)
+    QString m_badgeText;             // Status badge in the lower left corner
     bool    m_badgeBusy = false;
-    bool    m_scanning = false;      // 正在扫描(见 setScanningVisual)
+    bool    m_scanning = false;      // Scanning (see setScanningVisual)
     double m_scale = 1.0;
     QPointF m_pan{0,0};
     bool m_dragging = false;
@@ -84,16 +84,16 @@ private:
     bool m_maybeClick=false;
 
     /*
-     * ===== 渲染缓存 =====
+     * ===== Render cache =====
      *
-     * paintEvent 原来每次重绘都现场做两件很贵的事(12.6MP 实测):
-     *   1) drawPixmap 把 12.6MP 的图平滑缩放到控件大小     ~7ms;
+     * paintEvent directly performs two very expensive operations on the original image (12.6MP actual measurement):
+     * 1) drawPixmap smoothly scales the image of 12.6MP to the control size ~7ms;
      *
-     * 现在把"缩放后的显示图"预先合成到一张和控件一样大的 pixmap,
-     * paintEvent 只剩一次 drawPixmap。
+     * Now pre-synthesize the "zoomed display image" into a pixmap that is the same size as the control,
+     * paintEvent There is only one left drawPixmap.
      *
-     * 失效判定不用手工到处插 invalidation(容易漏),而是在 paint 时比对一个
-     * 参数指纹:任何一个参数变了就重新合成。指纹比对本身是常数开销。
+     * For failure determination, you do not need to manually insert invalidation (easy to leak), but compare one when paint
+     * Parameter fingerprint: If any parameter changes, it will be resynthesized. Fingerprint comparison itself is a constant overhead.
      */
     mutable QPixmap m_renderCache;
     mutable bool     m_renderCacheValid = false;
@@ -103,31 +103,31 @@ private:
     mutable QSize    m_rcSize;
     mutable qreal    m_rcDpr         = 1.0;
 
-    /* 按需(重新)合成渲染缓存;返回 false 表示当前不需要绘制 */
+    /* (Re)synthesize the render cache on demand; return false to indicate that no drawing is currently required */
     bool ensureRenderCache() const;
-    /* 左下角状态角标(见 .cpp 里的说明) */
+    /* Status icon in the lower left corner (see the description in .cpp) */
     void drawStatusBadge(QPainter &p) const;
-    /* "正在扫描"蒙层 + 边框(见 setScanningVisual) */
+    /* "Scanning" mask + border (see setScanningVisual) */
     void drawScanningOverlay(QPainter &p) const;
-    // 新增：键盘状态（按键 press/release 可能丢失 -> 也在 focusOutEvent 清理）
+    // New: keyboard status (keys press/release may be lost -> also cleaned in focusOutEvent)
     bool m_ctrlPressed = false;
     bool m_spacePressed = false;
 
-    // 缩放边界
+    // scale bounds
     double m_minScale = 0.01;
     double m_maxScale = 64.0;
 
-    // 右键放大/恢复相关
+    // Right click to enlarge/restore related
     bool m_isLargeZoomed = false;
-    Viewport m_prevViewport{};             // 保存右键放大前的视口，用于恢复
+    Viewport m_prevViewport{};             // Save the viewport before right-clicking to enlarge for restoration
 
     void adjustScaleToFit();
     QRectF displayedRect() const;
 
-    // helper for zooming (保证以 pos 为焦点进行缩放，同时做 clamp)
+    // helper for zooming (guarantee zooming with pos as the focus, while doing clamp)
     void zoomToScaleAtPoint(double newScale, const QPointF &pos);
 
-    // 右键专用：大量放大（在 pos 位置）；若已 large-zoom 则恢复 saved viewport
+    // Right-click only: a large amount of zoom (at the pos position); if large-zoom has been set, restore saved viewport
     void performLargeZoomOrRestoreAt(const QPointF &pos);
     void clampViewport();
 

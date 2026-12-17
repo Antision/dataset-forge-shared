@@ -4,24 +4,24 @@
 #include <cstddef>
 
 /*
- * 有损 WebP 的质量估计（从码流里读量化索引，不解码像素）。
+ * Lossy quality estimation of WebP (read quantization index from bitstream, do not decode pixels).
  *
- * 为什么单独放一个模块：
- *   deduputils.cpp 里有 Qt / OpenCV / libjpeg 一堆依赖，而这段解析只用到
- *   标准库。独立出来之后可以用一个几十行的控制台探针直接编译、拿真实
- *   文件回归，不需要链接整个程序。
+ * Why put a separate module:
+ * deduputils.cpp has a bunch of dependencies Qt / OpenCV / libjpeg, and this analysis only uses
+ * Standard library. After being independent, you can use a console probe with dozens of lines to directly compile and get the real
+ * File regression, no need to link the entire program.
  *
- * 返回值和 dedup::estimateImageQuality 的约定一致：
- *   1..100  有损 WebP 的估计质量（与 JPEG 的 IJG 质量分尽量同量纲）
- *   101     无损 WebP（VP8L）
- *   -1      无法估计（不是 WebP / 截断 / 损坏 / 动画的后续帧）
+ * The return value is consistent with the convention of dedup::estimateImageQuality:
+ * 1..100 lossy estimated mass of WebP (as much as possible the same dimension as the mass score of IJG of JPEG)
+ * 101 Lossless WebP (VP8L)
+ * -1 cannot be estimated (not WebP / truncated / corrupted / subsequent frames of animation)
  *
- * data/size 必须是完整文件（要按 RIFF chunk 遍历，VP8 可能在 ICCP/EXIF/ALPH
- * 之后）。只读，不修改任何数据。
+ * data/size must be a complete file (to traverse as RIFF chunk, VP8 may be in ICCP/EXIF/ALPH
+ * after). Read only, no data is modified.
  */
 namespace webpquality {
 
-/* 与 dedup::kLosslessQuality 必须保持一致（那边是 Qt 侧的常量）。 */
+/* Must be consistent with dedup::kLosslessQuality (that side is the constant on the Qt side). */
 constexpr int kLosslessQuality = 101;
 
 int estimate(const unsigned char *data, size_t size);

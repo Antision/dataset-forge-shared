@@ -7,12 +7,12 @@
 #include "deduputils.h"
 
 /*
- * 单个输入目录的"内部去重"模式(来自 MainWindow 里每个目录各自的 cb_internal_x):
- *   None          不内部去重:同一个输入目录内的文件之间不比较(目录之间照常比较)
- *   AcrossTopDirs 该目录下各【顶层子目录】互相去重,但单个顶层子目录内部不去重
- *                 (cb_internal_x 半勾选)。直接放在该目录下的文件算作一个独立单元。
- *   All           该目录内所有文件互相去重(全勾选)
- * 整数取值要和对勾状态一致:0=Unchecked, 1=PartiallyChecked, 2=Checked
+ * "Internal deduplication" mode for a single input directory (respective cb_internal_x from each directory in MainWindow):
+ * None No internal deduplication: No comparison between files in the same input directory (comparison between directories as usual)
+ * AcrossTopDirs Each [top-level subdirectory] in this directory will deduplicate each other, but there will be no deduplication within a single top-level subdirectory.
+ * (cb_internal_x half checked). Files placed directly in this directory count as an independent unit.
+ * All All files in this directory are deduplicated (all checked)
+ * The integer value must be consistent with the check status: 0=Unchecked, 1=PartiallyChecked, 2=Checked
  */
 enum class InternalDedup : int {
     None         = 0,
@@ -31,7 +31,7 @@ public:
     int folderPriority = 0; // smaller = higher priority (folders earlier in input)
     QString filename;
     qint64 filesize = 0;
-    qint64 modTime = 0;     // 文件最后修改时间(ms since epoch)，用于判断缓存是否还有效
+    qint64 modTime = 0;     // The last modification time of the file (ms since epoch) is used to determine whether the cache is still valid
     QSize size{0,0};
     QString format;
     int quality=0;
@@ -41,35 +41,35 @@ public:
     bool inDuplicate = false;
 
     /*
-     * 该文件所属输入目录的内部去重模式(InternalDedup 的整数值)。
-     * 只在本次运行内有效,不写进 tscch —— 从缓存复用时由扫描选项重新赋值。
+     * The internal deduplication mode of the input directory to which this file belongs (integer value of InternalDedup).
+     * Only valid within this run, not written into tscch - reassigned by the scan option when reusing from cache.
      */
     int internalMode = static_cast<int>(InternalDedup::All);
 
     /*
-     * clear file 的 A/B 组标记:-1 = 不分组(普通去重/导入/remove cover 全是这个),
-     * 0 = A 组(压缩包解压出来的内容),1 = B 组(散图)。
+     * clear file's A/B group flag: -1 = no grouping (normal deduplication/import/remove cover is all this),
+     * 0 = A group (content decompressed from the compressed package), 1 = B group (scattered image).
      *
-     * 只有"两侧都是同一个非负值"的文件之间才禁止建对 —— 也就是组内不比较,
-     * 只有 A↔B 才比较。用 rootInputFolder 做不到这件事:多个压缩包解压出多个
-     * 根目录,它们之间是不同的 rootInputFolder,默认会互相比较。
+     * Only files with "the same non-negative value on both sides" are prohibited from being paired - that is, there is no comparison within the group.
+     * Only A↔B is compared. This cannot be done with rootInputFolder: multiple compressed packages are decompressed to produce multiple
+     * Root directories, they are different rootInputFolder, and will be compared with each other by default.
      */
     int compareSide = -1;
 
-    QImage thumbnail;     // 缩略图，用于右侧列表快速加载(不写入tscch,运行时生成)
-    char SHA256[32]{};    // 图片文件的SHA256,用于image_features.tscch中确认图片
+    QImage thumbnail;     // Thumbnail, used for fast loading of the list on the right (do not write tscch, generated at runtime)
+    char SHA256[32]{};    // The SHA256 of the picture file is used to confirm the picture in image_features.tscch
 
     /*
-     * 查重时使用:对该图片计算出的各项距离/相似度指标。
-     * 键:"pHash" -> pHash距离, "dHash" -> dHash距离,
-     *     "orb"   -> ORB相似度(0..1,越大越相似), "identical" -> 1.0 表示SHA256完全相同。
-     * 不参与tscch序列化。
+     * When checking for duplication, use: various distance/similarity indicators calculated for the image.
+     * Key: "pHash" -> pHash distance, "dHash" -> dHash distance,
+     * "orb" -> ORB similarity (0..1, the larger the more similar), "identical" -> 1.0 means SHA256 is exactly the same.
+     * Does not participate in tscch serialization.
      */
     QHash<QString, double> compare;
 
-    /* 写入某项指标 */
+    /* Write an indicator */
     void setMetric(const QString &key, double v) { compare.insert(key, v); }
-    /* 读取某项指标(缺省时返回def) */
+    /* Read a certain indicator (returns def by default) */
     double metric(const QString &key, double def = 0.0) const {
         return compare.value(key, def);
     }
@@ -78,23 +78,22 @@ public:
     double orbSimilarity() const { return metric(QStringLiteral("orb"), 0.0); }
     bool identicalContent() const { return metric(QStringLiteral("identical"), 0.0) > 0.5; }
 
-    /* pHash/dHash 是否已经计算过(全0视为没有) */
+    /* Whether pHash/dHash has been calculated (all 0s are considered not) */
     bool hasHashes() const { return pHash != 0 || dHash != 0; }
 
-    /* 通过SHA-256确认两个FileEntry指向的是否是同一个文件内容 */
+    /* Use SHA-256 to confirm whether the two FileEntry point to the same file content. */
     bool sameContentAs(const FileEntry &other) const {
         return std::memcmp(SHA256, other.SHA256, sizeof(SHA256)) == 0;
     }
 
     std::mutex matMutex;
     std::atomic_bool isMatLoaded=false;
-    cv::Mat m_mat;//完整图片矩阵
+    cv::Mat m_mat;// Complete picture matrix
 
     cv::Mat orbDescriptors;
     /*
-     * 关键点坐标(Nx2 CV_32F),与 orbDescriptors 的行一一对应。
-     * 没有坐标就没法做几何校验 —— 这正是旧版 ORB 匹配率不可靠的根因,
-     * 所以它跟描述子一起进 tscch。
+     * The key point coordinates (Nx2 CV_32F) correspond to the rows of orbDescriptors one-to-one.
+     * The geometry check requires coordinates, so it goes into tscch together with the descriptor.
      */
     cv::Mat orbPoints;
     int orbKeypoints = 0;
@@ -105,18 +104,18 @@ public:
         m_mat = dedup::loadMat(dedup::readDataFromPath(currentPath));
         if(m_mat.empty()) {
             /*
-             * 读不到文件是【正常情况】,绝不能抛异常 ——
-             * auto remove / 导入整理会把文件搬进 duplicate/,而预取任务可能还拿着
-             * 旧路径来加载;文件被其它程序占用、损坏、正在删除也一样。
+             * It is a [normal situation] that the file cannot be read, and an exception must not be thrown——
+             * auto remove / Import and sort will move the files into duplicate/, and the prefetch task may still have
+             * The old path is used to load the file; the same applies if the file is occupied by other programs, is damaged, or is being deleted.
              *
-             * 这个函数是在 QThreadPool 的 QRunnable::run() 里被调用的:
-             * 异常一旦逃出 run(),Qt 会 catch(...) 后调 qTerminate() ->
-             * std::terminate -> abort()。实测就是这里:auto remove 之后两个预取
-             * 线程同时按旧路径读不到文件,各弹一个 "abort() has been called"。
+             * This function is called in QRunnable::run() of QThreadPool:
+             * Once the exception escapes run(), Qt will be called catch(...) after qTerminate() ->
+             * std::terminate -> abort(). The actual measurement is here: auto remove and the next two prefetches
+             * The thread cannot read the file according to the old path at the same time, and each plays "abort() has been called".
              *
-             * 返回 false 让 ensureMatCached 干净地失败,下次显示时自然会重试。
+             * Returning false causes ensureMatCached to fail cleanly and naturally retry the next time it is displayed.
              */
-            qDebug() << "[FileEntry::loadMat] 读不到图片(可能已被移动/占用):" << currentPath;
+            qDebug() << "[FileEntry::loadMat] Unable to read picture (may have been moved/occupied):" << currentPath;
             return false;
         }
         isMatLoaded = true;
@@ -129,9 +128,9 @@ public:
         return true;
     }
 
-    // 添加小于运算符
+    // Add less than operator
     bool operator<(const FileEntry& other) const {
-        // 使用 originalPath 作为唯一标识符进行比较
+        // Use originalPath as the unique identifier for comparison
         return originalPath < other.originalPath;
     }
 
@@ -143,7 +142,7 @@ public:
         folderPriority(other.folderPriority),
         filename(other.filename),
         filesize(other.filesize),
-        modTime(other.modTime),                 // 必须拷贝,否则缓存复用判定永远失效
+        modTime(other.modTime),                 // Must be copied, otherwise the cache reuse judgment will always be invalid.
         size(other.size),
         format(other.format),
         quality(other.quality),
@@ -153,11 +152,11 @@ public:
         internalMode(other.internalMode),
         compareSide(other.compareSide),
         thumbnail(other.thumbnail),
-        compare(other.compare),                 // 必须拷贝,否则查重指标会丢
+        compare(other.compare),                 // Must be copied, otherwise the duplication check index will be lost
         isMatLoaded(other.isMatLoaded.load()),
-        m_mat(other.m_mat.clone()),             // cv::Mat 深拷贝
-        orbDescriptors(other.orbDescriptors.clone()), // cv::Mat 深拷贝
-        orbPoints(other.orbPoints.clone()),           // cv::Mat 深拷贝
+        m_mat(other.m_mat.clone()),             // cv::Mat deep copy
+        orbDescriptors(other.orbDescriptors.clone()), // cv::Mat deep copy
+        orbPoints(other.orbPoints.clone()),           // cv::Mat deep copy
         orbKeypoints(other.orbKeypoints)
     {
         std::memcpy(SHA256, other.SHA256, sizeof(SHA256));
@@ -168,12 +167,12 @@ public:
             return *this;
         }
 
-        // 1. 释放当前资源
+        // 1. Release current resources
         releaseMat();
         orbDescriptors.release();
         orbPoints.release();
 
-        // 2. 拷贝普通成员
+        // 2. Copy ordinary members
         originalPath = other.originalPath;
         currentPath = other.currentPath;
         rootInputFolder = other.rootInputFolder;
@@ -194,10 +193,10 @@ public:
         compare = other.compare;
         std::memcpy(SHA256, other.SHA256, sizeof(SHA256));
 
-        // 3. mutex 不拷贝，保持当前对象的 matMutex 不变
+        // 3. mutex is not copied, and the matMutex of the current object remains unchanged.
         isMatLoaded.store(other.isMatLoaded.load());
 
-        // 4. 深拷贝 cv::Mat
+        // 4. Deep copy cv::Mat
         m_mat = other.m_mat.clone();
         orbDescriptors = other.orbDescriptors.clone();
         orbPoints = other.orbPoints.clone();
@@ -225,15 +224,15 @@ public:
         compareSide(other.compareSide),
         thumbnail(std::move(other.thumbnail)),
         compare(std::move(other.compare)),
-        // ⚠️ atomic_bool 需要拷贝其值
+        // ⚠️ atomic_bool needs to copy its value
         isMatLoaded(other.isMatLoaded.load()),
-        m_mat(std::move(other.m_mat)),  // cv::Mat 支持移动
+        m_mat(std::move(other.m_mat)),  // cv::Mat supports mobile
         orbDescriptors(std::move(other.orbDescriptors)),
         orbPoints(std::move(other.orbPoints)),
         orbKeypoints(other.orbKeypoints)
     {
         std::memcpy(SHA256, other.SHA256, sizeof(SHA256));
-        // 可选：清空源对象的状态，防止双重释放
+        // Optional: Clear the state of the source object to prevent double release
         other.isMatLoaded.store(false);
         other.m_mat.release();
         other.orbDescriptors.release();
@@ -242,12 +241,12 @@ public:
 
     FileEntry& operator=(FileEntry&& other) noexcept {
         if (this != &other) {
-            // 1. 释放当前资源
+            // 1. Release current resources
             releaseMat();
             orbDescriptors.release();
             orbPoints.release();
 
-            // 2. 移动基本类型
+            // 2. Mobile basic types
             originalPath = std::move(other.originalPath);
             currentPath = std::move(other.currentPath);
             rootInputFolder = std::move(other.rootInputFolder);
@@ -267,19 +266,19 @@ public:
             thumbnail = std::move(other.thumbnail);
             compare = std::move(other.compare);
             std::memcpy(SHA256, other.SHA256, sizeof(SHA256));
-            // 3. 处理特殊类型
-            // ⚠️ mutex 不能移动，保持原样
+            // 3. Handle special types
+            // ⚠️ mutex cannot be moved and remains as is
             isMatLoaded.store(other.isMatLoaded.load());
 
-            // 4. 移动 cv::Mat（高效！）
+            // 4. Move cv::Mat (efficient!)
             m_mat = std::move(other.m_mat);
 
-            // 5. 移动 ORB 描述符
+            // 5. Move the ORB descriptor
             orbDescriptors = std::move(other.orbDescriptors);
             orbPoints = std::move(other.orbPoints);
             orbKeypoints = other.orbKeypoints;
 
-            // 6. 清理源对象
+            // 6. Clean up source objects
             other.isMatLoaded.store(false);
             other.m_mat.release();
             other.orbDescriptors.release();
@@ -295,116 +294,116 @@ Q_DECLARE_METATYPE(FileEntry)
 Q_DECLARE_METATYPE(QVector<FileEntry>)
 
 /*
- * image_features.tscch 的读写接口。
+ * The read and write interface of image_features.tscch.
  *
- * 声明放在这里(而不是只放 cacheio.h)是因为 cacheio 要序列化 FileEntry,
- * 而 scanFolders 又要调用 cacheio —— 放一起就不存在头文件循环依赖。
- * 文件格式的完整说明写在 cacheio.h 里。
+ * The statement is placed here (instead of just cacheio.h) because cacheio needs to serialize FileEntry,
+ * And scanFolders calls cacheio - together there is no header file circular dependency.
+ * A complete description of the file format is written in cacheio.h.
  */
 namespace cacheio {
 
 inline const QString kCacheFileName = QStringLiteral("image_features.tscch");
 
-/* 某个目录下的缓存文件完整路径 */
+/* The full path of the cache file in a certain directory */
 QString cacheFilePathForFolder(const QString &folder);
 
-/* 读 tscch 时一并带出来的元信息 */
+/* Meta information brought out when reading tscch */
 struct CacheMeta {
-    /* 上一次完整扫描的时间(0 = 未知) */
+    /* Time of last complete scan (0 = unknown) */
     quint64 savedAt = 0;
-    /* 顶层子目录名 -> 上次更新时该子目录的 mtime;空串代表"直接位于本目录下的文件" */
+    /* Top-level subdirectory name -> mtime of the subdirectory when last updated; the empty string represents "files directly located in this directory" */
     QHash<QString, quint64> subDirUpdatedAt;
-    /* 文件是否存在(用于区分"空缓存"和"没有缓存") */
+    /* Whether the file exists (distinguishes an empty cache from no cache) */
     bool exists = false;
     /*
-     * 头部是否成功解析并通过校验。
-     * exists && !readable 表示"文件在、但读不出来"(被占用/损坏/版本不认识)——
-     * 这种情况下【绝对不允许】写回,否则会拿"只有本次记录"的内容把原文件覆盖掉,
-     * 把别人的记录整片抹掉。
+     * Whether the header is successfully parsed and verified.
+     * exists && !readable means "the file is there but cannot be read" (occupied/damaged/unknown version)——
+     * Writing back is forbidden in this case; otherwise the file would be overwritten with "only this scan's records",
+     * Erase other people's records entirely.
      */
     bool readable = false;
 };
 
 /*
- * 写回策略。
- * 默认(mergeOnly=false)是"权威写入":这个 tscch 作用域内的记录以本次结果为准,
- * 磁盘上已经不存在的文件会被剔除,savedAt 更新为现在。
- * mergeOnly=true 是"只合并不清理"(按正则筛选的扫描 / 只覆盖了作用域一部分的扫描)。
+ * Write back strategy.
+ * The default (mergeOnly=false) is "authoritative writing": the records within the tscch scope are subject to this result.
+ * Files that no longer exist on the disk will be deleted, and savedAt will be updated to now.
+ * mergeOnly=true is "only merge without cleaning" (scan filtered by regular rules/scan that only covers part of the scope).
  */
 struct WriteOptions {
     bool    mergeOnly = false;
-    /* 只更新这个顶层子目录的时间戳(空 = 不动时间戳表) */
+    /* Only update the timestamp of this top-level subdirectory (empty = do not move the timestamp table) */
     QString touchSubDir;
     quint64 touchSubDirMtime = 0;
     /*
-     * mergeOnly 时的"局部清理范围":只在这个目录子树内做"文件已经不在磁盘上就剔除"。
-     * 空 = 完全不动别人的记录(按正则筛选扫描时就是这个行为)。
-     * 扫描 ./b/ 时回写上一层的 tscch 会把它设成 ./b/ ——
-     * 这样 b 下面真的被删掉的记录会被清掉,而 b 之外的记录原封不动。
+     * "Partial cleanup range" at mergeOnly: Only do "remove files if they are no longer on the disk" within this directory subtree.
+     * Empty = Leave other people's records completely untouched (this is the behavior when filtering and scanning according to regular rules).
+     * Rewriting an ancestor tscch while scanning ./b/ sets this to ./b/:
+     * records truly deleted under b are pruned while records outside b stay untouched.
      */
     QString pruneWithin;
     /*
-     * 必须从缓存里删掉的路径(绝对路径,内部会再 cleanPath 一遍)。
+     * The path that must be deleted from the cache (absolute path, will be cleanPath internally).
      *
-     * 和 pruneWithin 的区别:prune 靠"文件已不存在"做判断,只在确认扫过整棵子树时
-     * 才敢用;这里由调用方【亲眼确认】过这些路径已经不在了(见 scanFolders 的移位识别),
-     * 所以不管 mergeOnly 与否都直接删。
+     * Unlike pruneWithin, which checks "file no longer exists" and is only used after scanning a whole subtree,
+     * Dare to use it; here, the caller [confirms with his own eyes] that these paths are no longer there (see the shift identification of scanFolders).
+     * these paths are deleted regardless of mergeOnly.
      *
-     * 典型场景:文件被移动到别处,它的旧记录被新位置"认领"了,旧路径这条必须消失,
-     * 否则同一个文件会在缓存里留下一条指向不存在路径的僵尸记录,
-     * 下次扫描又会被当成"丢失"再认领一次,越滚越多。
+     * Typical scenario: the file is moved elsewhere, its old records are "claimed" by the new location, and the old path must disappear.
+     * Otherwise, the same file will leave a zombie record in the cache pointing to a non-existent path.
+     * The next scan will be regarded as "lost" and claimed again, and the number will keep increasing.
      */
     QSet<QString> dropPaths;
 };
 
-/* ===================== 扫描中途的部分结果(.part) ===================== */
+/* ===================== Partial results of the scan (.part) ===================== */
 
 /*
- * 扫描时"边算边存"的追加日志 —— 【只用于防崩溃的检查点】。
+ * Additional logs that are "computed and saved" during scanning - [only used for checkpoints to prevent crashes].
  *
- * 【存在哪儿】临时目录,不是被扫描的目录 ——
- *   用户在设置窗口里指定的 temp 路径下的 scan/ 子目录
- *   (通常把 temp 设到内存盘,所以这笔写入不打数据盘);
- *   没设置或不可写时退回 <程序目录>/cache/scan。
+ * [Where does it exist] Temporary directory, not the directory being scanned——
+ * scan/ subdirectory under the temp path specified by the user in the setting window
+ * (temp is usually set to the memory disk, so this write does not hit the data disk);
+ * Falls back to <program dir>/cache/scan when unset or not writable.
  *
- * 【它不是最终产物】
- *   · 正常跑完 -> 权威写入目标 tscch,然后删掉 .part;
- *   · 中途取消 / 关窗 -> 把 .part 里的记录 mergeOnly 写进**目标目录**的 tscch,
- *     再删掉 .part(用户要求:取消时算好的特征要进目标缓存,不能只留在 temp);
- *   · 进程崩溃 / 断电 -> .part 留在 temp,下次扫描同一目录时开头自动并回。
- *   画廊目录里只会出现最终的 image_features.tscch(外加未完成时的那份 JSON 在 temp)。
+ * [It is not the final product]
+ * · Run normally -> Authoritatively write target tscch, then delete .part;
+ * · Cancel / close the window midway -> Write the record mergeOnly in .part into tscch in the **target directory**,
+ * Then delete .part (user requirement: the features calculated when canceling must be entered into the target cache, not just left in temp);
+ * · Process crash/power outage -> .part remains in temp, and the beginning will be automatically merged back next time the same directory is scanned.
+ * Only the final image_features.tscch will appear in the gallery catalog (plus the unfinished JSON in temp).
  *
- * 文件名:part-<目标 tscch 绝对路径的 SHA-1>.part
- *   (所有 .part 都堆在同一个 temp 目录里,必须靠名字区分;
- *    文件头里另外记着 rootFolder / tscchPath,读回来时能核对是不是同一份。)
+ * File name: part-<target tscch absolute path SHA-1>.part
+ * (All .part are piled in the same temp directory and must be distinguished by name;
+ * rootFolder / tscchPath is also recorded in the file header. When reading it back, you can check whether it is the same copy. )
  *
- * 【为什么是追加而不是每 128 张重写 tscch】
- *   tscch 是整份重写的(QSaveFile),一条带 ORB 描述子的记录就有 16KB 左右,
- *   一万张图 = 一份 160MB 的文件。每 128 张重写一次 -> 总共要写十几 GB,
- *   而且越到后面越慢(O(n²))。追加日志是 O(1) 的:算完一条写一条,
- *   每 128 条 flush 一次,崩溃最多丢 128 条。
+ * Why append instead of rewriting tscch every 128 images:
+ * tscch is completely rewritten (QSaveFile). A record with the ORB descriptor is about 16KB.
+ * Ten thousand pictures = one file of 160MB. Rewrite every 128 pictures -> write a dozen GB in total,
+ * And it gets slower towards the back (O(n²)). The additional log is O(1): write one after each calculation,
+ * Once every 128 flush messages, a maximum of 128 messages will be lost during a crash.
  *
- * 文件格式(QDataStream,Qt_6_0):
+ * File format (QDataStream, Qt_6_0):
  *   quint32  magic    'TSP1'
  *   quint16  version  2
- *   QString  rootFolder   相对路径的基准目录(读回来时用来还原绝对路径)
- *   QString  tscchPath    这份部分结果最终要写进哪个 tscch(核对用)
- *   之后重复:
+ * QString rootFolder The base directory of the relative path (used to restore the absolute path when read back)
+ * QString tscchPath Which part of the results will be written into tscch (for verification)
+ * Repeat after:
  *     quint32 payloadBytes
- *     raw payload        内容与 tscch 的一条记录完全一致(相对路径 + 字段 + 描述子)
+ * raw payload        same encoding as one tscch record (relative path + fields + descriptors)
  *
- * 崩溃时最后一条可能是半截的 —— 读取端遇到"长度读不全 / payload 不够"就停下,
- * 前面的记录照样能用(不做 CRC,半截记录只会被丢弃,不会污染别的记录)。
+ * The last line may be half-cut when crashing - the reading end will stop when it encounters "The length cannot be read / payload is not enough".
+ * The previous records can still be used (without CRC, half of the records will only be discarded and will not contaminate other records).
  */
 class PartialCacheLog
 {
 public:
     ~PartialCacheLog() { close(); }
 
-    /* 打开(已存在会被截断:残留的那份由 mergePartialCacheLog 先并走) */
+    /* Open (existing will be truncated: the remaining copy will be parallelized by mergePartialCacheLog first) */
     bool open(const QString &tscchPath, const QString &rootFolder,
               const QString &partPath, QString *outError = nullptr);
-    /* 追加一条;"成功返回"只代表写进了 QFile 的缓冲,不代表已经落盘(见 flush) */
+    /* Append one record; success only means QFile buffered it, not that it is on disk (see flush) */
     bool append(const FileEntry &fe);
     bool flush();
     void close();
@@ -416,66 +415,66 @@ private:
     bool    m_open = false;
 };
 
-/* ---- 临时缓存目录(由主窗口用设置里的 temp 路径设置) ---- */
+/* ---- Temporary cache directory (set by the temp path in the settings in the main window) ---- */
 
 /*
- * 设置"部分结果"的存放根目录。传的是用户设置的 temp 路径(不是扫描目录):
- * 内部会取它的 scan/ 子目录;不可写时自动退回 <程序目录>/cache/scan。
- * 传空串 = 用默认位置。
+ * Set the root directory where "partial results" are stored. What is passed is the temp path set by the user (not the scan directory):
+ * Its scan/ subdirectory will be taken internally; when it cannot be written, it will automatically return to <program directory>/cache/scan.
+ * Pass empty string = to use default location.
  */
 void    setWorkCacheDir(const QString &preferredTempDir);
 QString workCacheDir();
 
-/* 目标 tscch -> temp 里的 .part 路径(<workCacheDir>/part-<sha1>.part) */
+/* Target tscch -> .part path in temp (<workCacheDir>/part-<sha1>.part) */
 QString partialCachePathFor(const QString &tscchPath);
 
 /*
- * 读回 .part 里的全部记录(遇到截断就停)。
- * expectTscch 非空时核对文件头里记的"目标 tscch":对不上说明这个 .part
- * 不是给这份缓存准备的(比如路径大小写/短路径差异),直接当没读到,绝不并错地方。
+ * Read back all the records in .part (stop when truncation is encountered).
+ * When expectTscch is not empty, check the "target tscch" recorded in the file header: it does not match this description. part
+ * It is not prepared for this cache (such as path case/short path differences), just treat it as not being read, and it will never be merged into the wrong place.
  */
 QVector<FileEntry> readPartialCacheLog(const QString &partPath, QString *outError = nullptr,
                                        const QString &expectTscch = QString());
 
 /*
- * 把残留的 .part 合并进同目录的 tscch(只合并、不剔除、不动 savedAt),
- * 成功后删掉 .part。返回写入条数;没有 .part 返回 0;失败返回 -1(.part 保留)。
+ * Merge the remaining .part into tscch in the same directory (only merge, not delete, and leave savedAt unchanged),
+ * Delete .part after success. Returns the number of written items; if there is no .part, it returns 0; if it fails, it returns -1 (.part is reserved).
  */
 int mergePartialCacheLog(const QString &tscchPath, QString *outError = nullptr);
 
-/* 只读 .part 的文件头,取出它记录的目标 tscch(读不出来返回空串) */
+/* Read only the file header of .part, and take out the target tscch recorded by it (returns an empty string if it cannot be read) */
 QString partialCacheTarget(const QString &partPath);
 
 /*
- * 清理"没有 JSON 标记指向"的孤儿 .part(比如崩溃发生在第一次 flush 之前):
- *   · 文件头里记着目标 tscch、且那个目录还在 -> 直接并回目标缓存再删;
- *   · 否则(读不出来 / 目录已经没了)-> 删掉。
- * referenced = 本次保留的 .part 列表(有标记指向的不能动)。
- * 返回处理掉的个数。
+ * Clean up the orphan .part that "does not have a JSON tag pointing to it" (for example, the crash occurred before the first flush):
+ * · The target tscch is recorded in the file header, and the directory is still there -> directly merge it back to the target cache and then delete it;
+ * · Otherwise (cannot be read / directory is gone) -> delete.
+ * referenced = The .part list reserved this time (the ones pointed to by the mark cannot be moved).
+ * Return the number of processed items.
  */
 int sweepOrphanPartialCaches(const QStringList &referenced);
 
-/* ===================== "上次扫描没做完"标记 ===================== */
+/* ===================== "The last scan was not completed" mark ===================== */
 
 /*
- * 只保留【一份】,记录最近一次没有正常结束的扫描(进程崩溃 / 断电)——
- * 用来说明 temp 里那堆 .part 是谁的特征:哪台目录、写进哪个 tscch、算到第几张。
+ * Only keep [one copy] to record the latest scan that did not end normally (process crash/power outage)——
+ * It is used to describe the characteristics of whose pile .part is in temp: which directory, which tscch is written, and which picture is counted.
  *
- * 注意:它【不会】在启动时弹窗问"要不要继续"。用户主动取消 = 不想再算,
- * 那时标记会被立刻清掉(见 scanFolders 的取消分支);
- * 只有真的崩溃才会残留,而残留的 .part 会在下次扫到同一目录时自动并回缓存,
- * 不需要用户做任何决定。
+ * Note: It [will not] pop up a window asking "Do you want to continue" when starting up. User actively cancels = does not want to count anymore,
+ * At that time, the mark will be cleared immediately (see the cancel branch of scanFolders);
+ * Only a real crash will remain, and the remaining .part will be automatically returned to the cache the next time you scan to the same directory.
+ * No decision is required from the user.
  */
 struct ScanJournal {
     bool      exists = false;
-    QString   folder;          // 扫描的主目录
-    QString   target;          // 最终要写进的 tscch(主槽)
-    QString   mode;            // "cache"(缓存按钮) / "dedupe"(去重窗口)
+    QString   folder;          // Scanned home directory
+    QString   target;          // tscch (main slot) to be written finally
+    QString   mode;            // "cache" (cache button) / "dedupe" (duplication window)
     qint64    startedAt = 0;
     qint64    updatedAt = 0;
     int       done = 0;
     int       total = 0;
-    QStringList parts;         // 本次已经写出内容的 .part(都在 temp 目录里)
+    QStringList parts;         // The content of .part has been written this time (all in the temp directory)
 };
 
 QString     scanJournalPath();
@@ -485,12 +484,12 @@ bool        writeScanJournal(const QString &folder, const QString &target,
                              const QStringList &parts);
 void        clearScanJournal();
 
-/* 读取tscch;相对路径会被还原成绝对路径。不读缩略图、不算SHA-256。 */
+/* Read tscch; the relative path will be restored to an absolute path. If the thumbnail is not read, SHA-256 is not counted. */
 QVector<FileEntry> loadFileEntryCache(const QString &tscchPath,
                                       QString *outError = nullptr,
                                       CacheMeta *outMeta = nullptr);
 
-/* 把entries合并写入tscch(目录不存在会自动创建)。返回写入条数,-1表示失败。 */
+/* Merge entries into tscch (the directory will be created automatically if it does not exist). Returns the number of written items, -1 indicates failure. */
 int writeFileEntryCache(const QString &tscchPath,
                         const QVector<FileEntry> &entries,
                         const WriteOptions &options = WriteOptions(),
@@ -499,125 +498,120 @@ int writeFileEntryCache(const QString &tscchPath,
 } // namespace cacheio
 
 /*
- * 一条缓存记录能不能直接拿来复用。必须满足:
- *   - SHA256 不能是全0:全0 说明当初没算或算失败,拿它做"内容没变"的判断是错的,
- *     会造成"用着旧特征却盖上新时间戳"的永久性错误记录;
- *   - pHash / dHash 都不能是0:全0的记录塞进 BK-tree 会污染检索。
- * 不满足就走重算那条路,重算完正好把坏记录修好。
+ * Can a cache record be reused directly? Must meet:
+ * - SHA256 cannot be all 0: all 0, indicating that it was not calculated or failed to be calculated at the beginning. It is wrong to use it to judge that "the content has not changed".
+ * It will cause a permanent error record of "using old features but stamping new timestamps";
+ * - pHash / dHash cannot be 0: all 0 records inserted into BK-tree will contaminate the search.
+ * If you are not satisfied, just take the path of recalculation. After recalculation, the bad records will be repaired.
  */
 inline bool cacheRecordUsable(const FileEntry &fe)
 {
     char zero[32]{};
-    if (std::memcmp(fe.SHA256, zero, 32) == 0) return false;   // 从没算过 / 截断
+    if (std::memcmp(fe.SHA256, zero, 32) == 0) return false;   // never counted / truncated
     /*
-     * pHash / dHash 单侧为 0 是【合法结果】,不是坏记录。
+     * pHash / dHash If one side is 0, it is a [legal result], not a bad record.
      *
-     * 典型是扫描件/同人本的纯白封面页:整页没有梯度 -> dHash 全 0,
-     * pHash 只剩 DC -> 算出来是 1。以前这里写成 `pHash == 0 || dHash == 0`
-     * 就拒,后果是这类页**每次扫描都被重算**(而且重算完还是 0),
-     * 顺带把缓存判脏 -> 每次都整份重写 tscch。
-     * 实测 G:\Imageset\ame_usagi... 这份缓存有 12 条这种记录
-     * (1410x2024 白页,dHash=0/pHash=1),33MB 的 tscch 因此每扫一次就重写一次,
-     * 表现就是"扫到最后几个文件总要卡一小会"。
+     * Typical is the pure white cover page of the scanned copy/fanfic: no gradient on the entire page -> dHash all 0,
+     * pHash Only DC remains -> calculated to be 1. This type of record is legal and cannot be rejected just because one side is 0.
+     * Otherwise, each scan will be recalculated and the cache will be judged as dirty and the entire cache will be rewritten to tscch.
      *
-     * 只把"两个哈希都是 0"(等于没有任何特征)当成坏记录挡掉。
+     * Only block "both hashes are 0" (equal to no features) as bad records.
      */
     if (fe.pHash == 0 && fe.dHash == 0) return false;
     return true;
 }
 
 /*
- * 扫描参数,DedupWorker/独立cache按钮/训练集cache读取共用。
+ * Scan parameters, DedupWorker/ independent cache button/training set cache read common.
  *
- * 缓存更新策略(只要 reuseCache 或 cache 为真,就会读取同目录的 image_features.tscch):
- *   路径在缓存 && 大小/修改时间都没变  -> 复用,不做任何重活;
- *   大小或修改时间变了                -> 算SHA-256确认:相同则复用,不同则重新计算;
- *   路径不在缓存(新增文件)            -> 计算特征并加入;
- *   缓存里有但目录里已经没有           -> 写回时自动剔除。
- *   缓存里的记录"丢了"、同时新增的文件 SHA-256 和它相同
- *                                    -> 同一个文件只是移位/改名,直接搬特征(见 scanFolders)。
+ * Cache update strategy (as long as reuseCache or cache is true, image_features.tscch in the same directory will be read):
+ * The path remains unchanged in cache && size/modification time -> reused without any heavy work;
+ * The size or modification time has changed -> Confirm by calculating SHA-256: if they are the same, they will be reused, if they are different, they will be recalculated;
+ * The path is not in the cache (new file) -> Calculate features and add them;
+ * It exists in the cache but is no longer in the directory -> Automatically eliminated when writing back.
+ * The record in the cache is "lost", and the newly added file SHA-256 is the same as it
+ * -> The same file is just shifted/renamed, and features are moved directly (see scanFolders).
  */
 struct ScanOptions {
-    bool cache = false;      // 更新/写入 image_features.tscch(同时决定要不要算SHA-256)
-    bool sha256 = false;     // 是否计算SHA-256(cache为true时自动为true)
-    bool thumbnail = false;  // 是否生成缩略图(不写入tscch,只在内存里)
-    bool reuseCache = false; // 允许复用tscch里未发生变化的记录
+    bool cache = false;      // Update/write image_features.tscch (also decide whether to count SHA-256)
+    bool sha256 = false;     // Whether to calculate SHA-256 (when cache is true, it is automatically true)
+    bool thumbnail = false;  // Whether to generate thumbnails (not written to tscch, only in memory)
+    bool reuseCache = false; // Allows reuse of unchanged records in tscch
 
     /*
-     * 是否连"上一层目录"的 tscch 也一起用:
-     *   true  = 去重扫描用。除了本目录/子目录的 tscch,还沿父目录一路查到盘根;
-     *            命中的那份只做部分更新(mergeOnly,只动 F 对应的子目录时间戳)。
-     *   false = "cache image features"按钮 / 训练集。只处理 F 及其子目录的 tscch,
-     *            F 的上级目录不参与 —— 用户按的是这个目录的按钮,不该顺手改它父目录的缓存。
+     * Whether to also use tscch in the "upper level directory":
+     * true = Used for deduplication scanning. In addition to tscch in this directory/subdirectory, the root of the package is also found along the parent directory;
+     * The hit copy is only partially updated (mergeOnly, only the subdirectory timestamp corresponding to F is moved).
+     * false = "cache image features" button / training set. Only process F and tscch in its subdirectories,
+     * The superior directory of F does not participate - the user presses the button of this directory, and the cache of its parent directory should not be changed easily.
      *
-     * 两种模式都【就近写回】:子目录里的 tscch 不是只读复用源,
-     * 某张图的新增/更新落在离它最近的那份缓存里(见 scanFolders 的缓存策略)。
+     * Both modes are [Nearest Write Back]: tscch in the subdirectory is not a read-only reuse source.
+     * The addition/update of a certain picture falls into the cache closest to it (see the cache strategy of scanFolders).
      */
     bool useNestedCaches = false;
 
     /*
-     * false = 只扫每个输入目录的**直属**文件,不进入子目录。
+     * false = Only scan files directly under each input directory, without entering subdirectories.
      *
-     * 由主窗口的 cb_recursive 控制,只作用于"普通目录去重"和"普通内部去重":
-     *   · 半选(InternalDedup::AcrossTopDirs)必须递归 —— 目录级判定要靠顶层子目录;
-     *   · 导入整理 / remove cover / clear file 自己决定,不看这个开关。
+     * Controlled by cb_recursive in the main window, it only works on "normal directory deduplication" and "normal internal deduplication":
+     * · Half selection (InternalDedup::AcrossTopDirs) must be recursive - directory level determination depends on the top-level subdirectory;
+     * · Import and organize / remove cover / clear file Decide for yourself, do not look at this switch.
      */
     bool recursive = true;
 
-    /* 实际是否需要计算SHA-256:显式要求,或者要写cache */
+    /* Do you actually need to calculate the explicit requirement of SHA-256:, or write cache? */
     bool needSHA256() const { return sha256 || cache; }
 
     /*
-     * 写 tscch 失败(几乎都是磁盘满)时的回调。
+     * Callback when writing tscch fails (almost always the disk is full).
      *
-     * 返回 true  = 调用方已经腾出空间,重试写回;
-     * 返回 false = 放弃落盘(特征仍在内存里、.part 也保留,
-     *              下次扫描同一目录会把它并回去)。
+     * Return true = The caller has made room and retry writing back;
+     * Return false = give up the placement (the characteristics are still in the memory, .part is also retained,
+     * The next time the same directory is scanned it will be merged back).
      *
-     * 不设这个回调就是旧行为:只写一条 qWarning,界面上什么都看不到。
-     * clear file 用它实现"连 tscch 都写不下时暂停特征扫描"。
+     * If this callback is not set, only write one qWarning. clear file Use it to achieve "even tscch"
+     * Pause feature scan when no more words can be written".
      */
     std::function<bool(const QString &dir, qint64 needBytes, const QString &error)>
         onCacheWriteFailed;
 
     /*
-     * 写进"未完成扫描标记"里的来源,只用于下次启动的提示文案:
-     *   "cache"  = 缓存按钮 / 训练集缓存更新
-     *   "dedupe" = 去重窗口自己发起的扫描(默认)
+     * The source written in the "Unfinished Scan Mark" is only used for the prompt copy of the next startup:
+     * "cache" = Cache button / training set cache update
+     * "dedupe" = Scan initiated by the deduplication window itself (default)
      */
     QString journalMode = QStringLiteral("dedupe");
 };
 
 /*
- * 扫描一个图片文件,把特征填进FileEntry。读取失败返回false(此时entry被重置)。
- * options 决定要不要做那些“贵”的步骤:
- *   - 只有 options.needSHA256() 为真时才计算SHA-256(不读/不写cache时算它没有意义);
- *   - 只有 options.thumbnail 为真时才生成缩略图;
- *   - pHash / dHash / ORB 这些查重必需的特征总是计算。
- * 任何需要“从文件得到FileEntry”的地方都应该复用这个函数,以保证特征口径一致。
+ * Scan an image file and fill in the characteristics into FileEntry. If the read fails, false is returned (entry is reset at this time).
+ * options Decide whether to do those "expensive" steps:
+ * - SHA-256 is only calculated when options.needSHA256() is true (it makes no sense to count it when cache is not read/written);
+ * - Thumbnails are generated only if options.thumbnail is true;
+ * - pHash / dHash / ORB These features necessary for duplication checking are always calculated.
+ * Any place that needs to "get FileEntry from the file" should reuse this function to ensure that the feature caliber is consistent.
  */
 bool computeFileFeatures(FileEntry &entry, const QString &path,
                          const ScanOptions &options);
 
 /*
- * 递归收集folder下所有支持的图片(剔除image_features.tscch等非图片文件)。
- * regexFilter 匹配的是【文件名去掉后缀之后的部分】(用 completeBaseName),
- * 采用"包含即命中"的部分匹配、忽略大小写;为空表示不过滤。
- * 旧的 -r"..." / -s"..." 用法已经彻底去掉。
+ * Recursively collect all supported images under folder (excluding non-image files such as image_features.tscch).
+ * regexFilter matches [the part of the file name after removing the suffix] (use completeBaseName),
+ * Use partial matching of "include is a hit" and ignore case; empty means no filtering.
  *
- * outCacheDirs:可选。返回"递归范围内已经存在 image_features.tscch 的目录"列表
- * (只统计含匹配图片的目录),用于就近复用缓存。
+ * outCacheDirs: optional. Returns the list of "directories that already exist image_features.tscch within the recursive scope"
+ * (Only directories containing matching images are counted), used for nearby reuse cache.
  *
- * exclude(可选):返回 true 表示这个文件【不要】收集。
- *   给"导入整理"用:二进制阶段已经判定为重复/已安排迁移的文件不必再参与
- *   视觉比较,提前排除可以省掉它们的特征计算(大图 pHash/ORB 很贵),
- *   也让候选列表里的每一张图都是真正需要用户决策的。
- *   注意这是"排除法"而不是显式白名单:调用方只需要提供排除集合。
+ * exclude (optional): Return true to indicate that this file [does not] need to be collected.
+ * For "import sorting": Files that have been determined to be duplicates/scheduled for migration in the binary stage do not need to participate anymore.
+ * Visual comparison, eliminating them in advance can save their feature calculation (large picture pHash/ORB is very expensive),
+ * It also makes every picture in the candidate list truly require user decision-making.
+ * Note that this is an "exclusion method" rather than an explicit whitelist: the caller only needs to provide the exclusion set.
  *
- * recursive:false = 只收 folder 的**直属**文件,不进子目录。
- *   clear file 的"散图"这一侧必须是这个语义:zip 解压出来的图片就在
- *   folder/<子目录>/ 里,递归收集会把它们和散图混在一起(自己比自己),
- *   也会把它们的特征写进文件夹自己的 tscch。
+ * recursive:false = Only the **direct** files of folder will be collected, and no subdirectories will be entered.
+ * The "scattered image" side of clear file must have this semantics: zip The decompressed image is in
+ * In folder/<subdirectory>/, recursive collection will mix them with scatter diagrams (oneself compares oneself),
+ * Also writes their characteristics into the folder's own tscch.
  */
 QStringList collectImageFiles(const QString &folder,
                               const QString &regexFilter = QString(),
@@ -628,15 +622,15 @@ QStringList collectImageFiles(const QString &folder,
 class DedupWorker : public QObject {
     Q_OBJECT
 public:
-    /* 一次缓存更新的统计信息 */
+    /* Cache updated statistics once */
     struct CacheUpdateStats {
-        int total = 0;       // 目录里被处理的图片总数
-        int reused = 0;      // 直接复用旧缓存记录的(含 moved)
-        int recomputed = 0;  // 新增 / 内容变化而重新计算的
+        int total = 0;       // The total number of images processed in the directory
+        int reused = 0;      // Directly reuse old cache records (including moved)
+        int recomputed = 0;  // Newly added/recalculated due to content changes
         /*
-         * 其中"只是移位/改名"的条数:缓存里丢失的那条记录和本次新增的文件
-         * SHA-256 相同,特征直接搬了过来,没有重新解码。
-         * 已经计入 reused(不重复计入 total)。
+         * Among them, the number of "just shifting/renaming": the record lost in the cache and the newly added file this time
+         * SHA-256 is the same, the features are directly moved over without re-decoding.
+         * Already included in reused (not repeatedly included in total).
          */
         int moved = 0;
     };
@@ -645,7 +639,7 @@ public:
     ~DedupWorker();
     std::atomic<int>* currentEpoch;
     int m_epoch;
-    /* 给 QStringList 形式的输入(QString 不带 cache 信息)用的默认值 */
+    /* Default value used for input of the form QStringList (QString without cache information) */
     void setCacheEnabled(bool on) { m_cacheEnabled = on; }
     bool cacheEnabled() const { return m_cacheEnabled; }
     // start scanning folders; returns immediately. emits signals when done/progress.
@@ -661,18 +655,18 @@ public:
     }
 
     /*
-     * 只扫描指定的文件列表(remove cover 用:调用方已经筛好 A/B 对,只缺特征)。
+     * Only scan the specified file list (remove cover is used: the caller has screened A/B pairs, only missing features).
      *
-     * 缓存:读,不写。
+     * Cache: read, not write.
      *
-     * 这批文件确实只是"临时挑出来的一组",但它们就躺在用户的画廊目录里,而那里的
-     * image_features.tscch 早就有现成的 pHash/dHash/ORB(普通去重默认开着 cache)。
-     * 不读的话,封面 + 内容全部重新解码 —— 32MP 一张接近 1 秒,一个几千张的目录
-     * 就是几十分钟,而用户看到的只是"remove cover 卡住了"。
+     * This batch of files is indeed just a "temporarily selected group", but they are lying in the user's gallery directory, and there
+     * image_features.tscch has long been ready-made pHash/dHash/ORB (normal deduplication is enabled by default cache).
+     * If you don't want to read it, the cover + content will all be re-decoded - 32MP, a photo of nearly 1 second, a catalog of thousands of photos
+     * It only takes tens of minutes, but all the user sees is "remove cover is stuck."
      *
-     * 不写:这里只扫整体里的一小撮,"没扫到"绝不等于"磁盘上不存在",写回会把
-     * 没扫到的记录当成过期删掉(mergeOnly 也挡不住语义上的错)。
-     * 复用的判定和 scanFolders 一致:路径命中 + 大小/修改时间都没变 + 记录可用。
+     * Don’t write: Only a small part of the whole is scanned here. “Not scanned” does not mean “does not exist on the disk”. Writing it back will
+     * Records that are not scanned are considered to be expired and deleted (mergeOnly cannot prevent semantic errors).
+     * The reuse judgment is consistent with scanFolders: path hit + size/modification time unchanged + record available.
      */
     void startScanFiles(const QStringList &paths, int epoch)
     {
@@ -694,16 +688,16 @@ public:
                 int reused = 0;
                 int computed = 0;
 
-                /* ---------- 缓存复用:先把"需要哪些路径"整理成两个键 ---------- */
+                /* ---------- Cache reuse: first organize "which paths are needed" into two keys ---------- */
                 /*
-                 * Windows 路径大小写不敏感,而 tscch 里存的是写缓存那一刻的写法,
-                 * 调用方给的路径也可能来自另一处枚举。所以精确键命中不了时,
-                 * 再用小写键兜一次;存进结果时统一用【调用方给的写法】,
-                 * 免得同一张图在列表里出现两种大小写不同的路径。
+                 * The Windows path is not case-sensitive, but tscch stores the writing method at the moment when the cache is written.
+                 * The path given by the caller may also come from another enumeration. So when the precise key cannot be hit,
+                 * Use the lowercase key again; when saving the result, always use [the writing method given by the caller],
+                 * Prevent the same picture from appearing in two paths with different case in the list.
                  */
                 QSet<QString> wantExact;
-                QHash<QString, QString> wantByLower;   // lower -> 调用方写法
-                QSet<qint64> requestedSizes;           // 这批文件的字节数(移位识别用的粗筛)
+                QHash<QString, QString> wantByLower;   // lower -> How to write the calling method
+                QSet<qint64> requestedSizes;           // The number of bytes in this batch of files (coarse filter for shift identification)
                 wantExact.reserve(paths.size());
                 wantByLower.reserve(paths.size());
                 for (const QString &p : paths) {
@@ -713,25 +707,25 @@ public:
                     requestedSizes.insert(QFileInfo(p).size());
                 }
 
-                /* 文件目录 -> 往上第一个存在的 tscch 所在目录("" = 没有) */
+                /* File directory -> the directory where the first existing tscch is located ("" = none) */
                 QHash<QString, QString> cacheDirByFileDir;
-                /* 已载入的缓存:只保留本次真正用得上的记录,大缓存也不会整份驻留 */
+                /* Loaded cache: only the records that are actually used this time are retained, and the entire large cache will not reside */
                 QHash<QString, std::shared_ptr<QHash<QString, FileEntry>>> loadedCaches;
 
                 /*
-                 * ---- 移位识别的索引 ----
-                 * 缓存里记着、但磁盘上已经没有这个路径的记录,按 SHA-256 记下来;
-                 * 本次要算特征的文件里如果有内容完全相同的,直接把记录搬过来。
-                 * 和 scanFolders 里那条规则完全一致:
-                 *   - 只认字节数对得上的记录(移位不改文件大小),省掉无关记录的 stat;
-                 *   - 同一个 SHA 对应多条不同路径 = 有重复文件 -> 不认领
-                 *     (用户去重删掉一份的可能性更大,拿它的记录去认领会造出假记录)。
+                 * ---- Index of shift identification ----
+                 * It is recorded in the cache, but there is no record of this path on the disk. Press SHA-256 to record it;
+                 * If there are identical contents in the files to be calculated this time, just move the records over.
+                 * It is exactly the same as the rule in scanFolders:
+                 * - Only recognize records with the same number of bytes (shifting does not change the file size), omitting irrelevant records stat;
+                 * - The same SHA corresponds to multiple different paths = there are duplicate files -> not claimed
+                 * (It is more likely that the user will delete a copy, and claiming its record will create a false record).
                  */
-                QHash<QByteArray, FileEntry> movedUnique;   // SHA -> 唯一那条丢失记录
-                QHash<QByteArray, QString>   movedShaPath;  // SHA -> 见过的路径(防同一记录重复计数)
-                QHash<QByteArray, int>       movedCounts;   // SHA -> 记录条数
-                QSet<QByteArray>             movedUsed;     // 已经被认领过的
-                QSet<qint64>                 movedSizes;    // 有丢失记录的文件大小
+                QHash<QByteArray, FileEntry> movedUnique;   // SHA -> The only missing record
+                QHash<QByteArray, QString>   movedShaPath;  // SHA -> Seen paths (to prevent repeated counting of the same record)
+                QHash<QByteArray, int>       movedCounts;   // SHA -> Number of records
+                QSet<QByteArray>             movedUsed;     // Already claimed
+                QSet<qint64>                 movedSizes;    // File size with lost records
                 int moved = 0;
 
                 auto findCacheDir = [&](const QString &fileDir) -> QString {
@@ -739,11 +733,11 @@ public:
                     if (hit != cacheDirByFileDir.constEnd()) return hit.value();
 
                     /*
-                     * 一路向上找第一个存在的 tscch,结束时把走过的整条链都记下来
-                     * (不只是起点):同一棵树下成千上万个文件目录,第一次走完就填好了,
-                     * 之后每个文件都只是一次哈希查找,不会每个目录都爬到盘根。
-                     * found 为空表示这条链上一层缓存都没有,同样可以直接记住 ——
-                     * 本次扫描只读不写,中途不会凭空出现新的 tscch。
+                     * Go all the way up to find the first existing tscch. At the end, write down the entire chain you have passed.
+                     * (Not just the starting point): There are thousands of file directories under the same tree, and they are filled in after the first visit.
+                     * After that, each file is just a hash search, and each directory will not be crawled to the root of the disk.
+                     * If found is empty, it means that there is no cache on this chain. You can also remember it directly——
+                     * This scan only reads and does not write, and no new tscch will appear out of thin air during the scan.
                      */
                     QString dir = fileDir;
                     QString found;
@@ -757,7 +751,7 @@ public:
                         const QString up = QDir::cleanPath(
                             QDir::toNativeSeparators(QFileInfo(dir).absolutePath()));
                         if (up.isEmpty() || up.compare(dir, Qt::CaseInsensitive) == 0)
-                            break;      // 到盘根了
+                            break;      // It’s time to take root
                         dir = up;
                     }
                     for (const QString &d : std::as_const(visited))
@@ -776,14 +770,14 @@ public:
                     const QVector<FileEntry> all = cacheio::loadFileEntryCache(
                         cacheio::cacheFilePathForFolder(cacheDir), &err);
                     for (const FileEntry &fe : all) {
-                        if (!cacheRecordUsable(fe)) continue;      // SHA/pHash 坏的不要
+                        if (!cacheRecordUsable(fe)) continue;      // SHA/pHash Don’t want the broken one.
                         const QString key = QDir::cleanPath(
                             QDir::toNativeSeparators(fe.currentPath));
 
-                        /* ---- 移位识别:先把"这一批文件可能用得上的记录"整理出来 ---- */
+                        /* ---- Shift identification: First sort out the "records that may be used in this batch of files" ---- */
                         if (requestedSizes.contains(fe.filesize)) {
                             const QByteArray sha(reinterpret_cast<const char *>(fe.SHA256), 32);
-                            // 同一份记录可能被多个层级的 tscch 各存了一份,只算一条
+                            // The same record may be saved by multiple levels of tscch, and only one record is counted.
                             if (movedShaPath.value(sha) != key) {
                                 ++movedCounts[sha];
                                 movedShaPath.insert(sha, key);
@@ -791,7 +785,7 @@ public:
                             const bool requested = wantExact.contains(key)
                                                    || wantByLower.contains(key.toLower());
                             if (!requested && !QFileInfo::exists(key)) {
-                                // 路径真的没了 -> 是"丢失记录",可以当来源
+                                // The path is really gone -> it is a "lost record", which can be used as the source
                                 if (!movedUnique.contains(sha))
                                     movedUnique.insert(sha, fe);
                                 movedSizes.insert(fe.filesize);
@@ -811,10 +805,10 @@ public:
                 };
 
                 /*
-                 * 先把缓存全部载入(loadCache 内部有 memo),再开始按文件走。
-                 * 否则"丢失记录索引"会随着遍历一个个文件才慢慢长出来,
-                 * 排在前面的文件看不到后面的记录,移位识别就漏了。
-                 * 只多一次目录存在性判断(已经被 memo 吃掉了),不读文件。
+                 * First load all the cache (loadCache has memo inside), and then start pressing files.
+                 * Otherwise, the "lost record index" will slowly grow as each file is traversed.
+                 * The files at the front cannot see the records behind them, and the shift recognition is missed.
+                 * There is only one more directory existence judgment (already eaten by memo), and the file is not read.
                  */
                 for (const QString &p : std::as_const(paths)) {
                     const QFileInfo fi(p);
@@ -842,7 +836,7 @@ public:
                             const FileEntry &ce = hit.value();
                             if (ce.filesize == fi.size()
                                 && ce.modTime == fi.lastModified().toMSecsSinceEpoch()) {
-                                fe = ce;          // 深拷贝(orbDescriptors 会 clone)
+                                fe = ce;          // Deep copy (orbDescriptors will clone)
                                 reusedThis = true;
                             }
                         }
@@ -852,9 +846,9 @@ public:
                         ++reused;
                     } else {
                         /*
-                         * 路径不在缓存里(或者大小/时间变了):先看它是不是"只是被移位了" ——
-                         * 缓存里有一条丢了的记录,内容和它完全相同。
-                         * 只有字节数对得上的文件才算 SHA,常规情况(没有移位)一次都不多读。
+                         * The path is not in the cache (or the size/time has changed): first check if it is "just shifted" -
+                         * There is a lost record in the cache, and the content is exactly the same as it.
+                         * Only files with the same number of bytes are counted as SHA. Under normal circumstances (no shifting), no more reading is required at a time.
                          */
                         bool movedThis = false;
                         if (!movedUnique.isEmpty() && movedSizes.contains(fi.size())) {
@@ -865,14 +859,14 @@ public:
                                 && !movedUsed.contains(sha)) {
                                 const auto it = movedUnique.constFind(sha);
                                 if (it != movedUnique.constEnd()) {
-                                    fe = it.value();          // 深拷贝(orbDescriptors 会 clone)
+                                    fe = it.value();          // Deep copy (orbDescriptors will clone)
                                     std::memcpy(fe.SHA256, sha.constData(), 32);
                                     fe.filesize = fi.size();
                                     fe.modTime  = fi.lastModified().toMSecsSinceEpoch();
                                     movedUsed.insert(sha);
                                     movedThis = true;
                                     ++moved;
-                                    ++reused;   // 和 scanFolders 一致:移位也算"复用"(不重算)
+                                    ++reused;   // Consistent with scanFolders: shifting is also considered "reuse" (no recalculation)
                                 }
                             }
                         }
@@ -885,7 +879,7 @@ public:
                         }
                     }
 
-                    // 路径字段以本次调用为准(缓存里记的是写缓存那一刻的位置)
+                    // The path field is based on this call (the cache records the position at the moment when the cache is written)
                     fe.originalPath    = fi.absoluteFilePath();
                     fe.currentPath     = fe.originalPath;
                     fe.folder          = fi.absolutePath();
@@ -900,10 +894,10 @@ public:
 
                 if (m_cancel.load()) return;
                 /*
-                 * 一律打一行:没有缓存时也打(用到 0 份),这样"为什么这次这么慢"
-                 * 和"缓存到底有没有被用上"在日志里能直接读出来。
+                 * Always print one line: also print when there is no cache (0 copies are used), so "Why is it so slow this time?"
+                 * and "whether the cache is used" can be read directly in the log.
                  */
-                emit logMessage(QString("[%1] 文件列表扫描: %2 个文件(缓存复用 %3 / 重新计算 %4,其中移位复用 %5,用到 %6 份 tscch)")
+                emit logMessage(QString("[%1] File list scan: %2 files (cache reuse %3 / recalculate %4, shift reuse %5, use %6 copies tscch)")
                                     .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"))
                                     .arg(results.size()).arg(reused).arg(computed).arg(moved)
                                     .arg(loadedCaches.size()));
@@ -925,18 +919,18 @@ public:
     {
         try {
             ScanOptions options;
-            // cache 由每个 folder 自己带(见 FolderAndCompareOption::cache),
-            // 这里的 m_cacheEnabled 只是给 QStringList 输入兜底。
+            // cache is brought by each folder (see FolderAndCompareOption::cache),
+            // The m_cacheEnabled here is just for the input of QStringList.
             options.cache     = m_cacheEnabled;
             options.sha256    = m_cacheEnabled;
-            // 缩略图改成懒加载:去重窗口和训练集窗口都只在真的要显示到列表里时才生成
+            // Thumbnails are generated on demand: the deduplication window and the training set window are only generated when the items are actually to be displayed.
             options.thumbnail = false;
             /*
-             * 复用旧记录也跟着 cache 开关走:没勾 cache 就完全无视已有的 tscch,
-             * 老老实实重算一遍(和加这个开关之前的行为一致)。
+             * Reusing old records also follows the cache switch: if cache is not checked, the existing tscch will be completely ignored.
+             * Recalculate it honestly (the same behavior as before adding this switch).
              */
             options.reuseCache = m_cacheEnabled;
-            options.useNestedCaches = true; // 去重扫描:子目录/上一层目录的 tscch 都拿来用
+            options.useNestedCaches = true; // Deduplication scanning: tscch in the subdirectory/upper directory will be used.
 
             const QVector<FileEntry> results = scanFolders(
                 folders, options,
@@ -959,39 +953,38 @@ public:
     }
 
     /*
-     * 核心扫描实现(不依赖QObject,可被任何线程/任何调用方复用)。
+     * Core scanning implementation (does not depend on QObject, can be reused by any thread/any caller).
      *
-     * folders 支持两种形态(用 if constexpr 适配,调用方不用关心):
-     *   - QStringList / QVector<QString>:只有目录名,cache 用 options.cache;
-     *   - QVector<FolderAndCompareOption> 这类结构体:每个目录自带 folder / regexFilter /
-     *     internal / cache(见 MainWindow::on_btn_duplicate_clicked)。
+     * folders supports two forms (adapted with if constexpr, the caller does not need to worry):
+     * - QStringList / QVector<QString>: only the directory name, cache uses options.cache;
+     * - QVector<FolderAndCompareOption> This type of structure: each directory comes with folder / regexFilter /
+     * internal / cache (see MainWindow::on_btn_duplicate_clicked).
      *
-     * 缓存策略(核心,改动很大,务必看清):
-     *   1) 一个文件归"离它最近的、且已经存在的 tscch"管,候选依次是:
-     *        - 文件所在目录、以及它各级上级目录里【已经存在】的 tscch(取最近的一个);
-     *        - 本次扫描目录 F 自己的 tscch(没有也会在开着 cache 时被创建);
-     *        - F 的**任意一级上级目录**的 tscch(从父目录一路查到盘根,见 parentCacheDirs)。
-     *      读取按"从深到浅":深的那份更新,优先信它;深层没有再看浅层。
-     *      **写回也走同一条链,取最近的可写槽** —— 即就近写回:
-     *      某张图的新增/更新只落在离它最近的 tscch 里,F/image_features.tscch
-     *      不再充当整棵子树的汇总缓存。
-     *      (2026-11-20 修正:以前权威模式把子目录的 tscch 当"只读复用源",
-     *       所有记录一律写进 F,按一次 cache image features 就把子缓存全并进顶层。
-     *       子目录缓存被打散成两份,用户明确不要这个语义。)
-     *   2) 每个 tscch 的写回分两种:
-     *        - 权威写入(mergeOnly=false):目录就在 F 之下(含 F 自己),而且本次没有正则筛选。
-     *          这时本次扫描覆盖了它的整个作用域,可以剔除磁盘上已不存在的记录,并更新 savedAt。
-     *        - 只合并(mergeOnly=true):① 有正则筛选(正则排除掉的文件"没扫到"≠"不存在",
-     *          既不能剔除也不能动 savedAt);② 只是 F 的上级目录(只覆盖了它的一部分,
-     *          所以只更新"F 这个顶层子目录"的时间戳,不动整体 savedAt)。
-     *   3) 剔除记录的依据是"文件在磁盘上已经不存在",不是"本次没扫到" —— 这样局部扫描
-     *      永远不会误删别人的记录。
-     *   4) 命中浅层记录、但更近处有可写 tscch 时,记录"下沉"到更近那份,同时从浅层
-     *      drop 掉(见 pushEntry)。顶层 tscch 里历史遗留的子目录记录会随扫描逐步收敛,
-     *      不做一次性批量搬迁 —— 搬错一个就白丢一批特征,而收敛慢一点没有代价。
-     *   5) 文件只是被移位/改名(缓存里那条路没了、别处冒出一个内容完全相同的文件)时,
-     *      特征直接搬过去,不重新解码;同一内容的重复文件不参与(用户去重的可能性更大),
-     *      细节见下面"识别移位/改名"那一段。
+     * Caching strategy (core, big changes, be sure to read clearly):
+     * 1) A file is managed by the "nearest and existing tscch", and the candidates are:
+     * - tscch in the directory where the file is located and [already existing] in its superior directories at all levels (take the latest one);
+     * - This scan directory F owns tscch (if not, it will be created when cache is turned on);
+     * - tscch of **any one-level superior directory** of F (search all the way from the parent directory to the packing root, see parentCacheDirs).
+     * Read "from deep to shallow": the deep update will be trusted first; the deep level will not look at the shallow level.
+     * **Writing back also takes the same chain, taking the nearest writable slot** - that is, writing back to the nearest location:
+     * The addition/update of a certain picture only falls in the nearest tscch, F/image_features.tscch
+     * No longer acts as a summary cache for the entire subtree.
+     * (tscch in the subdirectory is processed as the nearest writeback, and all records are not merged into F to avoid subdirectory caching.
+     * was broken into two parts. )
+     * 2) There are two types of writeback for each tscch:
+     * - Authoritative writing (mergeOnly=false): The directory is under F (including F itself), and there is no regular filtering this time.
+     * At this time, this scan covers its entire scope, can eliminate records that no longer exist on the disk, and update savedAt.
+     * - Only merge (mergeOnly=true): ① There is regular filtering (the files excluded by regular rules are "not scanned" ≠ "do not exist",
+     * savedAt can neither be deleted nor moved); ② It is just the superior directory of F (only part of it is covered,
+     * Therefore, only the timestamp of "F, the top-level subdirectory" is updated, and the overall savedAt) is not moved.
+     * 3) The basis for deleting records is "the file no longer exists on the disk", not "it was not scanned this time" - this is a partial scan
+     * Never delete someone else's records by mistake.
+     * 4) When a shallow record is hit, but there is writable tscch closer, the record "sinks" to the closer one, and at the same time changes from the shallow record
+     * drop is lost (see pushEntry). The historical subdirectory records in the top-level tscch will gradually converge with the scanning.
+     * Do not do a one-time batch migration - if you move the wrong one, you will lose a batch of features in vain, and there is no cost in slower convergence.
+     * 5) When the file is simply moved/renamed (the path in the cache is gone, and a file with exactly the same content appears elsewhere),
+     * Features are directly moved over without re-decoding; duplicate files with the same content are not involved (users are more likely to remove duplicates).
+     * See the "Recognizing Shift/Rename" section below for details.
      */
     static QVector<FileEntry> scanFolders(const auto &folders,
                                           const ScanOptions &options,
@@ -999,45 +992,45 @@ public:
                                           const std::function<bool()> &cancelled = {},
                                           CacheUpdateStats *outStats = nullptr,
                                           /*
-                                           * 可选日志出口。
-                                           * scanFolders 是静态函数(不依赖 QObject),
-                                           * 所以不能自己 emit;调用方(线程入口)把
-                                           * logMessage 包一层传进来,时序探针就能进
-                                           * 用户看得到的日志窗口。
+                                           * Optional log export.
+                                           * scanFolders is a static function (does not depend on QObject),
+                                           * Therefore, you cannot put emit; the caller (thread entry) by yourself
+                                           * logMessage packet is passed in at one level, and the timing probe can enter
+                                           * A log window visible to the user.
                                            */
                                           const std::function<void(const QString&)> &logger = {})
     {
-        /* 把两种输入统一成一种规格 */
+        /* Unify two inputs into one specification */
         struct FolderSpec {
             QString folder;
             QString regexFilter;
             int     internal = static_cast<int>(InternalDedup::All);
             bool    cache = false;
             /*
-             * 可选的"排除谓词"(见 collectImageFiles 的说明)。
-             * 输入结构体里带 fileFilter 成员时才会被取用 —— 普通调用方
-             * (MainWindow 的 FolderAndCompareOption)没有这个成员,行为不变。
+             * Optional "exclude predicate" (see description of collectImageFiles).
+             * It will be used only when the input structure contains the fileFilter member - ordinary caller
+             * (FolderAndCompareOption of MainWindow) Without this member, the behavior is unchanged.
              */
             std::function<bool(const QString&)> fileFilter = {};
             /*
-             * 只读复用 image_features.tscch,不写回(和 cache 分开)。
+             * Read-only multiplexing image_features.tscch, no write back (separate from cache).
              *
-             * 这个开关给"只想拿现成特征、不想动别人缓存"的调用方用;
-             * 导入整理(importdedupe)现在同时开 cache + reuseCache:
-             * 读现成的 pHash/dHash/ORB(不读就得把几万张图重新解码一遍),
-             * 也算完写回(mergeOnly,只覆盖本次候选子集)。
-             * 早先它只读不写,理由是"关窗后文件会被搬走,记录马上指向不存在的路径";
-             * 现在 scanFolders 能靠 SHA-256 把丢了记录的旧路径和新增文件对上
-             * (见"移位复用"),这条理由不成立了。
+             * This switch is for callers who "just want to get ready-made features and don't want to touch other people's cache";
+             * Import finishing (importdedupe) is now open at the same time cache + reuseCache:
+             * Read the ready-made pHash/dHash/ORB (if you don’t read it, you will have to re-decode tens of thousands of pictures),
+             * It also counts as writing back (mergeOnly, only covering this candidate subset).
+             * Earlier, it only read and did not write, because "the file will be moved after closing the window, and the record will immediately point to a non-existent path";
+             * Now scanFolders can rely on SHA-256 to match the old path that has lost its record with the new file.
+             * (See "Shift Multiplexing"), this reason is no longer valid.
              *
-             * 默认 false:普通去重仍然只看 cache(cb_cache)。
+             * By default, normal deduplication of false: still only looks at cache (cb_cache).
              */
             bool    reuseCache = false;
-            /* 见 FileEntry::compareSide(-1 = 不分组) */
+            /* See FileEntry::compareSide (-1 = no grouping) */
             int     compareSide = -1;
-            /* false = 只收直属文件(见 ScanOptions::recursive) */
+            /* false = Only accept direct files (see ScanOptions::recursive) */
             bool    recursive = true;
-            /* 差集:这些子目录里的文件不收(用户把它们作为独立输入目录) */
+            /* Difference set: Files in these subdirectories are not collected (users treat them as independent input directories) */
             QStringList excludeDirs;
         };
         auto toSpec = [&options](const auto &item) -> FolderSpec {
@@ -1073,37 +1066,36 @@ public:
         CacheUpdateStats stats;
         if (outStats) *outStats = stats;
 
-        /* 每个输入目录一个 job */
+        /* One job per input directory */
         struct FolderJob {
             FolderSpec       spec;
-            QString          folder;        // cleanPath 后的绝对路径
+            QString          folder;        // The absolute path after cleanPath
             QStringList      files;
-            QStringList      subCacheDirs;  // 递归范围内已有 tscch 的目录(含 folder 自己)
+            QStringList      subCacheDirs;  // There is already a directory of tscch within the recursive scope (including folder itself)
             /*
-             * folder 的**各级**上级目录里已经有 tscch 的那些(从近到远)。
+             * folder already has those of tscch in the superior directories at all levels (from nearest to far).
              *
-             * 以前只看一层(父目录)。但实际目录结构经常是
-             *   D:/pics/image_features.tscch            <- 只在很上层有一份
-             *   D:/pics/作者A/2024/xxx/*.jpg
-             * 这时扫 D:/pics/作者A/2024 既命中不了自己的 tscch、也命中不了父目录的,
-             * 于是整棵树被当成"没有缓存"全部重算 —— 而那份上层 tscch 里其实
-             * 记着这些文件的全部特征。所以现在一路查到盘根为止。
+             * The actual directory structure is often
+             * D:/pics/image_features.tscch <- There is only one copy in the upper level
+             * D:/pics/ AuthorA/2024/xxx/*.jpg
+             * At this time, scanning D:/pics/ author A/2024 can neither hit his own tscch nor the parent directory.
+             * So the entire tree is recalculated as "no cache". So I checked all the way to the root.
              */
             QStringList      parentCacheDirs;
             bool             hasRegex = false;
-            /* 有排除谓词:文件"没被收集"不等于"不存在",写回缓存只能合并 */
+            /* There is an exclusion predicate: the file "is not collected" does not equal "does not exist", and the write-back cache can only be merged */
             bool             hasFileFilter = false;
             /*
-             * 正则写了但语法不合法。
-             * 这种输入【不能】当成"没有筛选":那样写入会变成权威写入(剔除+更新 savedAt),
-             * 而实际上用户是有筛选意图的。保守做法 = 当成"有筛选":扫描不过滤(别漏图),
-             * 但写回一律只合并、不剔除、不动 savedAt。
+             * The regular expression is written but the syntax is illegal.
+             * This kind of input [cannot] be regarded as "no filtering": then the write will become an authoritative write (eliminate + update savedAt),
+             * In fact, users have filtering intentions. Conservative approach = treat it as "filtered": scan without filtering (don't miss pictures),
+             * However, writeback only merges, does not delete, and does not move savedAt.
              */
             bool             regexInvalid = false;
             QRegularExpression re;
         };
 
-        // ================= 收集阶段:一次遍历拿到图片 + 候选 tscch =================
+        // ================= Collection stage: get the picture + candidate tscch in one traversal =================
         QVector<FolderJob> jobs;
         int totalCount = 0;
 
@@ -1126,10 +1118,10 @@ public:
                     job.hasRegex = true;
                 } else {
                     /*
-                     * 语法不合法:不能静默当成"没有筛选"(那会让写回变成权威写入,
-                     * 剔除记录并更新 savedAt)。这里保守处理:扫描不过滤,
-                     * 但按"有筛选"对待 —— 写回只合并、不剔除、不动 savedAt。
-                     * 正常来说 MainWindow 会先校验并拦下来,这里只是兜底。
+                     * The syntax is illegal: silence cannot be regarded as "no filtering" (that will make writeback become authoritative write,
+                     * Cull the record and update savedAt). Conservative treatment here: scanning without filtering,
+                     * But it is treated as "with filtering" - writing back only merges, does not delete, and does not move savedAt.
+                     * Normally, MainWindow will be checked and blocked first. This is just a cover-up.
                      */
                     job.hasRegex = true;
                     job.regexInvalid = true;
@@ -1140,9 +1132,9 @@ public:
 
             const QString scanFilter = (job.hasRegex && !job.regexInvalid) ? rx : QString();
             /*
-             * 差集:用户把 a 和 a/b 同时作为输入时,a 这一边要把 a/b 子树排除掉
-             * (见 MainWindow 的包含关系处理)。和 fileFilter 一样,这属于"没扫到
-             * ≠ 不存在",写回只能合并不剔除。
+             * Difference set: When the user uses a and a/b as input at the same time, the a side should exclude the a/b subtree.
+             * (See the inclusion relationship processing of MainWindow). Like fileFilter, this is a "not scanned
+             * ≠ does not exist", writeback can only be merged but not eliminated.
              */
             const QStringList excludedDirs = job.spec.excludeDirs;
             job.hasFileFilter = static_cast<bool>(job.spec.fileFilter)
@@ -1163,11 +1155,11 @@ public:
 
             if (options.useNestedCaches) {
                 /*
-                 * 向上逐级找 tscch,一直到盘根(不再只看一层)。
+                 * Go up level by level to find tscch, all the way to the packing (no longer just looking at one layer).
                  *
-                 * 只把"真的存在 tscch"的目录记下来 —— 不存在的上级目录加进槽位没有意义,
-                 * 还会让"写入策略"那段无缘无故多出一堆 mergeOnly 的槽。
-                 * 上限 256 层纯粹是防御(真到极限也会先被盘符/盘根条件打断)。
+                 * Only write down the directory "tscch really exists" - there is no point in adding a non-existent upper-level directory to the slot.
+                 * It will also add a bunch of mergeOnly slots to the "Write Strategy" section for no reason.
+                 * The upper limit of 256 layers is purely for defense (if it reaches the limit, it will be interrupted by drive letter/packing conditions first).
                  */
                 QString dir = QDir::cleanPath(
                     QDir::toNativeSeparators(QFileInfo(job.folder).absolutePath()));
@@ -1178,7 +1170,7 @@ public:
                     const QString up = QDir::cleanPath(
                         QDir::toNativeSeparators(QFileInfo(dir).absolutePath()));
                     if (up.isEmpty() || up.compare(dir, Qt::CaseInsensitive) == 0)
-                        break;      // 到盘根了
+                        break;      // It’s time to take root
                     dir = up;
                 }
             }
@@ -1194,7 +1186,7 @@ public:
             progress(std::min(done, total), total);
         };
 
-        // ================= 扫描阶段:逐目录处理 =================
+        // ================= Scanning phase: directory-by-directory processing =================
         for (int jobIndex = 0; jobIndex < jobs.size(); ++jobIndex) {
             if (isCancelled()) break;
 
@@ -1202,12 +1194,12 @@ public:
             if (job.files.isEmpty()) continue;
 
             /*
-             * 计时探针:用户反馈"扫到最后几个文件总要卡一小会",而缓存本身是完整的
-             * (1042 张图 0 条缺失)。卡顿只可能来自三处,这里分别计时,下次日志里
-             * 直接能看出是哪一处:
-             *   · 补算 SHA(大小/时间戳变了的那几个)
-             *   · 重算特征(解码最慢,逐文件记最慢的那一个)
-             *   · 收尾写回(整份 tscch 读出来合并再原子重写,33MB 量级)
+             * Timing probe: User feedback "It always takes a while to scan the last few files", but the cache itself is complete.
+             * (1042 pictures with 0 missing items). Stuttering can only come from three places, here are the times, and the next time in the log
+             * You can directly see where it is:
+             * · Complement SHA (the ones whose size/timestamp has changed)
+             * · Recalculation feature (the one with the slowest decoding and the slowest file-by-file recording)
+             * · Final write-back (the entire tscch is read out, merged and rewritten atomically, 33MB magnitude)
              */
             QElapsedTimer jobTimer;
             jobTimer.start();
@@ -1220,23 +1212,22 @@ public:
             ScanOptions jobOptions = options;
             jobOptions.cache      = job.spec.cache;
             /*
-             * 要写缓存就必须算 SHA-256;同时保留调用方显式要求的(例如 cache 按钮的 doSHA256)。
+             * To write to the cache, SHA-256 must be counted; while retaining the ones explicitly requested by the caller (such as doSHA256 for the cache button).
              *
-             * 另外:半选目录(AcrossTopDirs = 文件夹去重)**无条件**算 SHA-256。
-             * 那个模式的承诺就是"B 里和 A 二进制或像素重复的图自动移除",
-             * 而"二进制重复"完全靠 SHA256 判断(`FileEntry::sameContentAs`)。
-             * 以前 SHA 只跟着 cache 开关走,用户没勾 cache 时 SHA 全 0,
-             * 于是字节级去重一个都不会发生 —— 看起来像"自动去重没生效"。
-             * 代价几乎为零:computeFileFeatures 早把整个文件读进内存了,
-             * SHA 直接从这块内存算,不额外读盘。
+             * In addition: half-selected directory (AcrossTopDirs = folder deduplication) **unconditionally** calculates SHA-256.
+             * The promise of that mode is "automatic removal of binary or pixel duplicate images in B and A",
+             * The "binary duplication" is completely determined by SHA256 (`FileEntry::sameContentAs`).
+             * You cannot just follow the cache switch: when the user does not check cache, SHA is all 0, byte-level deduplication
+             * None will happen. computeFileFeatures has read the entire file into memory, SHA directly
+             * Calculation is performed from this memory without additional disk reading.
              *
-             * 注意:这只影响"算不算",不影响"写不写" —— 落盘仍然只看 jobOptions.cache。
+             * Note: This only affects "whether it counts", not "whether it is written or not" - the placement still only looks at jobOptions.cache.
              */
             jobOptions.sha256     = options.sha256 || job.spec.cache
                                     || job.spec.internal == int(InternalDedup::AcrossTopDirs);
             /*
-             * 复用旧记录:全局开关(options.reuseCache)或者这个目录自己的 cache 开关,
-             * 再加上第三种情况 —— 目录只要求"只读复用"(导入整理)。
+             * Reuse old records: global switch (options.reuseCache) or this directory's own cache switch,
+             * Plus the third situation - the directory only requires "read-only reuse" (import and sorting).
              */
             jobOptions.reuseCache = options.reuseCache || job.spec.cache
                                     || job.spec.reuseCache;
@@ -1244,38 +1235,38 @@ public:
             const bool useExistingCache = jobOptions.reuseCache || jobOptions.cache;
             const bool needThumb = jobOptions.thumbnail;
 
-            /* 一个 tscch 就是一个"槽" */
+            /* A tscch is a "slot" */
             struct CacheSlot {
                 QString dir;
                 bool    exists = false;
                 bool    writable = false;
                 bool    mergeOnly = false;
-                bool    dirty = false;      // 有记录被重算/时间戳变了
-                bool    unreadable = false; // 文件在但读不出来 -> 绝不能覆盖它
+                bool    dirty = false;      // A record has been recalculated/the timestamp has changed
+                bool    unreadable = false; // File exists but cannot be read -> must not overwrite it
                 QString touchSubDir;
                 quint64 touchSubDirMtime = 0;
                 QHash<QString, FileEntry> byPath;
                 QVector<FileEntry> out;
                 /*
-                 * 本槽里被"移位"消费掉的旧记录(文件已经不在这个路径上,
-                 * 特征被搬到新位置了)。写回时无条件删除,见 WriteOptions::dropPaths。
+                 * The old records consumed by "shifting" in this slot (the file is no longer on this path,
+                 * Features have been moved to new locations). Unconditionally deleted when writing back, see WriteOptions::dropPaths.
                  */
                 QSet<QString> dropPaths;
                 int reused = 0;
                 int recomputed = 0;
-                /* 写回失败:.part 要保留,否则这些刚算出来的特征就白算了 */
+                /* Writeback failed: .part needs to be retained, otherwise these newly calculated features will be in vain. */
                 bool writeFailed = false;
                 /*
-                 * 边算边存的追加日志(见 cacheio::PartialCacheLog)。
-                 * 用 shared_ptr:QVector 扩容会搬元素,而 QFile 不可拷贝。
-                 * 只有"本 job 的目录或它下面"的可写槽才开 —— 上一层目录只是部分更新,
-                 * 在那儿留 .part 意义不大,还会把 .part 撒得到处都是。
+                 * Additional logs saved while calculating (see cacheio::PartialCacheLog).
+                 * Expanding with shared_ptr:QVector will move elements, but QFile cannot be copied.
+                 * Only the writable slot of "this job directory or below it" is open - the upper directory is only partially updated,
+                 * Leaving .part there doesn't make much sense, and it will scatter .part everywhere.
                  */
                 std::shared_ptr<cacheio::PartialCacheLog> part;
             };
 
             QVector<CacheSlot> cacheSlots;
-            /* 目录(统一小写,Windows 路径大小写不敏感)-> 槽下标 */
+            /* Directory (uniformly lowercase, Windows path is case-insensitive) -> Slot subscript */
             QHash<QString, int> slotByDir;
 
             auto addSlot = [&](const QString &dir, bool exists, bool writable) -> int {
@@ -1298,9 +1289,9 @@ public:
             };
 
             /*
-             * 本目录:即使还没有 tscch 也占一个槽(开着 cache 时我们会创建它)。
-             * 就近写回之后,它只负责两批文件:F 的直属文件,以及"从文件所在目录
-             * 一直到 F 之间一个已存在 tscch 都没有"的那些子目录文件。
+             * This directory: occupies a slot even if there is no tscch yet (we will create it when cache is turned on).
+             * After writing back to the nearest location, it is only responsible for two batches of files: the direct files of F, and the "directory of files from
+             * There is already a subdirectory file between F and tscch.
              */
             const int localSlot = addSlot(job.folder,
                                           QFileInfo::exists(cacheio::cacheFilePathForFolder(job.folder)),
@@ -1308,15 +1299,15 @@ public:
 
             if (jobOptions.useNestedCaches && useExistingCache) {
                 for (const QString &d : std::as_const(job.subCacheDirs)) {
-                    // 本目录已经作为 localSlot 加过了,这里不能再用 writable=true 覆盖它
-                    // (那样会在 cache 关掉的时候也去写)
+                    // This directory has been added as localSlot, and it cannot be overwritten here with writable=true.
+                    // (That will also write when cache is turned off)
                     if (QDir::cleanPath(d).compare(job.folder, Qt::CaseInsensitive) == 0)
                         continue;
                     /*
-                     * 可写性跟着 cache 开关走,不能写死 true:
-                     * 只读复用(reuseCache-only)的调用方,本地槽必须不可写;
-                     * 子目录的槽若一律可写,名义上的"只读"照样会改掉别人的缓存。
-                     * 导入整理现在 cache=true,所以它的槽是可写的(mergeOnly)。
+                     * The writability depends on the cache switch. true: cannot be written to death.
+                     * For the caller of read-only multiplexing (reuseCache-only), the local slot must not be writable;
+                     * If all subdirectory slots are writable, the nominal "read-only" will still change other people's caches.
+                     * The import collation now has cache=true, so its slot is writable (mergeOnly).
                      */
                     addSlot(d, true, jobOptions.cache);
                 }
@@ -1326,15 +1317,14 @@ public:
                 }
             } else if (jobOptions.cache) {
                 /*
-                 * 权威模式("cache image features"按钮 / 训练集):同样是就近写回。
+                 * Authoritative mode ("cache image features" button / training set): the same is written back nearby.
                  *
-                 * 子目录里早就躺着自己的 tscch(按作者/年份分开缓存过)时,那些记录
-                 * 属于那个目录的作用域,本次递归扫描也完整覆盖了它们 —— 所以那个槽
-                 * 既可读也可写,和 useNestedCaches 模式一致。
+                 * When tscch (separately cached by author/year) has been lying in the subdirectory, those records
+                 * belong to the scope of that directory, this recursive scan also completely covers them - so that slot
+                 * It can be both read and written, consistent with useNestedCaches mode.
                  *
-                 * 以前这里写死 writable=false(只读复用源),结果 F 的 tscch 成了
-                 * 整棵子树的汇总文件:按一次按钮就把所有子缓存并进顶层,子目录那份
-                 * 变成"死副本",下次改图两边各写一份、互不同步。
+                 * The subdirectory tscch must be writable; if read-only multiplexing, all records will be written into F,
+                 * The copy of the subdirectory becomes a dead copy. Next time the picture is changed, one copy will be written on both sides and will be out of sync with each other.
                  */
                 for (const QString &d : std::as_const(job.subCacheDirs)) {
                     if (QDir::cleanPath(d).compare(job.folder, Qt::CaseInsensitive) == 0)
@@ -1343,12 +1333,12 @@ public:
                 }
             }
 
-            // 读入各槽已有的记录
+            // Read existing records in each slot
             if (useExistingCache) {
                 /*
-                 * 先处理上次没跑完留下的 .part:里面是已经算好的特征,
-                 * 并回 tscch 之后这一轮就能直接复用,不用重算(见需求:"不要浪费")。
-                 * 必须在"读入已有记录"之前做,否则这一轮读到的 byPath 里没有它们。
+                 * First process the .part: that was left over from the last run. It contains the calculated features.
+                 * After returning it to tscch, it can be directly reused in this round without recalculation (see requirements: "Don't waste").
+                 * This must be done before "reading existing records", otherwise there will be no byPath read in this round.
                  */
                 for (CacheSlot &s : cacheSlots) {
                     if (!s.writable) continue;
@@ -1362,10 +1352,10 @@ public:
                                    << s.dir << err;
                     } else {
                         /*
-                         * 合并会把 tscch 创建出来(原来可能只有 .part)。
-                         * 必须同步更新 exists —— slotChainFor() 只把 exists 的槽
-                         * 放进查找链,不更新的话这一轮照样找不到刚并进去的记录,
-                         * 于是又把它们全部重算一遍,"不浪费"就落空了。
+                         * The merge will create tscch (previously there might have only been .part).
+                         * exists must be updated synchronously - slotChainFor() only changes the slot of exists
+                         * Put it in the search chain. If you don't update it, you still can't find the record you just merged in this round.
+                         * So I recalculated them all again, and "no waste" came to nothing.
                          */
                         s.exists = QFileInfo::exists(tscchPath);
                         qDebug() << "[scanFolders] merged leftover partial cache" << s.dir
@@ -1381,7 +1371,7 @@ public:
                         cacheio::loadFileEntryCache(cacheio::cacheFilePathForFolder(s.dir),
                                                     &err, &meta);
                     if (!meta.readable) {
-                        // 读不出来:记为"不可用",后面也不会去写它(写回时会拒绝覆盖)
+                        // Unable to read: recorded as "unavailable", it will not be written later (overwriting will be refused when writing back)
                         s.unreadable = true;
                         qWarning() << "[scanFolders] cache unreadable (will not be overwritten):"
                                    << s.dir << err;
@@ -1397,23 +1387,23 @@ public:
                 }
             }
 
-            // 写回策略
+            // Write back strategy
             for (int si = 0; si < cacheSlots.size(); ++si) {
                 CacheSlot &s = cacheSlots[si];
-                if (!s.writable) continue;   // 只读复用源不参与写回策略
+                if (!s.writable) continue;   // Read-only reuse sources do not participate in the writeback strategy
                 if (dedup::isUnderOrEqual(s.dir, job.folder)) {
-                    // F 自己或 F 之下的子目录:本次递归扫描覆盖了它的整个作用域
-                    // 有正则筛选或有排除谓词时只能合并,不能剔除/改时间 ——
-                    // "没被收集"不等于"磁盘上不存在"(被筛掉的文件照旧在磁盘上)。
+                    // F itself or a subdirectory under F: this recursive scan covers its entire scope
+                    // When there is regular filtering or exclusion predicates, it can only be merged, but cannot be eliminated/changed -
+                    // "Not collected" does not mean "does not exist on the disk" (the filtered files are still on the disk).
                     s.mergeOnly = job.hasRegex || job.hasFileFilter;
                 } else {
                     /*
-                     * F 的上级目录:只覆盖了它的一部分
+                     * F's parent directory: only part of it is covered
                      *
-                     * touchSubDir 必须是"job.folder 相对 s.dir 的第一级子目录名",
-                     * 不能简单取 job.folder 的叶子名 —— 以前只回看一层,
-                     * 两者刚好相等;现在允许查到盘根,扫 D:/a/b/c 时
-                     * D:/ 那份 tscch 里的键应该是 "a",写成 "c" 就永远对不上了。
+                     * touchSubDir must be "the first-level subdirectory name of job.folder relative to s.dir",
+                     * The leaf name of job.folder cannot be simply taken: when the packing is allowed to be found,
+                     * When scanning D:/a/b/c, the key in the tscch copy of D:/ should be "a",
+                     * Writing "c" will never be correct.
                      */
                     s.mergeOnly = true;
                     const QString rel = QDir(s.dir).relativeFilePath(job.folder);
@@ -1427,18 +1417,18 @@ public:
                 }
             }
 
-            /* ---- 边算边存:每算完 kFlushEveryImages 张就把 .part 刷到磁盘 ---- */
+            /* ---- Save while calculating: After each kFlushEveryImages is calculated, .part will be flushed to the disk ---- */
             constexpr int kFlushEveryImages = 128;
             int pendingPartAppends = 0;
             QStringList journalParts;
             const qint64 journalStartedAt = QDateTime::currentMSecsSinceEpoch();
 
             /*
-             * 给本 job 里"本目录及以下"的可写槽开一份 .part。
+             * Create a copy of .part for the writable slot of "this directory and below" in job.
              *
-             * 为什么只开这些:上一层目录(盘根附近那份 tscch)只是部分更新,
-             * 在那儿留 .part 会把文件撒得到处都是,收益却很小 ——
-             * 绝大多数新算出来的记录都落在 job.folder 这一层。
+             * Why only open these: The upper directory (the one near the root of the package tscch) is only partially updated.
+             * Leaving .part there will scatter the file everywhere for little gain -
+             * Most of the newly calculated records fall into the job.folder layer.
              */
             for (CacheSlot &s : cacheSlots) {
                 if (!s.writable || s.unreadable) continue;
@@ -1454,7 +1444,7 @@ public:
                     qWarning() << "[scanFolders] cannot open partial cache log:" << s.dir << err;
             }
 
-            /* 把 .part 刷到磁盘,并更新"上次没跑完"的标记 */
+            /* Flash .part to the disk and update the "last run not completed" mark */
             auto flushPartialCaches = [&](int doneNow) {
                 for (CacheSlot &s : cacheSlots) {
                     if (!s.part) continue;
@@ -1473,12 +1463,11 @@ public:
             };
 
             /*
-             * 一个文件目录能用的缓存槽,按"从深到浅"排好。
+             * The cache slots available for a file directory are arranged "from deep to shallow".
              *
-             * 以前是每个文件遍历全部槽 + isUnderOrEqual;槽一多(按作者分开缓存的
-             * 目录动辄几百个)就是 O(文件数 x 槽数) 次 cleanPath,光路径比较就能
-             * 把扫描拖住。这里改成从文件目录沿父目录往上走、每层查一次哈希,
-             * 同一个目录只算一次(目录数远小于文件数)。
+             * If each file traverses all slots + isUnderOrEqual, one more slot is
+             * O (number of files x number of slots) times cleanPath, path comparison will stall the scan. Here from the file directory
+             * Go up the parent directory and check the hash once at each level. The same directory is only counted once.
              */
             QHash<QString, QVector<int>> slotChainCache;
             auto slotChainFor = [&](const QString &fileDir) -> QVector<int> {
@@ -1497,7 +1486,7 @@ public:
                     const QString up = QDir::cleanPath(
                         QDir::toNativeSeparators(QFileInfo(dir).absolutePath()));
                     if (up.isEmpty() || up.compare(dir, Qt::CaseInsensitive) == 0)
-                        break;      // 到盘根了
+                        break;      // It’s time to take root
                     dir = up;
                 }
                 slotChainCache.insert(fileDir, chain);
@@ -1505,10 +1494,10 @@ public:
             };
 
             /*
-             * 一个文件在哪个槽里有记录。
-             * 从深到浅找【第一个真的有这条路径的】槽:深的那份缓存更新,优先信它;
-             * 深层没有的时候再看浅层 —— 子目录后来新建了一份 tscch
-             * (只写了它自己扫到的几张)之后,上层 tscch 里明明有的记录也还能用上。
+             * The slot in which a file is recorded.
+             * Find the [first slot that really has this path] from deep to shallow: the deeper cache update, trust it first;
+             * When there is no deep layer, look at the shallow layer - a new subdirectory was created later, tscch
+             * (It only wrote a few pictures it scanned) After that, the records in the upper layer tscch can still be used.
              */
             struct RecordHit {
                 int slot = -1;
@@ -1525,8 +1514,8 @@ public:
             };
 
             struct HashCandidate {
-                int readSlot = -1;      // 记录来自哪个槽
-                int writeSlot = -1;     // 记录最终写到哪个槽(-1 = 只进结果,不落盘)
+                int readSlot = -1;      // Which slot the record comes from
+                int writeSlot = -1;     // Record which slot was finally written to (-1 = only enter the result, do not write to the disk)
                 QString path;
                 FileEntry cached;
             };
@@ -1534,7 +1523,7 @@ public:
                 int writeSlot = -1;
                 QString path;
                 qint64 size = 0;
-                bool resolved = false;  // 已经被"移位复用"认领,不用再算
+                bool resolved = false;  // It has been claimed by "shift multiplexing" and does not need to be counted again.
             };
             QVector<HashCandidate> hashCandidates;
             QVector<RecomputeItem> recomputeList;
@@ -1543,25 +1532,23 @@ public:
             int jobRecomputed = 0;
             int jobMoved = 0;
             /*
-             * 没有归到任何缓存槽的文件(典型情况:没勾 cache 时压根没有可写的槽)。
-             * 这些文件算完特征必须直接进总结果 —— 之前忘了收,导致"不勾 cache 时
-             * 扫到的图片数是对的,但一个候选重复对都没有"。
+             * Files that are not assigned to any cache slot (typical situation: when cache is not checked, there is no writable slot at all).
+             * After calculating the characteristics of these files, they must be directly entered into the total results - I forgot to collect them before, resulting in "cache is not checked"
+             * The number of scanned pictures is correct, but there is not a single candidate duplicate pair."
              */
             QVector<FileEntry> noCacheOut;
 
             /*
-             * 记录最终写进哪个槽:**就近** —— 沿文件所在目录往上,取第一个
-             * "存在 + 可写 + 读得出来"的 tscch。
+             * The record is finally written into which slot: **Nearest** - go up the directory where the file is located, take the first one
+             * "Exists + Writable + Readable" tscch.
              *
-             * 读和写用同一条链(见 findCachedRecord),所以:
-             *   - 文件在 F/a 下、F/a 有自己的 tscch -> 写 F/a 那份;
-             *   - 文件直属 F、F 有 tscch            -> 写 F 那份;
-             *   - 整条链上一个可写槽都没有           -> -1,结果只进内存。
+             * The same chain is used for reading and writing (see findCachedRecord), so:
+             * - The file is under F/a, F/a has its own tscch -> write F/a;
+             * - The files directly belong to F, F and tscch -> write F;
+             * - There is no writable slot in the entire chain -> -1, the result is only entered into the memory.
              *
-             * 为什么不再"哪条记录给的就写回哪个槽":顶层 tscch 里往往留着很早
-             * 以前合进去的子目录记录,按"谁给写谁"就会一直续在顶层,子目录那份
-             * 永远补不齐 —— 那正是"一次 cache image features 就把所有子缓存并到
-             * 顶层"的成因。
+             * If you don't click "Write back to which slot the record is given": there may be records in the top level tscch that were merged earlier.
+             * Subdirectory records will always be continued at the top level by clicking "Whoever writes them", and the subdirectory records will never be filled up.
              */
             auto nearestWritableSlotFor = [&](const QString &fileDir) -> int {
                 for (int si : slotChainFor(fileDir)) {
@@ -1571,10 +1558,10 @@ public:
                 return -1;
             };
             auto writeSlotFor = [&](const QString &fileDir) -> int {
-                /* 注意别用 near 当变量名:windows.h 里那个 16 位时代的 near 宏会把它吃掉 */
+                /* Be careful not to use near as the variable name: the 16-bit era near macro in windows.h will eat it up. */
                 const int nearestSlot = nearestWritableSlotFor(fileDir);
                 if (nearestSlot >= 0) return nearestSlot;
-                /* 链上没有已存在的槽:退回本目录(开着 cache 时会被创建) */
+                /* There is no existing slot in the chain: return to this directory (will be created when cache is turned on) */
                 if (localSlot >= 0 && cacheSlots[localSlot].writable
                     && !cacheSlots[localSlot].unreadable)
                     return localSlot;
@@ -1589,9 +1576,9 @@ public:
                 CacheSlot &dst = cacheSlots[writeSlot];
                 const QString key = QDir::cleanPath(fe.currentPath);
                 /*
-                 * 本槽里已经有一条一模一样的记录时不要置脏:每按一次按钮都会
-                 * 把整棵树过一遍,不加这个判断就是每次都重写全部 tscch
-                 * (一个几百个子目录的数据集能写几十 GB)。
+                 * Do not clear it when there is already an identical record in this slot: every time you press the button
+                 * Go through the entire tree. If you don't add this judgment, you will rewrite all tscch every time.
+                 * (A data set with hundreds of subdirectories can write dozens of GB).
                  */
                 const auto existing = dst.byPath.constFind(key);
                 const bool sameAsStored =
@@ -1602,12 +1589,12 @@ public:
                 if (!sameAsStored) dst.dirty = true;
 
                 /*
-                 * 下沉:记录原本读自更浅的槽(典型是 F 的 tscch 里那批历史残留),
-                 * 现在写进了更近的一份 —— 浅层那份要删掉,否则同一张图在两份缓存里
-                 * 各存一套,改一次图只更新一边,另一边永远停在旧时间戳。
+                 * Sinking: The record was originally read from a shallower groove (typically the batch of historical residues in tscch of F),
+                 * Now a more recent copy is written - the shallower copy needs to be deleted, otherwise the same picture will be in two caches.
+                 * Save one set for each. Once the picture is changed, only one side will be updated, and the other side will always stay at the old timestamp.
                  *
-                 * 只在"目标确实位于源之下、且源本身可写"时删:源不可写说明它是
-                 * 别人/只读的缓存,不归本次扫描负责。
+                 * Only delete if "the target is indeed under the source and the source itself is writable": the source is not writable indicating that it is
+                 * Others/read-only caches are not responsible for this scan.
                  */
                 if (recordSlot >= 0 && recordSlot != writeSlot) {
                     CacheSlot &src = cacheSlots[recordSlot];
@@ -1620,14 +1607,14 @@ public:
             };
 
             /*
-             * 老缓存兼容(一次性):这个版本之前的 webp 质量估计是坏的(关键帧位
-             * 判反 + 读错偏移),所有有损 webp 在缓存里存的是 -1,界面于是统一
-             * 显示兜底的 60。命中缓存复用路径时补算一次,并把槽标记为脏;写回
-             * 之后 quality 变成正数,下次就不会再进这里。
+             * Old cache compatibility (one-time): The quality of webp before this version is estimated to be bad (key frame bit
+             * Negative judgment + read error offset), all lossy webp are stored in the cache as -1, and the interface is unified
+             * Showing a pocketful of 60. Compute once when the cache reuse path is hit, and mark the slot as dirty; write back
+             * After that, quality becomes a positive number, and you will not enter here again next time.
              *
-             * 只读前 1MB:VP8 chunk 通常紧跟文件头;真被巨大的 EXIF/XMP 推到
-             * 后面(或文件本身更大),再退回整文件读取。这些是扫描的快速路径,
-             * 不能无条件 readAll。
+             * Read only before 1MB:VP8 chunk usually follows the file header; really pushed by the huge EXIF/XMP
+             * Later (or the file itself is larger), return to reading the entire file. These are the fast paths for scanning,
+             * Cannot unconditionally readAll.
              */
             auto upgradeWebpQuality = [&](FileEntry &fe, int writeSlot) {
                 if (fe.format.compare(QLatin1String("webp"), Qt::CaseInsensitive) != 0)
@@ -1653,7 +1640,7 @@ public:
             };
 
 
-            // ---- 第一趟:便宜判断(路径在不在缓存里、大小、修改时间) ----
+            // ---- First trip: cheap judgment (whether the path is in the cache, size, modification time) ----
             for (const QString &filePath : std::as_const(job.files)) {
                 if (isCancelled()) break;
 
@@ -1663,14 +1650,14 @@ public:
                 const qint64 mtime = fi.lastModified().toMSecsSinceEpoch();
 
                 const RecordHit hit = findCachedRecord(QDir::cleanPath(fi.absolutePath()), key);
-                /* 写回槽只看"文件住在哪",和从哪份缓存读到无关 —— 见 writeSlotFor */
+                /* The writeback slot only looks at "where the file lives" and has nothing to do with which cache it is read from - see writeSlotFor */
                 const int writeSlot = writeSlotFor(QDir::cleanPath(fi.absolutePath()));
                 bool classified = false;
 
                 if (hit.slot >= 0 && hit.entry && cacheRecordUsable(*hit.entry)) {
                     const FileEntry &ce = *hit.entry;
                     if (ce.filesize == size && ce.modTime == mtime) {
-                        // 快速路径:大小和时间都没变,直接复用
+                        // Fast path: size and time remain unchanged, reused directly
                         FileEntry fe = ce;
                         fe.originalPath    = fi.absoluteFilePath();
                         fe.currentPath     = fe.originalPath;
@@ -1691,7 +1678,7 @@ public:
                         reportProgress();
                         classified = true;
                     } else if (ce.filesize == size) {
-                        // 大小一样但时间变了:需要 SHA-256 确认
+                        // The size is the same but the time has changed: SHA-256 confirmation is required
                         HashCandidate hc;
                         hc.readSlot  = hit.slot;
                         hc.writeSlot = writeSlot;
@@ -1707,24 +1694,24 @@ public:
             }
 
             /*
-             * ---- 第二趟之一:识别"移位/改名"(缓存里丢的记录 <-> 本次新增的文件) ----
+             * ---- Second pass one: Identify "shift/rename" (records lost in cache <-> files added this time) ----
              *
-             * 缓存里还记着、但磁盘上已经没有这个路径的记录 = "丢失";
-             * 本次扫到、但缓存里没有这个路径的文件 = "新增"。
-             * 两批文件 SHA-256 相同 = 同一个文件只是换了位置,特征(pHash/dHash/ORB)
-             * 完全可以直接搬过来 —— 一张 32MP 的图解码就要几百毫秒,
-             * 搬一条记录是零成本。
+             * There is still a record of this path in the cache, but there is no record of this path on the disk = "lost";
+             * The file with this path found this time but not in the cache = "New".
+             * Two batches of files SHA-256 are the same = the same file just changed the location, characteristics (pHash/dHash/ORB)
+             * It can be moved directly - it takes hundreds of milliseconds to decode a 32MP image.
+             * Moving a record costs zero.
              *
-             * 三条约束把风险压住:
-             *   1) 只认【唯一】的 SHA:同一个 SHA 在缓存里出现多次(重复文件)时
-             *      一律不做移位复用。这种情况更可能是用户去重时删掉了其中一份,
-             *      拿它的记录去认领新文件,等于凭空造出一条"这个文件早就缓存过"的
-             *      假记录 —— 用户明确要求按"删了重复文件"处理;
-             *   2) 只给"字节数对得上"的记录做存在性检查:移位不会改文件大小,
-             *      这一条能挡掉绝大多数无关记录,否则上层 tscch 几万条记录
-             *      要 stat 几万次;
-             *   3) 只给"字节数对得上丢失记录"的新文件算 SHA:缓存里一条都没丢时
-             *      完全不产生额外 I/O —— 常规的重复扫描(没有增删)一次也不多读。
+             * Three constraints suppress risks:
+             * 1) Only recognize the [unique] SHA: when the same SHA appears multiple times (duplicate files) in the cache
+             * Shift multiplexing is never performed. In this case, it is more likely that the user deleted one of the copies during deduplication.
+             * Using its records to claim new files is equivalent to creating a "this file has already been cached" out of thin air.
+             * Fake record - the user explicitly requested to be processed by "Delete Duplicate Files";
+             * 2) Only perform existence checks on records with "matching byte numbers": shifting will not change the file size.
+             * This one can block the vast majority of irrelevant records, otherwise the upper layer tscch will have tens of thousands of records
+             * Request stat tens of thousands of times;
+             * 3) Only new files with "number of bytes matching the lost records" are counted. SHA: does not lose any data in the cache.
+             * No additional I/O is generated at all - regular repeated scanning (no additions and deletions) does not read more than once.
              */
             struct MovedSource {
                 int slot = -1;
@@ -1742,7 +1729,7 @@ public:
                     int slot = -1;
                     QString path;
                     const FileEntry *rec = nullptr;
-                    bool multiPath = false;   // 同一 SHA 对应多条不同路径 = 有重复文件
+                    bool multiPath = false;   // The same SHA corresponds to multiple different paths = there are duplicate files
                 };
                 QHash<QByteArray, ShaGroup> shaGroups;
                 for (int si = 0; si < cacheSlots.size(); ++si) {
@@ -1751,7 +1738,7 @@ public:
                     for (auto it = sl.byPath.constBegin(); it != sl.byPath.constEnd(); ++it) {
                         const FileEntry &fe = it.value();
                         if (!cacheRecordUsable(fe)) continue;
-                        // 大小和任何一个新增文件都对不上 -> 不可能是它变的
+                        // The size does not match any of the newly added files -> it cannot be changed by it
                         if (!newSizes.contains(fe.filesize)) continue;
                         const QByteArray sha(reinterpret_cast<const char *>(fe.SHA256), 32);
                         auto g = shaGroups.find(sha);
@@ -1770,8 +1757,8 @@ public:
                 QSet<qint64> wantedSizes;
                 for (auto it = shaGroups.constBegin(); it != shaGroups.constEnd(); ++it) {
                     const ShaGroup &g = it.value();
-                    if (g.multiPath || !g.rec) continue;        // 有重复内容,不认领
-                    // 路径还在(只是这次可能被正则筛掉/没扫到)-> 不是"丢失"
+                    if (g.multiPath || !g.rec) continue;        // There is duplicate content and will not be claimed.
+                    // The path is still there (but this time it may have been filtered out/not scanned by the regular rule) -> It is not "lost"
                     if (QFileInfo::exists(g.path)) continue;
                     MovedSource src;
                     src.slot = g.slot;
@@ -1800,8 +1787,8 @@ public:
                         });
 
                     /*
-                     * 两个新增文件内容一样(用户复制了一份)时同样是"重复内容":
-                     * 不认领丢失的那条记录,各自重算(算出来本来也一样)。
+                     * When two newly added files have the same content (the user copied one copy), they are also "duplicate content":
+                     * If you do not claim the lost record, you will have to recalculate it (the calculation will be the same).
                      */
                     QHash<QByteArray, int> newShaCount;
                     for (const QByteArray &d : std::as_const(digests))
@@ -1819,7 +1806,7 @@ public:
                         RecomputeItem &item = recomputeList[idx[k]];
                         const QFileInfo fi(item.path);
 
-                        // 内容一模一样 -> 特征直接搬,连解码都省了
+                        // The content is exactly the same -> Features are moved directly, even decoding is omitted.
                         FileEntry fe = *src.rec;
                         std::memcpy(fe.SHA256, digest.constData(), 32);
                         fe.originalPath    = fi.absoluteFilePath();
@@ -1839,15 +1826,15 @@ public:
 
                         pushEntry(item.writeSlot, src.slot, std::move(fe));
                         /*
-                         * 旧记录一定要删:路径已经确认不存在,不删的话下次扫描
-                         * 又会被当成"丢失",同一份特征被反复认领,缓存里全是僵尸记录。
+                         * Old records must be deleted: the path has been confirmed not to exist. If not deleted, it will be scanned next time.
+                         * It will be regarded as "lost" again, the same feature will be claimed repeatedly, and the cache will be full of zombie records.
                          */
                         if (src.slot >= 0 && cacheSlots[src.slot].writable) {
                             cacheSlots[src.slot].dropPaths.insert(src.path);
                             cacheSlots[src.slot].dirty = true;
                         }
                         if (item.writeSlot >= 0) {
-                            cacheSlots[item.writeSlot].dirty = true;   // 路径变了,必须落盘
+                            cacheSlots[item.writeSlot].dirty = true;   // The path has changed and it must be settled
                             ++cacheSlots[item.writeSlot].reused;
                         }
                         item.resolved = true;
@@ -1858,12 +1845,12 @@ public:
                     }
 
                     if (jobMoved > 0)
-                        qDebug() << "[scanFolders] 移位复用" << jobMoved
-                                 << "条(丢失记录与新增文件 SHA-256 相同,已跳过重新计算)";
+                        qDebug() << "[scanFolders] Shift multiplexing" << jobMoved
+                                 << "(The lost record is the same as the new file SHA-256, and recalculation has been skipped)";
                 }
             }
 
-            // ---- 第二趟之二:并发计算 SHA-256(大小没变、修改时间变了的) ----
+            // ---- Second trip 2: Concurrent calculation SHA-256 (the size has not changed, but the modification time has changed) ----
             if (!hashCandidates.isEmpty() && !isCancelled()) {
                 hashCheckedCount = hashCandidates.size();
                 QElapsedTimer shaTimer;
@@ -1880,8 +1867,8 @@ public:
                         return ok ? d : QByteArray();
                     });
                 if (shaTimer.elapsed() > 300) {
-                    if (logger) logger(QStringLiteral("[%1] %2: %3 个文件大小没变但时间戳变了,"
-                                                   "补算 SHA-256 用了 %4 ms")
+                    if (logger) logger(QStringLiteral("[%1] %2: %3 The size of the files has not changed but the timestamp has changed,"
+                                                   "Compensation SHA-256 uses %4 ms")
                                         .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
                                         .arg(QDir::toNativeSeparators(job.folder))
                                         .arg(hashCandidates.size())
@@ -1895,15 +1882,15 @@ public:
                     const QByteArray &digest = digests[k];
 
                     /*
-                     * 能走到这里说明缓存记录的 SHA256 一定是非全0的
-                     * (cacheRecordUsable 已经把全0的挡掉了),所以这里只比"是否相同"。
+                     * Being able to reach this point means that the cache record SHA256 must be non-all zeros.
+                     * (cacheRecordUsable has blocked all 0s), so here we only compare "whether they are the same".
                      */
                     const bool sameContent = (digest.size() == 32) &&
                                              (std::memcmp(hc.cached.SHA256,
                                                           digest.constData(), 32) == 0);
 
                     if (sameContent) {
-                        // 内容没变,只是时间戳变了 -> 复用,并写回新的 modTime
+                        // The content has not changed, only the timestamp has changed -> reuse and write back the new modTime
                         const QFileInfo fi(hc.path);
                         FileEntry fe = hc.cached;
                         std::memcpy(fe.SHA256, digest.constData(), 32);
@@ -1924,27 +1911,27 @@ public:
                         pushEntry(hc.writeSlot, hc.readSlot, std::move(fe));
                         if (hc.writeSlot >= 0) {
                             ++cacheSlots[hc.writeSlot].reused;
-                            cacheSlots[hc.writeSlot].dirty = true;   // modTime/SHA256 有更新
+                            cacheSlots[hc.writeSlot].dirty = true;   // There is an update for modTime/SHA256
                         }
                         ++jobReused;
-                        // 只有"复用"才在这里计数;内容变了的交给下面重算那趟统一计数,
-                        // 否则同一个文件会被算两次(进度条会提前冲到100%)
+                        // Only "reuse" is counted here; if the content has changed, it will be recalculated below for unified counting.
+                        // Otherwise, the same file will be counted twice (the progress bar will rush to 100% in advance)
                         ++done;
                         reportProgress();
                     } else {
-                        // 内容真的变了 -> 重新计算特征
+                        // Content has really changed -> Recalculate features
                         recomputeList.push_back(
                             RecomputeItem{hc.writeSlot, hc.path, hc.cached.filesize, false});
                     }
                 }
             }
 
-            // ---- 第二趟之三:重算(新增 / 内容变化 / 缓存里没有 / 原来就没有缓存) ----
+            // ---- Second trip three: Recalculation (new/content changes/not in cache) ----
             for (int ri = 0; ri < recomputeList.size(); ++ri) {
                 if (isCancelled()) break;
 
                 const RecomputeItem &rc = recomputeList[ri];
-                if (rc.resolved) continue;   // 已经被"移位复用"认领
+                if (rc.resolved) continue;   // Already claimed by "shift multiplexing"
 
                 const int writeSlot = rc.writeSlot;
                 const QString &filePath = rc.path;
@@ -1955,8 +1942,7 @@ public:
                 const bool computed = computeFileFeatures(fresh, filePath, jobOptions);
                 {
                     /*
-                     * 只记"最慢的那一个":日志窗口很窄,逐文件打印会刷屏;
-                     * 用户报的"最后几个文件卡一下"只要能指出具体文件就够了。
+                     * Just remember the slowest one: the log window is very narrow, and printing file by file will refresh the screen.
                      */
                     const qint64 ms = computeTimer.elapsed();
                     if (ms > slowestComputeMs) {
@@ -1979,8 +1965,8 @@ public:
                 if (writeSlot >= 0) {
                     CacheSlot &slot = cacheSlots[writeSlot];
                     /*
-                     * 先追加再 move:这一张算完就已经进 .part 的缓冲了,
-                     * 之后进程崩掉 / 用户取消,下次都不用重算(最多丢当前这 128 张的一批)。
+                     * First add move: and it will already be in the buffer of .part.
+                     * After that, if the process crashes/the user cancels, there is no need to recalculate next time (at most, the current batch of 128 cards will be lost).
                      */
                     if (slot.part && slot.part->append(fresh))
                         ++pendingPartAppends;
@@ -1989,30 +1975,30 @@ public:
                     ++slot.recomputed;
                     slot.dirty = true;
                 } else {
-                    // 没有缓存槽(比如没勾 cache):结果直接进总结果
+                    // There is no cache slot (for example, cache is not checked): the results are directly entered into the total results
                     noCacheOut.push_back(std::move(fresh));
                 }
                 ++jobRecomputed;
                 ++done;
                 reportProgress();
 
-                /* 每 128 张落一次盘(用户指定的阈值) */
+                /* Disk every 128 ticks (user specified threshold) */
                 if (pendingPartAppends >= kFlushEveryImages) {
                     pendingPartAppends = 0;
                     flushPartialCaches(done);
                 }
             }
 
-            // ---- 写回 ----
+            // ---- Write back ----
             if (isCancelled()) {
                 /*
-                 * 取消 / 关窗:
-                 *   · 绝不把"半截结果"当成完整缓存写下去(不动 savedAt、不剔除记录);
-                 *   · 但已经算好的特征必须落到【目标目录】的 image_features.tscch
-                 *     (mergeOnly 部分更新)—— 用户明确要求:中途取消、导入整理这类
-                 *     不完全扫描,算出来的特征要进目标缓存,不能只躺在 temp 里;
-                 *   · temp 里的 .part 只是"防崩溃检查点",既然已经并进目标缓存,
-                 *     就删掉,免得下次再并一遍。
+                 * Cancel/Close window:
+                 * · Never write "half results" as a complete cache (savedAt is not moved and records are not deleted);
+                 * · But the calculated features must fall into image_features.tscch in [target directory]
+                 * (mergeOnly partially updated)——User’s explicit request: mid-way cancellation, import and sorting, etc.
+                 * Incomplete scanning, the calculated features must be entered into the target cache and cannot just lie in temp;
+                 * · .part in temp is just an "anti-crash checkpoint". Since it has been merged into the target cache,
+                 * Just delete it so you don’t have to merge it again next time.
                  */
                 flushPartialCaches(done);
 
@@ -2026,17 +2012,17 @@ public:
                     const int merged = cacheio::mergePartialCacheLog(tscchPath, &err);
                     if (merged < 0) {
                         qWarning() << "[scanFolders] commit partial cache on cancel failed:"
-                                   << s.dir << err;   // 失败则 .part 保留,temp 里还有一份
+                                   << s.dir << err;   // If it fails, .part is retained, and there is another copy in temp.
                     } else {
                         committed += merged;
                     }
                 }
 
                 /*
-                 * 用户取消了就是不想再算了:temp 里一点痕迹都别留 ——
-                 * 不写"未完成"标记(下次启动不会再来问"要不要继续"),.part 也已经
-                 * 并进目标缓存后删掉了。已经算好的特征留在目标目录的 tscch 里,
-                 * 不浪费,也不会重算;剩下的图等用户下次自己决定要不要再扫。
+                 * The user canceled because he didn’t want to forget about it anymore: Don’t leave any traces in temp——
+                 * Do not write the "unfinished" mark (the next startup will not ask "Do you want to continue"), .part has also been
+                 * It was deleted after being merged into the target cache. The calculated features are left in tscch in the target directory,
+                 * There will be no waste and no recalculation; the remaining pictures will wait for the user to decide whether to scan them again next time.
                  */
                 cacheio::clearScanJournal();
 
@@ -2045,16 +2031,16 @@ public:
                 break;
             }
             /*
-             * 写回顺序:深的先写。
+             * Writing back order: Deeper ones are written first.
              *
-             * 下沉是"目标槽写入 + 源槽 drop"两件事。若先写浅层(源),一旦深层
-             * 写失败,源里的记录已经被删掉,这批特征只能下次重算;先写深层,
-             * 失败时源里还留着一份旧副本,下次扫描继续收敛,永远不丢。
+             * The sink is "destination slot write + source slot drop" two things. If you write the shallow layer (source) first, once you write the deep layer
+             * The writing failed. The records in the source have been deleted. This batch of features can only be recalculated next time. Write the deep layer first.
+             * When it fails, there is still an old copy in the source, and the next scan will continue to converge and will never be lost.
              */
             QVector<int> writeOrder;
             writeOrder.reserve(cacheSlots.size());
             for (int si = 0; si < cacheSlots.size(); ++si) {
-                // 只读复用源 / 读不出来的一律不动(写回去会整片覆盖别人的记录)
+                // Read-only multiplexed source / anything that cannot be read will be left unchanged (writing it back will completely overwrite other people’s records)
                 if (!cacheSlots[si].writable || cacheSlots[si].unreadable) continue;
                 writeOrder.push_back(si);
             }
@@ -2064,21 +2050,21 @@ public:
             });
 
             /*
-             * 历史重复收敛(纯去重,零信息损失)。
+             * History repeated convergence (pure deduplication, zero information loss).
              *
-             * 旧版权威模式把子目录记录全并进了 F,同一张图于是 F 和子目录各存一份。
-             * 这里对每个可写槽扫一遍它读到的旧记录:如果这条记录"本来就该归更近的
-             * 一份 tscch 管",而更近那份里确实有同路径、且可用的记录,就把浅层这条删掉。
+             * If the records of the subdirectory have been merged into F, the same picture will be saved in F and the subdirectory respectively.
+             * Here, scan the old records for each writable slot: if this record "should have been closer to the original
+             * "tscch Pipe", and there is indeed a record with the same path and available in the more recent copy, delete the shallow one.
              *
-             * 不满足条件的一律保留(更近那份没有 / 记录是坏的 / 磁盘上那条已不存在),
-             * 等下次扫描真正命中该文件时再搬 —— 绝不做"先删了再说"。
+             * Those that do not meet the conditions will be retained (the more recent one does not exist / the record is bad / the one on the disk no longer exists),
+             * Wait until the next scan actually hits the file before moving it - never do "delete it first and then move it".
              */
             for (int si : writeOrder) {
                 CacheSlot &s = cacheSlots[si];
                 if (s.byPath.isEmpty()) continue;
                 /*
-                 * 只收敛"权威写入"的槽:上级目录(mergeOnly)和带筛选的扫描
-                 * 只覆盖了作用域的一部分,在那里删记录风险大于收益,保持原样。
+                 * Only "authoritative write" slots are converged: parent directory (mergeOnly) and scan with filter
+                 * Only a portion of the scope is covered, where the risk of deleting records outweighs the benefits, leaving it as is.
                  */
                 if (s.mergeOnly) continue;
                 for (auto it = s.byPath.constBegin(); it != s.byPath.constEnd(); ++it) {
@@ -2090,10 +2076,10 @@ public:
                     if (hit == cacheSlots[nearestSlot].byPath.constEnd()) continue;
                     if (!cacheRecordUsable(hit.value())) continue;
                     /*
-                     * 更近那份比本槽还旧时不动:那说明本槽才是较新的副本
-                     * (典型是"上一次只更新了顶层"),删了就退回到旧特征。
-                     * 读取时按"深到浅"命中,这种旧记录本来也不会被用到,
-                     * 等下一次真正扫到这张图再把它更新掉。
+                     * If the copy that is more recent than this slot does not move, it means that this slot is a newer copy.
+                     * (Typically "only the top level was updated last time"), if deleted, it will return to the old feature.
+                     * When reading, hit "deep to shallow", this old record will not be used originally.
+                     * I'll update it next time I actually scan this picture.
                      */
                     if (hit.value().modTime < it.value().modTime) continue;
                     s.dropPaths.insert(p);
@@ -2104,26 +2090,26 @@ public:
                 CacheSlot &s = cacheSlots[si];
 
                 /*
-                 * 不要凭空造一个空缓存:本目录的 tscch 还不存在、而且这一轮没有任何
-                 * 记录落进来(文件全都被上一层/子目录的缓存接管了)时,就不创建它。
-                 * 这正是"扫描 ./b/ 只更新上一层 ./image_features.tscch,
-                 * 不在 ./b/ 里另建一个"的行为。
+                 * Do not create an empty cache out of thin air: tscch in this directory does not exist yet, and there is no cache in this round.
+                 * When the record falls in (the files are all taken over by the cache of the previous layer/subdirectory), it is not created.
+                 * This is exactly what "scan ./b/ only updates the previous layer ./image_features.tscch,"
+                 * Do not create another " behavior in ./b/.
                  */
                 if (!s.exists && s.out.isEmpty() && !s.dirty) continue;
 
                 bool needWrite = s.dirty || !s.exists || !s.dropPaths.isEmpty();
                 if (!needWrite && !s.mergeOnly) {
-                    // 权威写入:还要检查有没有"磁盘上已经不存在"的旧记录需要剔除
+                    // Authoritative writing: Also check whether there are any old records that "no longer exist on the disk" that need to be deleted
                     for (auto it = s.byPath.constBegin(); it != s.byPath.constEnd(); ++it) {
                         if (!QFileInfo::exists(it.key())) { needWrite = true; break; }
                     }
                 }
                 if (!needWrite && s.mergeOnly && !job.hasRegex && !job.hasFileFilter) {
                     /*
-                     * 只合并 + 既没有正则筛选也没有排除谓词:本次真的扫过了
-                     * job.folder 这棵子树,所以可以在这棵子树里清理"文件已经不在磁盘上"
-                     * 的记录。(s.dirty 已经覆盖了"有新记录被重算"的情况;
-                     *  有筛选时一律不清理,也不为了让 savedAt 变化而写。)
+                     * Only merge + without regular filtering or exclusion predicate: this time it is really scanned
+                     * job.folder this subtree, so you can clean up "the file is no longer on the disk" in this subtree
+                     * records. (s.dirty has covered the situation of "new records are recalculated";
+                     * Never clean up when there is filtering, nor write to change savedAt. )
                      */
                     for (auto it = s.byPath.constBegin(); it != s.byPath.constEnd(); ++it) {
                         if (dedup::isUnderOrEqual(it.key(), job.folder)
@@ -2136,17 +2122,17 @@ public:
                 wo.mergeOnly        = s.mergeOnly;
                 wo.touchSubDir      = s.touchSubDir;
                 wo.touchSubDirMtime = s.touchSubDirMtime;
-                wo.dropPaths        = s.dropPaths;   // 被移位消费掉的旧路径:无条件删
-                // 只合并时(且没有正则筛选/排除谓词),允许在"本次扫过的子树"里清理已不存在的记录
+                wo.dropPaths        = s.dropPaths;   // Old paths consumed by shifting: unconditionally deleted
+                // When only merging (and without regular filtering/excluding predicates), records that no longer exist in the "subtree scanned this time" are allowed to be cleared.
                 if (s.mergeOnly && !job.hasRegex && !job.hasFileFilter)
                     wo.pruneWithin = job.folder;
 
                 QString err;
                 const QString tscchPath = cacheio::cacheFilePathForFolder(s.dir);
                 /*
-                 * 估算"重写这份 tscch 要多少空间":现有文件 + 本次新记录,
-                 * 再加 1MB 余量。QSaveFile 是写完临时文件再 rename,
-                 * 峰值需要接近"新旧两份之和"。
+                 * Estimate "how much space is needed to rewrite this tscch": existing files + this new record,
+                 * Add 1MB margin. QSaveFile is to write the temporary file and then rename,
+                 * The peak value needs to be close to the "sum of the old and new parts".
                  */
                 const qint64 needBytes = QFileInfo(tscchPath).size()
                                          + qint64(s.out.size()) * 20 * 1024
@@ -2156,9 +2142,9 @@ public:
                 int written = cacheio::writeFileEntryCache(tscchPath, s.out, wo, &err);
 
                 /*
-                 * 磁盘满时把这次写回交给调用方等空间。
-                 * QSaveFile 保证失败时原 tscch 不动,所以重试是安全的;
-                 * 每次重试都重新写整份,最多 8 次(和空间门的循环上限一个量级)。
+                 * When the disk is full, the write back is given to the caller to wait for space.
+                 * QSaveFile guarantees that the original tscch will not move when it fails, so it is safe to try again;
+                 * Each retry rewrites the entire copy, up to 8 times (the same order of magnitude as the upper limit of the space gate cycle).
                  */
                 for (int attempt = 0; written < 0 && options.onCacheWriteFailed && attempt < 8;
                      ++attempt) {
@@ -2172,12 +2158,12 @@ public:
                 cacheWrittenCount += qMax(0, written);
                 if (thisWriteMs >= 300) {
                     /*
-                     * 写回是"整份读出 + 合并 + 原子重写"(QSaveFile)。
-                     * 33MB 的 tscch(1042 张图 × 800 个 ORB 描述子)在机械盘上
-                     * 一两秒很正常 —— 这段日志就是给"最后卡一下"一个明确出处。
+                     * Writeback is "full read + merge + atomic rewrite" (QSaveFile).
+                     * tscch of 33MB (1042 pictures × 800 ORB descriptors) on the mechanical disk
+                     * One or two seconds is normal - this log is to give the "last stuck" a clear source.
                      */
-                    if (logger) logger(QStringLiteral("[%1] 写回缓存 %2: %3 条,耗时 %4 ms"
-                                                   "(文件约 %5 MB,mergeOnly=%6)")
+                    if (logger) logger(QStringLiteral("[%1] Write back cache %2: %3, time consuming %4 ms"
+                                                   "(File approx. %5 MB,mergeOnly=%6)")
                                         .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
                                         .arg(QDir::toNativeSeparators(tscchPath))
                                         .arg(qMax(0, written))
@@ -2198,8 +2184,8 @@ public:
             }
 
             /*
-             * 写回结束:.part 里的内容要么已经在 tscch 里(删掉),
-             * 要么这次写失败了 / 被跳过(保留,下次扫描开头自动并回去)。
+             * End of writing back: The content in .part is either already in tscch (deleted),
+             * Either the write failed this time/was skipped (retained, and will automatically go back to the beginning of the next scan).
              */
             for (CacheSlot &s : cacheSlots) {
                 if (!s.part) continue;
@@ -2210,25 +2196,25 @@ public:
             }
 
             /*
-             * 每个目录一行"扫描结算":这是排查"扫到最后卡一下"的直接证据。
-             *   写回 = 0 条  -> 这次没有任何东西要落盘,收尾不慢;
-             *   写回 > 0 条  -> 看耗时;33MB 的 tscch 整份原子重写,
-             *                   机械盘上就是会有一两秒的停顿。
+             * One line for each directory is "scan settlement": This is direct evidence to troubleshoot "scan to the end and get stuck".
+             * Write back = 0 items -> There is nothing to be placed this time, and the ending is not slow;
+             * Write back > 0 items -> See the time taken; tscch of 33MB is completely atomically rewritten,
+             * There will be a pause of one or two seconds on the mechanical disk.
              *
-             * 只在"有东西值得看"时输出,否则扫一棵几百个目录的树会刷屏:
-             * 有重算/移位、有写回、或者某一项超过 300ms。
+             * Only output when "there is something worth seeing", otherwise scanning a tree with hundreds of directories will refresh the screen:
+             * There is recalculation/shifting, writeback, or a certain item exceeds 300ms.
              */
             if (jobRecomputed > 0 || jobMoved > 0 || cacheWrittenCount > 0
                 || cacheWriteMs >= 300 || slowestComputeMs >= 300) {
                 QString slowInfo;
                 if (slowestComputeMs >= 300 && !slowestComputeFile.isEmpty()) {
-                    slowInfo = QStringLiteral(";最慢的单张 %1(%2 ms)")
+                    slowInfo = QStringLiteral(";The slowest single %1(%2 ms)")
                                    .arg(QDir::toNativeSeparators(slowestComputeFile))
                                    .arg(slowestComputeMs);
                 }
-                if (logger) logger(QStringLiteral("[%1] 扫描 %2: %3 个文件 —— 复用 %4 / 移位 %5 / "
-                                                  "补算SHA %6 / 重算 %7;缓存写回 %8 条 %9 ms;"
-                                                  "总耗时 %10 ms%11")
+                if (logger) logger(QStringLiteral("[%1] Scan %2: %3 files - multiplex %4 / shift %5 /"
+                                                  "Compute SHA %6 / Recalculate %7; cache write back %8 entries %9 ms;"
+                                                  "Total time taken %10 ms%11")
                                        .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
                                        .arg(QDir::toNativeSeparators(job.folder))
                                        .arg(job.files.size())
@@ -2239,7 +2225,7 @@ public:
                                        .arg(slowInfo));
             }
 
-            // 结果汇总(把所有槽的产出 + 没进槽的都收进总结果)
+            // Summary of results (the output of all slots + those that did not enter the slot are included in the total result)
             for (CacheSlot &s : cacheSlots) {
                 for (FileEntry &fe : s.out)
                     results.push_back(std::move(fe));
@@ -2259,8 +2245,8 @@ public:
 
         stats.total = stats.reused + stats.recomputed;
         /*
-         * 全部 job 正常结束 -> 清掉"上次没跑完"的标记(下次启动不再提示)。
-         * 被取消时不清:那正是要给用户提示"还能接着算"的场景。
+         * All job ends normally -> Clear the mark of "Not finished last time" (no prompts will be given at next startup).
+         * Unclear when canceled: That is exactly the scenario where the user is prompted that "it can still be continued".
          */
         if (!isCancelled())
             cacheio::clearScanJournal();
@@ -2269,7 +2255,7 @@ public:
                  << "moved" << stats.moved;
         if (outStats) *outStats = stats;
 
-        // 收尾:确保进度条走到 100%
+        // Closing: Make sure the progress bar reaches 100%
         if (progress) {
             const int total = totalCount > 0 ? totalCount : done;
             progress(total, total);
@@ -2279,12 +2265,12 @@ public:
     }
 
     /*
-     * “cache image features”按钮的后端:扫描 path 下的所有图片、计算全部特征,
-     * 按【就近写回】把结果落盘 —— 子目录里已经有 image_features.tscch 的,
-     * 该子目录的图片就写进那一份;只有直属文件(以及更深层没有自己缓存的目录)
-     * 才写 <path>/image_features.tscch。
+     * The backend of the "cache image features" button: scan all images under path and calculate all features,
+     * Press [Nearest Write Back] to save the results to disk - there is already image_features.tscch in the subdirectory,
+     * The pictures in this subdirectory are written into that one; only the direct files (and deeper directories that do not have their own cache)
+     * Just write <path>/image_features.tscch.
      *
-     * 返回写入的条目数(小于0表示参数/目录错误)。
+     * Returns the number of entries written (less than 0 indicates a parameter/directory error).
      */
     static int cacheImageFeatures(const QString &path,
                                   bool doThumbnail = true,
@@ -2295,14 +2281,14 @@ public:
                                   CacheUpdateStats *outStats = nullptr);
 
     /*
-     * 缓存更新(给训练集管理窗口/去重窗口用):
-     *   - 目录下已有 image_features.tscch 时,不重扫整棵树:
-     *       路径在缓存里且大小/修改时间没变   -> 直接复用;
-     *       大小或修改时间变了               -> 用SHA-256确认:相同则复用,不同则重算;
-     *       缓存里有但目录里已不存在          -> 写回时自动剔除;
-     *       目录里新增的文件                  -> 计算特征后加入。
-     *   - 更新后的缓存会写回磁盘。
-     * 返回更新后的完整条目列表(内存里就是这份数据,不需要再读一遍文件)。
+     * Cache update (for training set management window/deduplication window):
+     * - When image_features.tscch already exists in the directory, the entire tree will not be rescanned:
+     * The path is in the cache and the size/modification time has not changed -> reuse directly;
+     * The size or modification time has changed -> Confirm with SHA-256: if they are the same, they will be reused, if they are different, they will be recalculated;
+     * It exists in the cache but no longer exists in the directory -> automatically eliminated when writing back;
+     * Newly added files in the directory -> added after calculating features.
+     * - The updated cache is written back to disk.
+     * Return the updated complete list of entries (this data is in the memory, there is no need to read the file again).
      */
     static QVector<FileEntry> updateFileEntryCache(const QString &path,
                                                    bool doThumbnail = true,
@@ -2320,7 +2306,7 @@ signals:
 private:
     std::atomic<bool> m_cancel{false};
     std::thread m_thread;
-    /* QStringList 形式的输入不带 cache 信息,用这个兜底 */
+    /* The input in the form of QStringList does not contain cache information, use this to be sure. */
     bool m_cacheEnabled = false;
 };
 
