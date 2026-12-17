@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QRegion>
 #include <QScreen>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #ifdef Q_OS_WIN
@@ -389,6 +390,15 @@ bool LiteWindow::event(QEvent* event)
     const bool handled = QWidget::event(event);
     if (event && event->type() == QEvent::WindowTitleChange)
         update();
+    // Activated by a click but still drawn below the main window (Windows
+    // sometimes hands activation without re-ordering a layered frameless
+    // window): one deferred raise makes the click bring it to the front.
+    if (event && event->type() == QEvent::WindowActivate) {
+        QTimer::singleShot(0, this, [this] {
+            if (isVisible())
+                raise();
+        });
+    }
     return handled;
 }
 

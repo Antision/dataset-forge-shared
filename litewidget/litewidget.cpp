@@ -1,5 +1,6 @@
 #include "litewidget.h"
 
+#include <QApplication>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QPointer>
@@ -72,6 +73,35 @@ void liteCenterOnFirstShow(QWidget* window)
     window->setGeometry(frame);
 }
 
+namespace {
+/// Raises `guard` once no popup menu is still the active popup, then keeps one
+/// late confirmation. Windows restores the previously active window a beat
+/// after a menu closes, which used to undo the raise of a window the menu had
+/// just opened (Filter / Editor Layout ended up behind the main window).
+void raiseAfterPopups(QPointer<QWidget> guard, bool activate, int popupWaits, bool confirm)
+{
+    if (!guard || !guard->isVisible())
+        return;
+    if (QApplication::activePopupWidget() && popupWaits < 50) {
+        QTimer::singleShot(20, guard.data(), [guard, activate, popupWaits] {
+            raiseAfterPopups(guard, activate, popupWaits + 1, true);
+        });
+        return;
+    }
+    if (guard->isMinimized())
+        guard->setWindowState((guard->windowState() & ~Qt::WindowMinimized)
+                              | Qt::WindowActive);
+    guard->raise();
+    if (activate)
+        guard->activateWindow();
+    if (confirm) {
+        QTimer::singleShot(60, guard.data(), [guard, activate] {
+            raiseAfterPopups(guard, activate, 50, false);
+        });
+    }
+}
+}
+
 void liteRaiseOnTop(QWidget* window, bool activate)
 {
     if (!window)
@@ -88,17 +118,13 @@ void liteRaiseOnTop(QWidget* window, bool activate)
         window->activateWindow();
     // Windows finishes activating the window that was clicked *after* the click
     // handler returns, so the raise above is often undone again. Repeating it on
-    // the next event-loop turn is what makes the window stay in front.
+    // the next event-loop turn is what makes the window stay in front - and when
+    // a menu-bar action opened the window, the menu popup may still be active
+    // for a moment after that turn, so wait for it to go away first and confirm
+    // once more after the system has finished handing activation back.
     QPointer<QWidget> guard(window);
-    QTimer::singleShot(0, window, [guard, activate] {
-        if (!guard)
-            return;
-        if (guard->isMinimized())
-            guard->setWindowState((guard->windowState() & ~Qt::WindowMinimized)
-                                  | Qt::WindowActive);
-        guard->raise();
-        if (activate)
-            guard->activateWindow();
+    QTimer::singleShot(0, guard.data(), [guard, activate] {
+        raiseAfterPopups(guard, activate, 0, true);
     });
 }
 
