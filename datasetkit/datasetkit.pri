@@ -1,13 +1,13 @@
-# datasetkit — 训练集文件管理(DS-02..DS-13)。
+# datasetkit — Training set file management (DS-02..DS-13).
 #
-# 用法(消费方 .pro):
+# Usage (consumer .pro):
 #     include($$PWD/common/datasetkit/datasetkit.pri)
 #
-# 模块依赖:
-#   · Qt Core/Gui/Widgets(窗口与委托)
-#   · common 自己的 litewidget / tagview / imageview / task / ui
-#   · Windows shell(回收站 = IFileOperation)
-# 不依赖 OpenCV / libjpeg / ffmpeg:缩略图走 QImageReader。
+# Module dependencies:
+#   · Qt Core/Gui/Widgets (window and delegation)
+#   · common own litewidget / tagview / imageview / task / ui
+#   · Windows shell (recycle bin = IFileOperation)
+# Do not rely on the OpenCV / libjpeg / ffmpeg: thumbnail to go to QImageReader.
 
 INCLUDEPATH += $$PWD
 

@@ -54,25 +54,25 @@ Result moveIntoDuplicate(const QString &filePath, const QString &duplicateDir)
 {
     Result r;
     if (!QFileInfo(filePath).isFile()) {
-        r.error = QStringLiteral("源文件不存在: %1").arg(filePath);
+        r.error = QStringLiteral("Source file does not exist: %1").arg(filePath);
         return r;
     }
     if (!QDir().mkpath(duplicateDir)) {
-        r.error = QStringLiteral("无法创建 duplicate 目录: %1").arg(duplicateDir);
+        r.error = QStringLiteral("Unable to create duplicate directory: %1").arg(duplicateDir);
         return r;
     }
 
     const QString target = uniquePath(duplicateDir, QFileInfo(filePath).fileName());
     if (target.isEmpty()) {
-        r.error = QStringLiteral("无法为 %1 生成不冲突的文件名").arg(filePath);
+        r.error = QStringLiteral("Unable to generate non-conflicting filename for %1").arg(filePath);
         return r;
     }
     if (QFile::exists(target)) {
-        r.error = QStringLiteral("目标已存在,拒绝覆盖: %1").arg(target);
+        r.error = QStringLiteral("The target already exists and overwrite is refused: %1").arg(target);
         return r;
     }
     if (!QFile::rename(filePath, target)) {
-        r.error = QStringLiteral("移动失败: %1 -> %2").arg(filePath, target);
+        r.error = QStringLiteral("Move failed: %1 -> %2").arg(filePath, target);
         return r;
     }
 
@@ -85,24 +85,24 @@ Result restoreFromDuplicate(const QString &pathInDuplicate, const QString &origi
 {
     Result r;
     if (!QFileInfo(pathInDuplicate).isFile()) {
-        r.error = QStringLiteral("duplicate 里找不到文件: %1").arg(pathInDuplicate);
+        r.error = QStringLiteral("File not found in duplicate: %1").arg(pathInDuplicate);
         return r;
     }
 
     const QFileInfo orig(originalPath);
     const QString dir = orig.absolutePath();
     if (!QDir().mkpath(dir)) {
-        r.error = QStringLiteral("无法创建目录: %1").arg(dir);
+        r.error = QStringLiteral("Unable to create directory: %1").arg(dir);
         return r;
     }
-    // 原名可用就还原原名,否则 _num(不覆盖)
+    // Restore the original name if it is available, otherwise _num (not overwritten)
     const QString target = uniquePath(dir, orig.fileName());
     if (target.isEmpty()) {
-        r.error = QStringLiteral("无法为 %1 生成不冲突的文件名").arg(originalPath);
+        r.error = QStringLiteral("Unable to generate non-conflicting filename for %1").arg(originalPath);
         return r;
     }
     if (!QFile::rename(pathInDuplicate, target)) {
-        r.error = QStringLiteral("恢复失败: %1 -> %2").arg(pathInDuplicate, target);
+        r.error = QStringLiteral("Recovery failed: %1 -> %2").arg(pathInDuplicate, target);
         return r;
     }
 

@@ -8,10 +8,10 @@
 namespace {
 
 /*
- * 菜单样式 = imagededuplicatewindow.ui 里那段 QMenu QSS 的拷贝。
+ * Menu style = copy of QMenu QSS in imagededuplicatewindow.ui.
  *
- * 直接写在这里是为了让"列表行右键"和"按钮右键"用同一份规则 ——
- * 按钮是子控件,菜单以它为 parent 时继承到的 QSS 不一定一样,显式设一份最稳。
+ * The purpose of writing it directly here is to use the same rule for "list row right-click" and "button right-click" -
+ * The button is a sub-control, and the QSS inherited when the menu is set to parent may not be the same, so setting it explicitly is the most stable.
  */
 const char *kMenuQss = R"(
 QMenu {
@@ -56,7 +56,7 @@ void exec(QWidget *anchor, const QPoint &globalPos, const QVector<Section> &sect
         if (sec.isEmpty())
             continue;
         if (anyAdded)
-            menu.addSeparator();     // 段间分隔线(竖向排列,一条横线把两组分开)
+            menu.addSeparator();     // Separator line between sections (arrange vertically, a horizontal line separates two groups)
         for (const Entry &e : sec) {
             QAction *act = menu.addAction(e.text);
             act->setEnabled(e.enabled);
@@ -71,7 +71,7 @@ void exec(QWidget *anchor, const QPoint &globalPos, const QVector<Section> &sect
         return;
 
     menu.exec(globalPos);
-    // 菜单已关闭:再执行动作,避免在嵌套事件循环里改 m_pairs / 搬文件
+    // Menu is closed: execute the action again to avoid changing m_pairs / moving files in the nested event loop
     if (chosen)
         chosen();
 }

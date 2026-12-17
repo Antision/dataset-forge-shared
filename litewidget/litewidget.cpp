@@ -9,11 +9,10 @@
 #include <QVBoxLayout>
 
 namespace {
-const QColor kBorderColor(74, 74, 82);     // 深灰边框
+const QColor kBorderColor(74, 74, 82);     // dark gray border
 /*
- * 内容底色:和 LiteWindow / LiteWidget2 的 kPanelColor 统一(比标题栏 26,26,26
- * 更深)。原来这里是 27,27,31 —— 比 LiteWidget2 的标题条还亮一点,菜单弹出来
- * 显得"底比标题还浅"。
+ * Content background color: Unified with kPanelColor of LiteWindow / LiteWidget2 (than title bar 26, 26, 26
+ * deeper).
  */
 const QColor kBodyColor(14, 14, 14, 250);
 constexpr int kBorder = 1;
@@ -74,10 +73,9 @@ void liteCenterOnFirstShow(QWidget* window)
 }
 
 namespace {
-/// Raises `guard` once no popup menu is still the active popup, then keeps one
-/// late confirmation. Windows restores the previously active window a beat
-/// after a menu closes, which used to undo the raise of a window the menu had
-/// just opened (Filter / Editor Layout ended up behind the main window).
+/// Raises `guard` once no popup menu is still the active popup, then confirms
+/// once more. Windows restores the previous active window a beat after a menu
+/// closes, which can undo the raise of a window the menu just opened.
 void raiseAfterPopups(QPointer<QWidget> guard, bool activate, int popupWaits, bool confirm)
 {
     if (!guard || !guard->isVisible())
@@ -116,12 +114,10 @@ void liteRaiseOnTop(QWidget* window, bool activate)
     window->raise();
     if (activate)
         window->activateWindow();
-    // Windows finishes activating the window that was clicked *after* the click
-    // handler returns, so the raise above is often undone again. Repeating it on
-    // the next event-loop turn is what makes the window stay in front - and when
-    // a menu-bar action opened the window, the menu popup may still be active
-    // for a moment after that turn, so wait for it to go away first and confirm
-    // once more after the system has finished handing activation back.
+    // Windows finishes activating the clicked window after the click handler
+    // returns, so a single raise is often undone. Repeat it on the next event
+    // loop turn; when a menu-bar action opened the window, wait for the popup
+    // trigger to close and confirm once more after activation settles.
     QPointer<QWidget> guard(window);
     QTimer::singleShot(0, guard.data(), [guard, activate] {
         raiseAfterPopups(guard, activate, 0, true);

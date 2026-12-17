@@ -11,15 +11,13 @@ void createFloatingLabel(QWidget*parent,const QString &text)
 {
     Q_UNUSED(parent);
     /*
-     * 顶层穿透窗口,不再是 parent 的子控件。
+     * The top-level penetration window is no longer a child control of parent.
      *
-     * 以前 label 是子控件 + WA_TransparentForMouseEvents:那只对普通鼠标
-     * 事件有效 —— 拖放目标查找(QWidget::childAt)照样会命中它,而它对
-     * Drag* 一律 ignore,恰好它又生成在光标正下方,一次 ignore 就会把
-     * 整条拖放链粘住(同 DatasetWidget 那次的根因)。
-     * 改成独立顶层窗口 + Qt::WindowTransparentForInput:
-     * Windows 上映射为 WS_EX_LAYERED|WS_EX_TRANSPARENT,系统级命中测试
-     * 直接跳过它 —— 鼠标、拖放统统穿透,也不抢焦点(WA_ShowWithoutActivating)。
+     * Use independent top-level window + Qt::WindowTransparentForInput instead of child control +
+     * WA_TransparentForMouseEvents:The latter searches for drag and drop targets (QWidget::childAt)
+     * will still hit, ignore for Drag* will break the drop chain.
+     * Windows is mapped to WS_EX_LAYERED|WS_EX_TRANSPARENT, and the system-level hit test is skipped directly.
+     * Mouse and drag-and-drop are all penetrated, and the focus is not grabbed (WA_ShowWithoutActivating).
      */
     QLabel *label = new QLabel(nullptr);
     label->setText(text);
@@ -37,23 +35,23 @@ void createFloatingLabel(QWidget*parent,const QString &text)
     label->setAttribute(Qt::WA_ShowWithoutActivating);
     label->setAttribute(Qt::WA_TranslucentBackground);
     /*
-     * 文本很长时必须手动 adjustSize:
-     * 下面要用 label 的尺寸定位(还差 show() 的自动布局一步),
-     * 不调的话 long text 时拿到的还是默认大小,标签不会被文本撑开。
+     * When the text is very long, it must be done manually adjustSize:
+     * Next, we need to use the size positioning of label (there is still one step left of the automatic layout of show()),
+     * If you don't adjust it, you will still get the default size when long text, and the label will not be stretched by the text.
      */
     label->adjustSize();
-    // 顶层窗口直接用全局坐标:光标位置往左上偏 1/4 尺寸,别盖住落点
+    // The top-level window directly uses global coordinates: the cursor position is 1/4 of the size to the upper left, and does not cover the drop point.
     label->move(QCursor::pos() - QPoint{label->width()/4, label->height()/4});
     label->show();
 
-    // 透明效果
+    // transparency effect
     auto *opacityEffect = new QGraphicsOpacityEffect(label);
     label->setGraphicsEffect(opacityEffect);
     opacityEffect->setOpacity(1.0);
 
-    // 1秒后启动动画
+    // Start animation after 1 second
     QTimer::singleShot(1000, label, [=]() {
-        // 位移动画（向上漂浮）
+        // Displacement animation (floating upward)
         QPropertyAnimation *posAnim =
             new QPropertyAnimation(label, "pos");
         posAnim->setDuration(1000);
@@ -61,7 +59,7 @@ void createFloatingLabel(QWidget*parent,const QString &text)
         posAnim->setEndValue(label->pos() + QPoint(0, -40));
         posAnim->setEasingCurve(QEasingCurve::OutCubic);
 
-        // 透明度动画
+        // transparency animation
         QPropertyAnimation *opacityAnim =
             new QPropertyAnimation(opacityEffect, "opacity");
         opacityAnim->setDuration(1000);
@@ -71,7 +69,7 @@ void createFloatingLabel(QWidget*parent,const QString &text)
         posAnim->start(QAbstractAnimation::DeleteWhenStopped);
         opacityAnim->start(QAbstractAnimation::DeleteWhenStopped);
 
-        // 动画结束后销毁控件
+        // Destroy the control after the animation ends
         QObject::connect(opacityAnim, &QPropertyAnimation::finished,
                          label, &QLabel::deleteLater);
     });

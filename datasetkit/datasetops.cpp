@@ -283,7 +283,7 @@ QStringList captionFilesFor(const QString& imagePath)
      * Ambiguous ownership: DatasetIndex gives a shared caption to exactly one
      * image, but callers here only have a path. Moving / renaming / deleting a
      * "group" built from the filename alone would steal another image's caption
-     * (a.jpg + a.png + a.txt: right-clicking a.png used to delete a.txt).
+     * (a.jpg + a.png + a.txt: right-clicking a.png must not delete a.txt).
      * An ambiguous caption is never touched; the index issue list tells the
      * user to resolve the duplicate stem first.
      */

@@ -2,32 +2,32 @@
 #define LITEWIDGET2GEOMETRY_H
 
 /*
- * litewidget2geometry - LiteWidget2 的轮廓几何(纯函数,不依赖任何控件)。
+ * litewidget2geometry - LiteWidget2's contour geometry (pure function, does not rely on any controls).
  *
- * 普通状态:右上角一条凸起的 strip,左侧用 cos^2 曲线过渡到 body 顶边:
+ * Normal state: a raised strip in the upper right corner, and a cos^2 curve on the left to transition to the top edge of body:
  *
- *      +---------------+                    <- strip 顶边(y = 0)
+ * +---------------+ <- strip top edge (y = 0)
  *      |   handle | x  |\
- *      |          |    | \                  <- cos^2 过渡(宽度按窗口宽度算)
+ * | | | \ <- cos^2 transition (width is calculated based on window width)
  *      +----------+----+  \
- *   +---------------------+---------------+  <- body 顶边(y = kStripHeight)
+ * +---------------------+---------------+ <- body top edge (y = kStripHeight)
  *   |                                     |
  *   |                  body               |
- *   +-------------------------------------+  <- 底边(y = H)
+ * +----------------------------------------+ <- Bottom edge (y = H)
  *
- * 最大化状态:凸起条变成一条横贯整宽的标题栏(无文字,右侧三颗按钮),
- * 轮廓就是一个普通圆角矩形。
+ * Maximized state: the raised bar becomes a title bar spanning the entire width (no text, three buttons on the right),
+ * The outline is just an ordinary rounded rectangle.
  *
- * 比例:过渡区 + 平地 = 窗口宽度 * (1 - 0.618)。过渡区固定为
- * kStripHeight * pi/2(中心切线 45°),窗口变宽时只有平地延长。
+ * Scale: transition area + ground = window width * (1 - 0.618). The transition zone is fixed to
+ * kStripHeight * pi/2 (center tangent 45°), only flat extension occurs when the window becomes wider.
  *
- * 边框分三层,全部靠填充差画(不用描边,避免非整数 DPI 下上边框被摊薄):
- *   1. 轮廓本身                    -> 浅灰外框(kStroke 逻辑像素)
- *   2. 内缩 kStroke 的轮廓          -> 条灰内框(kInnerStroke 逻辑像素)
- *   3. body 区域(内缩两圈)         -> body 底色
+ * The border is divided into three layers, all drawn by filling difference (no stroke is needed to avoid non-integer DPI lower and upper borders being diluted):
+ * 1. The outline itself -> light gray frame (kStroke logical pixel)
+ * 2. Shrink the outline of kStroke -> gray inner frame (kInnerStroke logical pixel)
+ * 3. body area (shrink two turns) -> body background color
  *
- * 内缩不是简单地把矩形缩小:kStroke 是"垂直于边"的宽度,曲线段的采样点要
- * 沿法线偏移,否则 45° 的过渡段上那条 1px 边框看上去只有别的边的 70%。
+ * Shrinking is not simply shrinking the rectangle: kStroke is the width "perpendicular to the side", and the sampling points of the curve segment must be
+ * Offset along the normal line, otherwise the 1px border on the 45° transition segment will only look 70% of the other sides.
  */
 
 #include <QColor>
@@ -39,115 +39,111 @@
 
 namespace litewidget2 {
 
-/// strip 的高度(也是 body 顶边的 y 坐标)。
+/// The height of strip (also the y coordinate of the top edge of body).
 constexpr int kStripHeight = 22;
-/// 圆角半径;2px 足够,再大就显得软。
+/// Corner radius; 2px is enough, any larger will make it look soft.
 constexpr int kBodyRadius = 2;
-/// strip / 标题栏右上角的圆角半径。
+/// strip / The corner radius of the upper right corner of the title bar.
 constexpr int kTabRadius = 2;
-/// 最外层浅灰边框的宽度(逻辑像素)。
+/// The width (logical pixels) of the outermost light gray border.
 constexpr int kStroke = 1;
-/// 内层条灰边框的宽度(逻辑像素)。1px 在深色底上几乎看不出来,给 4px。
+/// The width of the inner gray border (logical pixels). 1px is barely noticeable on a dark base, giving 4px.
 constexpr int kInnerStroke = 4;
 
-// ---- 配色(所有 lite 窗口共用,只在这里改) ----
-/// 最外层浅灰边框。185 太浅,和浅色桌面撞色;140 在深浅底上都看得见。
+// ---- Color matching (shared by all lite windows, only changed here) ----
+/// The outermost light gray border. 185 is too light and conflicts with the light-colored desktop; 140 is visible on both dark and light backgrounds.
 inline const QColor kOutlineColor(92, 92, 92);
-/// 凸起条 / 标题栏,同时也是内框色。
+/// The raised bar/title bar is also the inner frame color.
 inline const QColor kStripColor(0x18, 0x18, 0x18, 250);
-/// 凸起条 / 标题栏上面那层"玻璃":半透明,让标题栏透出后面的东西;边框和内框
-/// 仍然用不透明的 kStripColor,所以轮廓的锐度不变。
-/// 透明度不能太低:这条只有 22px 高,又比 body 亮不了多少,150 时整条几乎融进
-/// 背景,拖窗口找不到可以抓的地方(用户报的就是这个)。225 仍然透一点光,但
-/// 标题栏本身已经能看清边界。
+/// Raised bar/the layer of "glass" above the title bar: translucent, allowing the title bar to reveal what is behind it; borders and inner frames
+/// Still using opaque kStripColor, so the sharpness of the outline remains the same.
+/// The transparency cannot be too low: this one is only as high as 22px, and not much brighter than body. When the transparency is too low
+/// It will almost blend into the background, and you won't be able to find a place to grab it by dragging the window. 225 retains the sense of light transmission while keeping the title bar border clear.
 inline const QColor kStripGlassColor(0x18, 0x18, 0x18, 225);
-/// 任务进行中(和某个正在跑的任务绑定的窗口)的标题栏:绿,能一眼认出
-/// "这个窗口还在干活"。亮度比早期版本调高过一档(0x0e,0x2c,0x1e 太暗,
-/// 用户要求更亮),当前 (22,85,50) 在深色界面里清晰可辨、又不刺眼。
+/// The title bar of a task in progress (a window bound to a running task): green for easy recognition at a glance
+/// "This window is still working". (22,85,50) is clearly visible in dark interfaces without being dazzling.
 inline const QColor kStripColorBusy(0x16, 0x55, 0x32, 250);
-/// 任务态玻璃层(LiteWidget2 的标题条);同样保持不透明,绿色才看得出来。
+/// The task state glass layer (the title bar of LiteWidget2) also remains opaque, so the green color can be seen.
 inline const QColor kStripGlassColorBusy(0x16, 0x55, 0x32, 235);
-/// body 底色。标题栏保持 0x18,内容区压到个位数:同一片黑里靠这一点差值,
-/// 标题栏才读成"抬起来的一条"。
+/// body background color. The title bar remains 0x18, and the content area is reduced to single digits: the same black space depends on this little difference,
+/// The title bar reads "raised article".
 inline const QColor kBodyColor(0x03, 0x03, 0x03, 250);
-/// 内容面板的统一底色:比标题栏(0x18 = 24)更深一些。
-/// 所有 LiteWindow / LiteWidget2 的内容面板都用这一种颜色 —— 以前内容面板
-/// 不自己画底,直接透出宿主窗口的 QSS(主窗口的深绿就漏进了日志窗口),
-/// 或者各自写一种深色,同一个程序里窗口反差不一致。消费方仍可以用自己的
-/// QSS 覆盖(面板自己的样式表优先级更高),但默认必须是这一种。
+/// The unified background color of the content panel: darker than the title bar (0x18 = 24).
+/// All content panels of LiteWindow / LiteWidget2 use this color; consumers can use their own
+/// QSS override (the panel's own style sheet has higher priority), but the default must be this one.
 inline const QColor kPanelColor(0x0e, 0x0e, 0x0e);
-/// 内容面板相对窗口边缘让出来的距离(外框 + 内框)。
+/// The distance between the content panel and the edge of the window (outer frame + inner frame).
 inline constexpr int kContentInset = kStroke + kInnerStroke;
-/// 拖动把手的宽度(关闭按钮左边那一段,普通状态下只占 strip 的一格)。
+/// The width of the drag handle (the section to the left of the close button, which only occupies one space of strip in normal state).
 constexpr int kHandleWidth = 36;
-/// 每个窗口按钮的宽度(关闭 / 还原 / 最小化共用)。
+/// The width of each window button (shared by Close/Restore/Minimize).
 constexpr int kCloseWidth = 36;
-/// 过渡区 + 平地 占窗口宽度的比例(1 - 0.618)。
+/// Transition area + flat area as a proportion of the window width (1 - 0.618).
 constexpr qreal kTabWidthRatio = 0.382;
-/// cos^2 过渡的宽度:取"中心点切线斜率 = 1"(45°)的比例。
-/// y = h*cos^2(pi t/2) 在 t=0.5 的斜率是 -h*pi/(2w),令其为 1 得 w = h*pi/2。
+/// Width of the cos^2 transition: chosen so the centre tangent slope is 1 (45 degrees).
+/// y = h*cos^2(pi t/2) has slope -h*pi/(2w) at t=0.5; setting it to 1 gives w = h*pi/2.
 constexpr int kSlopeWidth = 35;   // = round(22 * pi / 2)
 
-/// 曲线段的边框内缩增益。1px 的斜线会被抗锯齿摊到两个像素上,看起来比直边
-/// 淡一半;中段加粗到 1.75 倍,两端按 sin^2 渐回 1,和直边严丝合缝。
+/// Border inset gain on curved segments: a 1px diagonal spreads over two antialiased pixels
+/// and looks half as strong as a straight edge; thicken the middle to 1.75x and ease back to 1 at both ends with sin^2.
 constexpr qreal kSlopeInsetGain = 1.75;
 
-/// 平地部分的最小宽度(把手 + 关闭)。
+/// Minimum width of the flat part (handle + close).
 int flatWidth();
-/// 余弦平方过渡的水平跨度;固定 = kSlopeWidth(中心切线 45°)。
+/// Horizontal span of the cosine-squared transition; fixed at kSlopeWidth (45-degree centre tangent).
 int slopeWidth(int windowWidth);
-/// 凸起部分总宽(过渡 + 平地),总宽按窗口宽度 0.382 走。
+/// Total tab width (transition + flat), proportional to 0.382 of the window width.
 int tabWidth(int windowWidth);
 
-/// 凸起条里"平地"那一段(把手 + 关闭),贴右边缘;最大化时返回整条标题栏。
+/// Flat segment of the tab (handle + close) pinned to the right edge; when maximized returns the whole title bar.
 QRect stripRect(const QRect& window, bool maximized = false);
-/// 拖动区:普通状态从过渡区左端到关闭按钮左边;最大化时是标题栏左侧空区。
+/// Drag area: In normal state, it is from the left end of the transition area to the left side of the close button; when maximized, it is the empty area on the left side of the title bar.
 QRect handleRect(const QRect& window, bool maximized = false);
-/// 关闭按钮(两种状态下都在最右一格)。
+/// Close button (in the rightmost space in both states).
 QRect closeRect(const QRect& window, bool maximized = false);
-/// 还原按钮(只有最大化时才显示),在关闭按钮左边一格。
+/// The restore button (only displayed when maximized) is one space to the left of the close button.
 QRect toggleRect(const QRect& window, bool maximized = false);
-/// 最小化按钮(只有最大化时才显示),在还原按钮左边一格。
+/// Minimize button (only displayed when maximized), one space to the left of the restore button.
 QRect minimizeRect(const QRect& window, bool maximized = false);
-/// body 矩形(y 从 kStripHeight 起)。
+/// body Rectangular (y from kStripHeight).
 QRect bodyRect(const QRect& window);
 
 /**
- * @brief cos^2 过渡的采样点,从左到右排列。
+ * @brief cos^2 Transition sampling points, arranged from left to right.
  *
  * t = (x - x0) / sw,y(x) = h * cos^2(pi * t / 2):
- * 最左点 y = kStripHeight(接 body 顶边),最右点 y = 0(接 strip 顶边),
- * 两端切线水平。样本数至少 24(LW-03),默认 32。
+ * The leftmost point y = kStripHeight (connected to the top edge of body), the rightmost point y = 0 (connected to the top edge of strip),
+ * The tangents at both ends are horizontal. The number of samples is at least 24 (LW-03), and the default is 32.
  *
- * inset > 0 时每个点沿"指向形状内部"的法线偏移 inset,用来做等宽的边框。
+ * When inset > 0, each point is offset inset along the normal line "pointing inside the shape", which is used to make a constant-width border.
  */
 QVector<QPointF> slopePoints(const QRectF& window, int samples = 32,
                              qreal inset = 0.0);
 
 /**
- * @brief 整个窗口的轮廓(普通 = 凸起条形状,最大化 = 圆角矩形)。
+ * @brief The outline of the entire window (normal = raised bar shape, maximized = rounded rectangle).
  *
- * @param inset 向内收缩的距离,按"垂直于边"计算:直边直接减 inset,cos^2
- *              过渡段沿法线偏移,所以过渡段的边框和直边一样宽。
+ * @param inset The distance of inward contraction is calculated as "perpendicular to the side": directly subtract inset, cos^2 from the straight side
+ * The transition is offset along the normal line, so the border of the transition is as wide as the straight edge.
  */
 QPainterPath outlinePath(const QRectF& window, bool maximized = false,
                          qreal inset = 0.0);
 
 /**
- * @brief body 的填充形状(底部两角圆角,顶部平直)。
+ * @brief The filled shape of body (the two corners at the bottom are rounded and the top is straight).
  *
- * @param inset     左右下三边内缩的距离。
- * @param insetTop  顶边是否也内缩。普通状态要(顶边就是窗口外轮廓,需要
- *                  外框 + 内框);最大化时标题栏在窗口内部,顶边不内缩,
- *                  否则标题栏和 body 之间会多出一条灰线。
+ * @param inset The distance between the left and right lower sides.
+ * @param insetTop Is the top edge also retracted? In the normal state (the top edge is the outline of the window, it is necessary
+ * Outer frame + inner frame); when maximized, the title bar is inside the window and the top edge is not retracted.
+ * Otherwise, there will be an extra gray line between the title bar and body.
  */
 QPainterPath bodyPath(const QRectF& window, int inset, bool insetTop = true);
 
 /**
- * @brief 内容面板的裁剪形状(左上/左下/右下圆角,右上直角)。
+ * @brief The cropping shape of the content panel (upper left/lower left/lower right rounded corners, upper right right corner).
  *
- * 面板自己会按旧配色画深色底(parent 的 QSS),不裁的话会把 body 的圆角
- * 盖成方的。
+ * The panel itself will be painted with a dark background according to the old color scheme (QSS for parent). If not cut, the corners of body will be rounded.
+ * Covered in a square shape.
  */
 QPainterPath contentPath(const QRectF& contentRect, qreal radius = kBodyRadius);
 

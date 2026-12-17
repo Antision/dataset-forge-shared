@@ -5,135 +5,105 @@
 #include <QByteArray>
 #include <QImage>
 #include <vector>
-#include <QDateTime>
-#include <QFile>
-#include <QFileInfo>
-
-// 只为 traceShift 用:不引入 utils.h,免得头文件互相牵连(定义在 utils.cpp)
-namespace dedupenv { QString logDir(); }
 
 namespace dedup {
 
 /*
- * Shift 区域选择/切 pair 的现场追踪(写 <logDir>/shift_trace.log)。
- * 只在排查"Shift 从很靠前的位置开始选"这类问题时用,调用点很少、开销可忽略。
- *
- * 写成 inline 是为了让只跑视图单测(lvshift)的构建也能用,不必把整个
- * deduputils.cpp(它带 OpenCV)拖进去。
- */
-inline void traceShift(const QString &line)
-{
-    static const QString path = [] {
-        const QString dir = ::dedupenv::logDir();
-        return dir.isEmpty() ? QString() : dir + QStringLiteral("/shift_trace.log");
-    }();
-    if (path.isEmpty()) return;
-
-    const QFileInfo fi(path);
-    if (fi.exists() && fi.size() > 4 * 1024 * 1024) return;   // 别把内存盘塞满
-
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Append)) return;
-    const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss.zzz"));
-    f.write(QStringLiteral("[%1] %2\n").arg(ts, line).toUtf8());
-}
-
-/*
- * 计算一段内存(buffer,通常是整个图片文件的内容)的SHA-256原始摘要(32字节)。
- * 结果写入 outRaw32(必须至少有32字节空间)。
+ * Calculate the SHA-256 raw digest (32 bytes) of a segment of memory (buffer, usually the contents of the entire image file).
+ * The result is written to outRaw32 (must have at least 32 bytes of space).
  */
 void computeSHA256(const QByteArray &data, char *outRaw32);
-/* 32字节原始摘要 -> 64个字符的十六进制字符串 */
+/* 32-byte raw digest -> 64-character hex string */
 QString sha256ToHex(const char *raw32);
-/* 计算文件的SHA-256并返回“文件内容指纹”;读取失败时返回全0摘要,outOk(可选)表示是否成功 */
+/* Calculate the SHA-256 of the file and return the "file content fingerprint"; return an all-0 summary when the read fails, outOk (optional) indicates whether it was successful */
 QByteArray fileSHA256(const QString &path, bool *outOk = nullptr);
 
 /* ------------------------------------------------------------------ */
-/* current_sha256.json:下载器维护的"当前目录 SHA 清单"                  */
+/* "Current directory SHA list" maintained by current_sha256.json: downloader */
 /* ------------------------------------------------------------------ */
 
 /*
- * 一条来自 current_sha256.json 的记录。
- * 它只有 SHA(没有 pHash/ORB),所以只能省掉"算 SHA"这一步,
- * 需要视觉特征的流程仍然要自己算 —— 别把它当 tscch 用。
+ * A record from current_sha256.json.
+ * It only has SHA (no pHash/ORB), so the step of "calculating SHA" can only be omitted.
+ * Processes that require visual features still need to be calculated by themselves - don't use it as tscch.
  */
 struct ShaRecordEntry {
     qint64     size    = -1;
     qint64     mtimeMs = -1;
-    QByteArray sha256;            // 32 字节原始摘要
+    QByteArray sha256;            // 32 bytes raw digest
 };
 
 /*
- * 沿 roots 各自的父链(最多 3 层,和 tscch 的查找规则一致)收集
- * current_sha256.json,合并成一张 "绝对路径(小写、正斜杠) -> 记录" 的表。
- * 同一个路径出现多次时,以离 root 更近(先找到)的那份为准。
+ * Collect along the respective parent chains of roots (up to 3 levels, consistent with the search rules of tscch)
+ * current_sha256.json, merged into a table of "absolute path (lowercase, forward slash) -> record".
+ * When the same path appears multiple times, the one closer to root (found first) shall prevail.
  */
 QHash<QString, ShaRecordEntry> loadShaRecords(const QStringList &roots);
 
-/* 写回 current_sha256.json 的一条(relPath 相对 root,统一 '/') */
+/* Write back one of current_sha256.json (relPath is relative to root, unified '/') */
 struct ShaWriteItem {
     QString        relPath;
     ShaRecordEntry rec;
 };
 
 /*
- * 把一批 SHA 记录合并写进 <root>/current_sha256.json(只增/更新,不删)。
- * 去重窗口算完 SHA 后调用,让下次 binary/import dedupe 少读盘。
- * 返回写入/更新的条数;失败返回 -1 并写 outErr。
+ * Merge a batch of SHA records into <root>/current_sha256.json (only add/update, not delete).
+ * The deduplication window is called after calculating SHA, so that binary/import dedupe will have less disk reads next time.
+ * Returns the number of items written/updated; on failure, returns -1 and writes outErr.
  */
 int writeShaRecords(const QString &root, const QVector<ShaWriteItem> &items,
                     QString *outErr = nullptr);
 
-/* 路径规范化键(小写 + 正斜杠 + 去掉 ./ 与重复分隔符) */
+/* Path normalization key (lowercase + forward slash + remove ./ and repeat delimiters) */
 QString shaRecordKey(const QString &absPath);
 
-/* 命中且 size/mtime 都对得上 -> 返回 true 并写出摘要 */
+/* hits and size/mtime matches -> return true and write the summary */
 bool shaRecordFor(const QHash<QString, ShaRecordEntry> &table, const QString &absPath,
                   qint64 size, qint64 mtimeMs, QByteArray *outSha);
-/* 便捷判断:两个32字节摘要是否相同 */
+/* Convenient judgment: whether two 32-byte digests are the same */
 inline bool sameSHA256(const char *a, const char *b) { return std::memcmp(a, b, 32) == 0; }
 
-/* 缩略图统一的最大长宽(px) */
+/* Unified maximum length and width of thumbnails (px) */
 constexpr int kThumbnailMaxSize = 128;
 
 /*
- * 无损格式统一使用的“质量”值(PNG / 无损WebP)。
- * 在评估两个版本哪个更优时,它比任何有损格式都高。
+ * The "quality" value used uniformly by lossless formats (PNG / lossless WebP).
+ * When evaluating which of the two versions is better, it ranks higher than any lossy format.
  */
 constexpr int kLosslessQuality = 101;
 
 /*
- * 质量无法估计时的中性档位。
+ * Neutral gear when quality cannot be estimated.
  *
- * 目前只会用于有损 WebP 解析失败的情况（文件损坏/截断、动画的后续帧不是
- * keyframe）。正常的有损 WebP 会走 webpquality 的真实估计值，所以不要再把
- * 它当成"有损 WebP 一律 60"的捷径 —— 那个行为已经去掉了。
+ * Currently it will only be used when lossy WebP parsing fails (file is damaged/truncated, subsequent frames of animation are not
+ * keyframe). Normal lossy WebP will take the true estimated value of webpquality, so don't put it again
+ * It was used as a shortcut to "lose WebP all 60" - that behavior has been removed.
  */
 constexpr int kUnknownQualityRank = 60;
 
 /*
- * 通过文件头判断真实图片格式(比扩展名可靠)。
- * 返回小写格式名:"jpg" / "png" / "webp" / "gif" / "bmp" / "tif",无法判断时返回空字符串。
+ * Determine the real image format through the file header (more reliable than the extension).
+ * Return the name in lowercase format: "jpg" / "png" / "webp" / "gif" / "bmp" / "tif". If it cannot be determined, an empty string is returned.
  */
 QString detectImageFormat(const QByteArray &data);
 
-/* 计算质量:jpg用libjpeg量化表估计;png/无损webp返回kLosslessQuality;
- * 有损webp解析VP8帧头的量化索引(见 webpquality.h),其它返回-1(表示无法估计)。 */
+/* Calculation quality: jpg is estimated using the libjpeg quantization table; png/ is lossless and webp returns kLosslessQuality;
+ * Lossy webp parses the quantization index of the VP8 frame header (see webpquality.h), otherwise it returns -1 (indicating that it cannot be estimated). */
 int estimateImageQuality(const QByteArray &data, const QString &formatHint = QString());
 
 /*
- * 把任意图像矩阵转换成缩略图:最长边不超过maxSize,保持纵横比。
- * 会正确处理 16bit / 灰度 / BGRA / 不同通道数的输入。
+ * Convert any image matrix into a thumbnail: the longest side does not exceed maxSize, maintaining the aspect ratio.
+ * Will correctly handle 16bit / grayscale / BGRA / inputs with different channel numbers.
  */
 QImage makeThumbnail(const cv::Mat &src, int maxSize = kThumbnailMaxSize);
 
 /*
- * 直接从文件读取并生成缩略图(读取失败返回空QImage)。
+ * Read directly from the file and generate thumbnails (read failure returns empty QImage).
  *
- * 实现上优先走 QImageReader 的"按需缩小解码"(JPEG 的 DCT 缩放 / PNG 的行抽样),
- * 避免为了 128px 的缩略图去完整解码一张 1600x2200 的大图 ——
- * 后者在列表里成百上千行滚过去时是实打实的性能灾难。
- * 只有当 Qt 的解码器不支持缩放解码时才退化成"全解码再 resize"。
+ * Implement the "on-demand reduction decoding" of QImageReader (DCT scaling of JPEG / row sampling of PNG),
+ * Avoid completely decoding a large image of 1600x2200 for the thumbnail of 128px——
+ * The latter is a real performance disaster when hundreds or thousands of rows scroll through the list.
+ * Only when the decoder of Qt does not support scaling decoding will it degrade to "full decoding then resize".
  */
 QImage makeThumbnailFromFile(const QString &path, int maxSize = kThumbnailMaxSize);
 
@@ -141,72 +111,72 @@ uint64_t computePHash(const cv::Mat &img);
 uint64_t computeDHash(const cv::Mat &bgr);
 int hammingDistance(uint64_t a, uint64_t b);
 
-/* ============================ ORB 几何校验 ============================ */
+/* ============================ ORB Geometry Check ============================ */
 
 /*
- * 特征提取参数。改这里必须同时 bump cacheio 的 tscch 版本号,否则旧缓存里的
- * 描述子/关键点与新版判据不匹配(旧记录会被整体丢弃重算)。
+ * Feature extraction parameters. When changing this, you must also change the tscch version number of bump cacheio, otherwise the version number in the old cache
+ * The descriptor/key point does not match the new version of the criteria (old records will be discarded and recalculated as a whole).
  *
- * 为什么缩到长边 1024 再提特征(实测 2673x2732):
- *   ORB(500) 原图  118ms   -> 500 个点撒在 730 万像素上,平均 1.5 万像素才有 1 个
- *   ORB(800) 1024  16ms    -> 快 7 倍,而且特征点在图上分布均匀得多
- * 特征点均匀 >> 特征点多。原图方案是"又慢又稀"。
+ * Why shrink to the long side 1024 and mention the features (actual measurement 2673x2732):
+ * ORB(500) Original image 118ms -> 500 dots are scattered on 7.3 million pixels, with an average of 1 in 15,000 pixels.
+ * ORB(800) 1024 16ms -> 7 times faster, and the feature points are much more evenly distributed on the graph
+ * Uniform feature points >> Many feature points. The original plan was "slow and sparse".
  */
 constexpr int kOrbLongEdge      = 1024;
 constexpr int kOrbFeatureCount  = 800;
 
 /*
- * 几何校验的判据。数值来自实测(长边1024/800特征):
+ * Criteria for geometric verification. Values come from actual measurements (long side 1024/800 characteristics):
  *
- *   样本                    内点   内点/命中
- *   pair1 草稿-成品           88     0.90      <- 必须过
- *   pair2 大图-缩略          334     0.93      <- 必须过
- *   负样本(跨对 4 组)        3-12   0.28-0.67  <- 必须不过
- *   负样本(同页 UI 截图 6 组) 5-46   0.10-0.35  <- 必须不过
+ * Sample interior point interior point/hit
+ * pair1 Draft-Finished 88 0.90 <- Must pass
+ * pair2 Large picture-Thumbnail 334 0.93 <- Must pass
+ * Negative sample (across 4 groups) 3-12 0.28-0.67 <- Must pass
+ * Negative sample (same page UI screenshots 6 groups) 5-46 0.10-0.35 <- Must pass
  *
- * 两个条件是"与"关系,各挡一类误报:
- *   · minInliers    挡住"只对了十几个点、凑巧排成一条线"的退化解
- *   · minInlierRatio 挡住"命中很多但几何上互相矛盾"的(同页截图 max 46 个内点,
- *                    但一致率只有 0.19)
+ * The two conditions are "AND" related, each blocking a type of false alarm:
+ * · minInliers blocks the degenerate solution of "only a dozen points are correct and they happen to line up"
+ * · minInlierRatio blocks "many hits but geometrically contradictory" (screenshot of the same page max 46 interior points,
+ * But the agreement rate is only 0.19)
  */
 struct OrbVerifyOptions {
-    float  loweRatio      = 0.75f;  // Lowe ratio test 阈值
-    int    minGood        = 12;     // 双向互查后的命中数少于此值不做 RANSAC
-    int    minInliers     = 30;     // 内点绝对数门槛
-    double minInlierRatio = 0.55;   // 内点 / 命中,几何一致率
-    double ransacThresh   = 3.0;    // 重投影误差(长边1024坐标下的像素)
+    float  loweRatio      = 0.75f;  // Lowe ratio test Threshold
+    int    minGood        = 12;     // If the number of hits after two-way mutual check is less than this value, no action will be taken. RANSAC
+    int    minInliers     = 30;     // Interior point absolute number threshold
+    double minInlierRatio = 0.55;   // Interior point/hit,geometric consistency rate
+    double ransacThresh   = 3.0;    // Reprojection error (pixels at 1024 coordinates on the long side)
     /*
-     * 相似变换的尺度容许范围。两张图在提特征前都已把长边缩到 1024,
-     * 所以同一张图的两个版本之间尺度应该接近 1;尺度塌到 0 是退化解(必拒)。
+     * The scale tolerance range of similar transformations. The long side of both pictures has been reduced to 1024 before adding features.
+     * Therefore, the scale between two versions of the same picture should be close to 1; the scale collapse to 0 is a degenerate solution (must be rejected).
      */
     double minScale       = 0.2;
     double maxScale       = 5.0;
 };
 
 struct OrbVerifyResult {
-    int    keypoints   = 0;    // min(两侧特征点数),用于覆盖率
-    int    good        = 0;    // Lowe ratio 通过的命中数
-    int    inliers     = 0;    // RANSAC 内点数
-    double inlierRatio = 0.0;  // inliers / good,判据之一,也是界面上显示的"ORB similarity"
-    double coverage    = 0.0;  // inliers / keypoints,内点覆盖了多少比例的特征点
+    int    keypoints   = 0;    // min (number of feature points on both sides), used for coverage
+    int    good        = 0;    // Lowe ratio Number of hits passed
+    int    inliers     = 0;    // RANSAC internal points
+    double inlierRatio = 0.0;  // inliers / good, one of the criteria, is also "ORB similarity" displayed on the interface
+    double coverage    = 0.0;  // inliers / keypoints, what proportion of feature points are covered by the inner points
     bool   matched     = false;
 };
 
 /*
- * ORB 几何校验:描述子 + 关键点坐标 -> 是否"同一张图"。
+ * ORB Geometry check: descriptor + key point coordinates -> whether they are "the same picture".
  *
- * 为什么不是单应(cv::findHomography):
- *   单应是 8 自由度,点少的时候容易拟合出荒谬的透视变换,把两张不同的图也"配上"。
- *   而"轻微旋转 + 裁切 + 缩放"本质是一个相似变换(4 自由度:旋转/等比缩放/平移),
- *   用 cv::estimateAffinePartial2D 恰好是欠定程度最低、最不容易过拟合的模型。
- *   实测两者内点数接近(pair1 88 vs 87,pair2 334 vs 339),
- *   但相似变换在负样本上更保守(cross1B2B: 12 个内点 vs 单应的 5 个,
- *   都被"内点≥30"这一条挡住)。
+ * Why not homography (cv::findHomography):
+ * The homography has 8 degrees of freedom. When there are few points, it is easy to fit ridiculous perspective transformations and "match" two different pictures.
+ * And "slight rotation + cropping + scaling" is essentially a similar transformation (4 degrees of freedom: rotation/proportional scaling/translation),
+ * Use cv::estimateAffinePartial2D, which happens to be the least underdetermined model and least prone to overfitting.
+ * The actual measured points are close to each other (pair1 88 vs 87, pair2 334 vs 339),
+ * But the similarity transformation is more conservative on negative samples (cross1B2B: 12 interior points vs homography 5,
+ * All are blocked by the "inner point ≥ 30" item).
  *
- * ptsA / ptsB 是 Nx2 CV_32F 的关键点坐标(顺序必须与描述子行一一对应)。
- * 没有关键点坐标就做不了几何校验(只剩描述子统计,也就是那个不可靠的老口径),
- * 所以任一为空、或行数与描述子对不上,一律返回 matched=false。
- * 关键点跟描述子一起存进 tscch,正常情况下不会出现这种情况。
+ * ptsA / ptsB are the key point coordinates of Nx2 CV_32F (the order must correspond one-to-one with the descriptor row).
+ * Without key point coordinates, geometric verification cannot be done (only descriptor statistics are left, which is the unreliable old caliber).
+ * Therefore, if any one is empty, or the row number does not match the descriptor, matched=false will be returned.
+ * The key points are stored in tscch together with the descriptor. This situation will not occur under normal circumstances.
  */
 OrbVerifyResult verifyOrbPair(const cv::Mat &descA, const cv::Mat &ptsA,
                               const cv::Mat &descB, const cv::Mat &ptsB,
@@ -225,7 +195,7 @@ cv::Mat readImageBGRA(const QString &path);
 cv::Mat ensureBGR8(const cv::Mat &src);
 
 /*
- * 返回: tuple(grayDiff, pixelDiffRatio, meanDiff)
+ * Return: tuple(grayDiff, pixelDiffRatio, meanDiff)
  * - grayDiff: CV_8UC1, per-pixel absdiff magnitude (0..255)
  * - pixelDiffRatio: double (0..1) = fraction of pixels with grayDiff > thresh
  * - meanDiff: double (0..1) = mean(grayDiff)/255.0
@@ -233,24 +203,23 @@ cv::Mat ensureBGR8(const cv::Mat &src);
 std::tuple<cv::Mat, double, double> computePixelDiff(const cv::Mat &aBGR_in, const cv::Mat &bBGR_in, double threshVal = 4.0);
 
 /*
- * 把一对图片对齐到同一张画布上(像素比较和显示都用它)。
+ * Align a pair of images to the same canvas (used for both pixel comparison and display).
  *
- * 名字刻意不叫 makeAlignedPair:datasetwindow.cpp 里已经有一个同名的**文件内**
- * 局部函数,一旦同名,那边未限定的调用会变成二义(实测编译报 C2668)。
+ * The name is deliberately not called makeAlignedPair:datasetwindow.cpp. There is already a **file with the same name**
+ * Once a local function has the same name, unqualified calls there will become ambiguous (actual compilation report is C2668).
  *
- * 规则(按需求):
- *   1) 画布 = 两张图各方向取最大(union),两边的输出尺寸一定相同;
- *   2) 缩放系数 = min(画布宽/本图宽, 画布高/本图高),因为画布取的是 max,
- *      所以系数恒 >= 1 —— **只放大,绝不降采样**(降采样会让两张不同的图
- *      在像素比较里变得一样,进而误删真实数据);
- *   3) 具体到一张图:
- *        - 两条边都比对方小 -> 放大到"其中一条边先够到对方",另一条边补边;
- *        - 一条边已经更大、另一条更小 -> 系数正好是 1,**完全不缩放**,只补边;
- *      (旧实现在"系数≈1"时跳过补边,再由调用方 resize 到同一尺寸,
- *       于是这种图会被硬拉变形 —— 长宽比失真的根源)
- *   4) 补边用黑色、左右/上下各分一半 -> 内容在画布里居中,两张图的中心自然对齐。
+ * Rules (as required):
+ * 1) Canvas = Take the largest value in each direction of the two pictures (union), and the output size on both sides must be the same;
+ * 2) Scaling factor = min (canvas width/this picture width, canvas height/this picture height), because the canvas is max,
+ * So the coefficient is always >= 1 - **Only amplify, never downsample** (Downsampling will make two different pictures
+ * become the same in pixel comparison, thereby mistakenly deleting real data);
+ * 3) Specific to a picture:
+ * - Both sides are smaller than the other side -> Zoom in to "one side reaches the other side first", and the other side complements the side;
+ * - One side is already larger and the other is smaller -> The coefficient is exactly 1, **no scaling at all**, only the side is supplemented;
+ * When the coefficient ≈ 1, the edges must also be supplemented; otherwise, the caller resize will stretch the image, resulting in aspect ratio distortion.
+ * 4) Use black as the supplementary edge, and divide the left and right/upper and lower halves respectively -> The content is centered in the canvas, and the centers of the two pictures are naturally aligned.
  *
- * 输出一定是【独立缓冲区】,调用方可以就地改写,不会污染缓存里的原图。
+ * The output must be an [independent buffer], and the caller can rewrite it in place without polluting the original image in the cache.
  */
 void alignPairToCommonSize(const cv::Mat &A, const cv::Mat &B, cv::Mat &outA, cv::Mat &outB);
 
@@ -258,51 +227,51 @@ QImage cvMatToQImageRGBA(const cv::Mat &src); // for overlay (RGBA)
 QImage cvMatToQImageRGB(const cv::Mat &src);
 
 /*
- * 把矩阵转成 QImage::Format_RGB32(不透明 32bpp)。
+ * Convert the matrix to QImage::Format_RGB32 (opaque 32bpp).
  *
- * 专门给"去重窗口里要反复显示的大图"用。原因(实测 12.6MP):
- *   QPixmap::fromImage(RGB888 / RGBA8888) ≈ 24~29ms —— 每次都要做一遍全图格式转换;
- *   QPixmap::fromImage(RGB32)             ≈ 0ms   —— 无需转换,QImage 直接就能被 pixmap 接过去。
- * 去重窗口每切一对图都要走两次这个转换,而且 highlight 定时器还会不停重绘,
- * 所以这里选择在后台线程多花一次 cvtColor(约 10ms),换 UI 线程每次省 24ms。
+ * Specially used for "large images that need to be displayed repeatedly in the deduplication window". Reason (actual measurement 12.6MP):
+ * QPixmap::fromImage(RGB888 / RGBA8888) ≈ 24~29ms —— Full image format conversion must be done every time;
+ * QPixmap::fromImage(RGB32) ≈ 0ms —— No conversion is required, QImage can be directly connected to pixmap.
+ * Each pair of pictures in the deduplication window must go through this conversion twice, and the highlight timer will continue to redraw.
+ * So here we choose to spend one more cvtColor (about 10ms) in the background thread, and save 24ms each time by replacing the UI thread.
  *
- * 注意:RGB32 没有 alpha 通道,4 通道输入的 alpha 会被丢弃。
- * 需要保留透明度的场景请用 cvMatToDisplayQImage()。
+ * Note: RGB32 does not have alpha channel, and the 4-channel input alpha will be discarded.
+ * For scenes that need to preserve transparency, please use cvMatToDisplayQImage().
  */
 QImage cvMatToQImageRGB32(const cv::Mat &src);
 
 /*
- * 显示图专用转换:先在后台判断这张图"是不是真的有透明像素",再决定格式。
- *   完全不透明(绝大多数情况,包括那些"有 alpha 通道但全 255"的 PNG)
- *       -> Format_RGB32,后续 QPixmap::fromImage 和绘制都是零转换/最快路径;
- *   真的存在 alpha != 255 的像素
- *       -> Format_RGBA8888,交给显示控件走棋盘格,保留原来的观感。
- * 判断本身(抽一遍 alpha 通道取最小值)只在后台跑一次,不占 UI 线程。
+ * Special conversion for displaying pictures: first determine whether the picture really has transparent pixels in the background, and then decide on the format.
+ * Completely opaque (in most cases, including those "PNG with alpha channels but full 255")
+ * -> Format_RGB32, subsequent QPixmap::fromImage and drawing are zero conversion/fastest path;
+ * There really are pixels with alpha != 255
+ * -> Format_RGBA8888, leave it to the display control to display the checkerboard pattern.
+ * The judgment itself (sampling the alpha channel once and taking the minimum value) only runs once in the background and does not occupy the UI thread.
  */
 QImage cvMatToDisplayQImage(const cv::Mat &src);
 
 QStringList supportedExtensions(); // list of supported image extensions
 
 /*
- * path 是否等于 dir、或者位于 dir 之下(忽略大小写,Windows 友好)。
- * 用于判断一个文件归哪个 tscch / 哪个 input folder 管。
+ * Is path equal to dir, or below dir (ignoring case, Windows is friendly).
+ * Used to determine which tscch / which input folder pipe a file belongs to.
  */
 bool isUnderOrEqual(const QString &path, const QString &dir);
 
 /*
- * 该文件相对于 rootFolder 的"顶层子目录"名。
- *   rootFolder/x.jpg        -> ""      (直接放在 rootFolder 下)
+ * This file is relative to the "top-level subdirectory" name of rootFolder.
+ * rootFolder/x.jpg -> "" (directly placed under rootFolder)
  *   rootFolder/a/x.jpg      -> "a"
  *   rootFolder/a/b/x.jpg    -> "a"
- * internal == 1(半勾选)时用它判断两个文件是不是在同一个顶层子目录里。
+ * When internal == 1 (half-checked), use it to determine whether two files are in the same top-level subdirectory.
  */
 QString topLevelSubDirOf(const QString &rootFolder, const QString &filePath);
 
 
 
 struct JpegQualityEstimate {
-    int quality = -1;              // 1..100, 或 -1 表示无法可靠估计
-    double error = std::numeric_limits<double>::infinity(); // 越小越像标准 IJG 表
+    int quality = -1;              // 1..100, or -1 means it cannot be estimated reliably
+    double error = std::numeric_limits<double>::infinity(); // The smaller, the more like the standard IJG table
     double confidence = 0.0;       // 0..1
     bool likelyStandardIJG = false;
 };

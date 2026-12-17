@@ -34,8 +34,7 @@ int teTagList::initialize_push_back(std::shared_ptr<teTag> tag)
         connectTag(tag);
         // Building a list (a caption being loaded) is not an edit: it must not
         // land on the undo stack, and the state the first real edit starts from
-        // has to include it. The old code pushed an "edit" record and advanced
-        // inip past it, which is the same statement with more moving parts.
+        // has to include it.
         syncUndoBaseline();
         return tags.size() - 1;
     }
@@ -127,10 +126,9 @@ int teTagList::edit(std::shared_ptr<teTag> core, QString text, int removeDuplica
         // the user touching the tag.
         const bool userGesture = recordingChanges();
         // read() announces the change itself (edit_with_layout), which is what
-        // makes the tag widgets, the editors and the list view react at once -
-        // an in-place text change used to be visible in the list only after the
-        // next repaint. The list records and re-emits it below instead, so its
-        // own reaction to that signal is suppressed while it runs.
+        // makes the tag widgets, the editors and the list view react at once
+        // instead of waiting for the next repaint. The list records and re-emits
+        // it below, so its own reaction is suppressed while it runs.
         ChangeSuppressor suppressor(this);
         std::lock_guard<std::recursive_mutex> lg(tagsMt);
         // Editing a tag - even entering the editor and confirming without changing
@@ -143,8 +141,7 @@ int teTagList::edit(std::shared_ptr<teTag> core, QString text, int removeDuplica
 
     if ((removeDuplicate == 1 || removeDuplicate == 2) && !core->retired) {
         // Merging: the tag the user just renamed wins, every identical tag is
-        // erased. Returning early here (as the old code did) is exactly what
-        // left two identical tags in the list.
+        // erased; returning early here would leave two identical tags in the list.
         //
         // A retired tag is skipped: an editor absorbed it while read() announced
         // the change (the clothes editor merges "brown boots" into "boots" and
@@ -193,9 +190,9 @@ int teTagList::insert(int pos, std::shared_ptr<teTag> tag, int removeDuplicate, 
     if (removeDuplicate == 2)
         remove_duplicate(tag, true);
 
-    // Announce the insertion *after* the list is consistent; the old code
-    // emitted before inserting, so a slot that inspected the list saw the tag
-    // missing (and a rejected insertion was announced as well).
+    // Announce the insertion *after* the list is consistent: otherwise a slot
+    // that inspects the list sees the tag missing, and rejected insertions are
+    // announced too.
     onTagInserted(tag, pos, ifSendSignal);
     return 0;
 }
@@ -291,8 +288,8 @@ teTag::teTag(const QList<teWord *> in){
 }
 
 teTag::teTag(const QString &str, bool forceSentence){
-    // The flag used to be dropped here, so a tag built as a sentence came out as
-    // a plain tag and was then edited in the wrong window.
+    // Keep the flag: a tag built as a sentence must be edited in the sentence
+    // window, not as a plain tag.
     read(str,true,forceSentence);
 }
 
@@ -457,9 +454,9 @@ teTag::operator QString() const
             continue;
         }
 
-        // 唯一不加空格的两种情况：
-        // 1. 左括号后
-        // 2. 右括号前
+        // The only two situations without spaces:
+        // 1. After the left bracket
+        // 2. Before the right bracket
         if (!isOpenParen(prev) && !isCloseParen(cur))
             out += ' ';
 
@@ -519,22 +516,22 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
     const QStringList lines =
         text.split('\n', Qt::KeepEmptyParts);
 
-    // 判断当前位置的 "..." 是否属于连续三个点。
-    // 只要这里是 "...", 就绝不能把其中任何一个 '.' 当成句号。
+    // Determine whether the "..." at the current position belongs to three consecutive points.
+    // As long as this is "...", any of the '.'s must not be regarded as a period.
     auto isEllipsis = [](const QString& line, int pos) -> bool {
         return pos >= 0 &&
                pos + 3 <= line.size() &&
                line.mid(pos, 3) == "...";
     };
 
-    // 找真正的句号。
+    // Find the real full stop.
     //
-    // 例如：
-    //   "abc."       -> 找到
-    //   "d..."       -> 找不到
-    //   "..."        -> 找不到
-    //   "abc...,def" -> 找不到
-    //   ". ."        -> 找不到（danbooru 符号 tag，点前后都是空格）
+    // For example:
+    //   "abc." -> found
+    //   "d..." -> not found
+    //   "..." -> not found
+    //   "abc...,def" -> not found
+    //   ". ." -> not found (danbooru symbol tag, there are spaces before and after the dot)
     // The comma-separated piece a dot sits in, trimmed. If that piece is a tag
     // the program knows, the dot is part of the tag and must not end a sentence.
     auto pieceAround = [](const QString& line, int pos) -> QString {
@@ -585,7 +582,7 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
             }
 
             // "ssss.gridman", ". .", "...": the piece is a tag of the table, so
-            // none of its dots is a sentence end (2026-12-14).
+            // none of its dots is a sentence end.
             if (g_tagLookup && g_tagLookup(pieceAround(line, pos))) {
                 ++pos;
                 continue;
@@ -599,20 +596,20 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
                 }
             }
 
-            // "...": 整组三个点跳过去
+            // "...": jump over the entire group of three points
             if (isEllipsis(line, pos)) {
                 pos += 3;
                 continue;
             }
 
-            // '.' 前必须是词字符（非空格）才是句号：". ." 这类符号 tag
-            // 的点是孤立的，前面是空格或行首，绝不能当句子结尾。
+            // '.' must be preceded by a word character (not a space) to be a period: ". ." This type of symbol tag
+            // The point is isolated, preceded by a space or the beginning of a line, and must not be used as the end of a sentence.
             if (pos == 0 || line[pos - 1] == ' ') {
                 ++pos;
                 continue;
             }
 
-            // 单独的 '.' 才是真正的句号
+            // A single '.' is the real period
             return pos;
         }
 
@@ -626,15 +623,15 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
             continue;
 
         /*
-         * 先判断这一行有没有真正的句号。
+         * First determine whether there is a real period in this line.
          *
-         * 没有真正句号：
-         *     完全按照普通 tag 处理。
+         * No real period:
+         * Processed exactly as normal tag.
          *
-         * 例如：
+         * For example:
          *     ...,a,b,d...,...
          *
-         * 得到：
+         * Get:
          *     ...
          *     a
          *     b
@@ -659,12 +656,12 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
         }
 
         /*
-         * 这一行存在真正的句号，
-         * 因此按照 sentence 解析。
+         * There is a real period in this line,
+         * Therefore it is parsed according to sentence.
          *
-         * 注意：
-         * sentence 内部的逗号全部保留，
-         * 不能再用 ',' 拆分。
+         * Note:
+         * All commas inside sentence are retained.
+         * Can no longer be split using ','.
          */
         int start = 0;
 

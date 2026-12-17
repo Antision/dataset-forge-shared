@@ -14,24 +14,24 @@
    <string>Form</string>
   </property>
   <property name="styleSheet">
-   <string notr="true">/* 底色只挂在窗口自己身上,不再写成 QWidget{...}:
-   面板(midWidget/sideWidget/info_widget)、QSplitter、QLabel 都不再自己画底,
-   统一透出窗口底色 -&gt; A/B 提示色只要一条窗口规则就能整片生效,
-   而且不会像裸声明那样把下面 QPushButton 的规则一起盖掉。 */
+   <string notr="true">/* The background color is only hung on the window itself and is no longer written as QWidget{...}:
+   The panels (midWidget/sideWidget/info_widget), QSplitter, and QLabel no longer draw the bottom by themselves.
+   Uniformly reveal the window background color - &gt; A/B The prompt color only needs one window rule to take effect for the entire film.
+   And it will not cover up the rules of QPushButton below like a naked statement. */
 QWidget{
 	background-color: rgb(11, 11, 11);
 	color:white;
 }
-/* A/B 侧提示色:由 C++ 改动态属性 abSide(updateWindowTitleAndBackground),
-   这里用属性筛选器匹配。注意 QSS 不会因属性变化自动重算,改完属性要 unpolish/polish。 */
+/* A/B side prompt color: change the dynamic attribute from C++ to abSide (updateWindowTitleAndBackground),
+   Use attribute filter matching here. Note that QSS will not be automatically recalculated due to attribute changes. After changing the attributes, unpolish/polish will be required. */
 QWidget#ImageDeduplicateWindow[abSide=&quot;A&quot;]{
 	background-color: rgb(40, 40, 40);
 }
 QWidget#ImageDeduplicateWindow[abSide=&quot;B&quot;]{
 	background-color: rgb(30, 30, 30);
 }
-/* 显示控件是自绘的(空图、图片留白边都是拿 palette().window() 填的),不吃上面的祖先规则,
-   得单独给它一条;改属性时 C++ 里会一并 repolish(见 updateWindowTitleAndBackground)。 */
+/* The display controls are self-drawn (empty pictures and blank edges of pictures are filled in with palette().window()), and do not follow the ancestor rules above.
+   You have to give it a separate entry; when changing the properties, repolish will be included in C++ (see updateWindowTitleAndBackground). */
 QWidget#img_display_widget{
 	background-color: rgb(18, 15, 25);
 }
@@ -190,14 +190,14 @@ QPushButton:disabled {
                 <string notr="true">color: rgb(255, 255, 255);</string>
                </property>
                <property name="toolTip">
-                <string>像素完全相同(像素差异 == 0)的那些对,留哪一份由它决定。
-folder deduplicate 的自动移动和 auto remove 按钮都按这个来。
+                <string>For those pairs with exactly the same pixels (pixel difference == 0), it is up to it to decide which copy to keep.
+Press this for the automatic movement of folder deduplicate and the buttons for auto remove.
 
-不勾:按文件大小判,保留较小的那个 —— 较大的那份只可能
-是多带了冗余信息或被重新编码过。
+Unchecked: Judge according to file size and keep the smaller one - the larger one can only be
+It contains extra redundant information or has been recoded.
 
-勾选:固定移除右侧 B(不再比较大小,也不看合集方向);
-像素有差异的对照旧,只是允许移除比保留侧更大的文件。</string>
+Check: Fixed removal of B on the right side (no longer comparing sizes, nor looking at the collection direction);
+The pixel difference is compared to the old one, which simply allows the removal of larger files than the preserved side.</string>
                </property>
                <property name="text">
                 <string>Ignore Size</string>
@@ -600,7 +600,7 @@ QPushButton:disabled{
 }</string>
          </property>
          <property name="text">
-          <string>没有待处理任务</string>
+          <string>No pending tasks</string>
          </property>
         </widget>
        </item>

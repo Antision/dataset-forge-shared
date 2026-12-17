@@ -450,7 +450,7 @@ void TagMarkRegistry::applyTextPattern(const QString& text,TagVisual& visual) co
     }
 
     // A plain colour word ("blue dress", "red eyes") is a colour too; the hair/eyes
-    // rules only cover "colour hair", so clothes used to stay uncoloured.
+    // rules only cover "colour hair"; clothes need this fallback to get a colour.
     if(colorNames.size()==1){
         applyColorName(colorNames.first(),visual);
         return;
@@ -645,8 +645,8 @@ TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
     pillFont.setPixelSize(13);
     const QFontMetrics pillMetrics(pillFont);
     TagRowLayout layout;
-    // Icons sit close to the border and to each other; the old 4+3px insets plus
-    // a 15pt advance made one emoji push the text a whole chip-width away.
+    // Icons sit close to the border and to each other, so one emoji does not push
+    // the text a whole chip-width away.
     constexpr int inset=2;
     constexpr int gap=1;
     const int count=visual.mergeChips.size()+visual.icons.size();
@@ -800,7 +800,7 @@ QVector<TagWord> layoutTagWords(const QRect& textRect,const QString& text,
     // shaping and glyph advances QPainter uses for the painted glyphs. Font
     // metrics are not enough - a long word's hinted advances can be a few
     // pixels narrower than its horizontalAdvance(), which showed up as a gap
-    // after "asymmetrical" and as the clipped "xxxxxx" (2026-12-15).
+    // after "asymmetrical" and as the clipped "xxxxxx".
     QTextLayout layout(text,font);
     layout.beginLayout();
     QTextLine line=layout.createLine();

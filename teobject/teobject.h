@@ -160,8 +160,8 @@ public:
  * the connection bookkeeping that runs on every picture switch.
  */
 long teLiveCallbackObjects();
-/// The same number, split by (receiver class, callback type). Used to attribute a
-/// connection leak to the class that forgot to unlink.
+/// The same number, split by (receiver class, callback type), so a leak can be
+/// attributed to the class that forgot to unlink.
 std::map<std::string,long> teLiveCallbackBreakdown();
 /// Turns the per-class bookkeeping on or off (off by default: it costs a map
 /// lookup per connection). Clearing on enable keeps the numbers comparable.

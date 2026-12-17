@@ -2,31 +2,31 @@
 #define LiteWindow_H
 
 /*
- * LiteWindow - 普通窗口,长得就是 LiteWidget2 最大化之后的样子。
+ * LiteWindow - An ordinary window, it looks like LiteWidget2 after it is maximized.
  *
  *   +------------------------------------+
- *   | title            [_] [口] [x]      |  <- 整宽标题栏(22px)
+ * | title [_] [_] [x] | <- Full width title bar (22px)
  *   +------------------------------------+
  *   |                                    |
  *   |              content               |
  *   |                                    |
  *   +------------------------------------+
  *
- * 和 LiteWidget2 的分工:
- *   · LiteWidget2 = 凸起条 + 不规则轮廓,只给"贴着别的东西弹出的一小块"
- *     用(控件弹层、wiki 渲染窗)。它没有标题文字,拖动区是一条不规则的把手;
- *   · LiteWindow  = 真正的窗体:整宽标题栏(带标题文字)、三颗标准按钮、
- *     四边都能拉,用于大图预览、筛选、日志这类"用户会一直摆在那儿"的窗口。
+ * Division of labor with LiteWidget2:
+ * · LiteWidget2 = raised strip + irregular outline, only a "small piece that pops up against other things"
+ * Use (control spring layer, wiki rendering window). It has no title text, and the drag area is an irregular handle;
+ * · LiteWindow = Real form: full width title bar (with title text), three standard buttons,
+ * It can be pulled out from all four sides, and is used for windows such as large image preview, filtering, and logs that "users will always put there."
  *
- * 视觉沿用 LiteWidget2 的那套:外框 1px(浅灰)+ 内框 4px(条灰)+ body,
- * 圆角 2px;最大化时圆角归零、铺满工作区。
+ * The set visually follows LiteWidget2: outer frame 1px (light gray) + inner frame 4px (striped gray) + body,
+ * Rounded corners 2px; When maximized, the rounded corners return to zero and fill the work area.
  *
- * 交互:标题栏拖动 / 双击最大化 / 拖到屏幕顶 8px 内**显示预览、松开才最大化** /
- * 最大化时下拖 24px 还原 / 四边 6px 缩放(最小 320x160)/ Esc 关闭 /
- * 关闭按钮 hide() + closed()。
+ * Interaction: title bar drag / double-click to maximize / drag to the top of the screen 8px **Display preview, release to maximize** /
+ * Drag down when maximized 24px Restore / Four sides 6px Zoom (minimum 320x160) / Esc Close /
+ * Close button hide() + closed().
  *
- * 几何记忆:和 LiteWidget2 一样,进程内按 `geometryKey()`(默认类名)记住
- * 尺寸和位置,show 时恢复(夹到当前屏幕),关掉重开不会复原。不落盘。
+ * Geometry memory: Same as LiteWidget2, press `geometryKey()` (default class name) to remember during the process
+ * The size and position are restored when show (clip to the current screen), and will not be restored when turned off and on again. Don't settle.
  */
 
 #include "litewidget.h"
@@ -79,10 +79,10 @@ public:
     void setTitleBarLeadingWidget(QWidget* widget);
     QWidget* titleBarLeadingWidget() const { return m_titleBarLeading; }
 
-    /// 最大化状态由自己维护,不读系统状态。
+    /// The maximized state is maintained by itself and does not read the system state.
     bool isMaximizedFlag() const { return m_maximized; }
     void setMaximizedFlag(bool on);
-    /// 上一次还原时的矩形(没最大化过就是空的)。
+    /// The rectangle when it was last restored (it is empty if it has not been maximized).
     QRect restoreGeometry() const { return m_restoreGeometry; }
 
     /**
@@ -101,11 +101,9 @@ public:
      * @brief The host positions this window itself, on every show.
      *
      * A window whose place is derived from another window (the dataset viewer
-     * sits beside the manager) must not be re-centred or put back at the
-     * geometry it had last time: showEvent used to do exactly that, so the
-     * first placement was overwritten and the window ended up inside the
-     * manager, right edges aligned. With this flag showEvent leaves the
-     * geometry alone and the host's setGeometry() wins.
+     * sits beside the manager) must not be re-centred or restored to its last
+     * geometry. With this flag showEvent leaves geometry alone and the host's
+     * setGeometry() wins.
      */
     void setGeometryManagedByHost(bool on){ m_geometryManaged=on; }
     bool geometryManagedByHost() const { return m_geometryManaged; }
@@ -120,8 +118,8 @@ public:
      *
      * Dialogs and prompts must (a window that blocks its owner may not come up
      * behind it); the image preview must not - it is a viewer next to the window
-     * the user is working in, and taking the focus there sent every arrow key to
-     * the preview (2026-12-14). Override to return false.
+     * the user is working in, and taking focus there sent every arrow key to the
+     * preview. Override to return false.
      */
     virtual bool activatesOnShow() const { return true; }
 
@@ -168,7 +166,7 @@ private:
     void applyMaximized(bool on, const QRect& available);
     void restoreFromMaximized(const QPoint& globalCursor);
 
-    /// 轮廓(最大化时是直角矩形,否则是 2px 圆角),inset 按垂直距离内缩。
+    /// Outline (right rectangle when maximized, otherwise 2px rounded corners), inset shrinks in according to the vertical distance.
     QPainterPath silhouette(qreal inset) const;
 
     int resizeEdgesAt(const QPoint& pos) const;
@@ -197,19 +195,19 @@ private:
     int m_resizeEdges = EdgeNone;
     QRect m_resizeStartGeometry;
     QPoint m_resizeStartGlobal;
-    /// 拖上边拉高度、光标到达屏幕顶部时:松开后要落到的"竖向最大化"矩形。
+    /// Drag the height of the edge and when the cursor reaches the top of the screen: release it to the "vertical maximized" rectangle it will land on.
     QRect m_resizeSnapTarget;
 
     bool m_dragging = false;
-    QPoint m_dragOffset;      // 按下时:光标 - 窗口左上角
-    QPoint m_pressGlobal;     // 按下时的全局坐标(判断"撕下"的距离)
-    QSize m_dragSize;         // 按下时的尺寸;拖动期间每帧重新 assert
+    QPoint m_dragOffset;      // When pressed: Cursor - upper left corner of window
+    QPoint m_pressGlobal;     // Global coordinates when pressed (to determine the distance of "tear off")
+    QSize m_dragSize;         // Dimensions when pressed; rescaled every frame during dragging assert
     bool m_tornOff = false;
     /// Where a top-edge drag would maximize; empty when not snapping.
     QRect m_snapTarget;
     windowsnap::Preview* m_snapPreview = nullptr;
 
-    // 跨屏 DPI 保护(和 LiteWidget2 同一套办法)。
+    // Cross-screen DPI protection (same method as LiteWidget2).
     QSize m_stableSize;
     qreal m_stableDpr = 0.0;
     bool m_sizeLocked = false;

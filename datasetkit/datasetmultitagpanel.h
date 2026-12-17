@@ -13,8 +13,8 @@
  *
  * It lives in the viewer's tag panel: selecting more than one image in the grid
  * switches that panel from the single image's tag list to this one, the way tqe's
- * tag list switches to its selection list. It used to be a window of its own,
- * which put the tags the user was editing *somewhere else* than the image.
+ * tag list switches to its selection list. It lives in the panel rather than a
+ * separate window, so the tags stay beside the image being edited.
  *
  * Unlike tqe's `teSelectionTagModel` this version does not own editors and does
  * not link tag lists of pictures that are still being edited: it reads each

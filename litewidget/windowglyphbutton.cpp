@@ -9,12 +9,12 @@ const QColor kNormal(0xc9, 0xc9, 0xcf);
 const QColor kHover(0xff, 0xff, 0xff);
 const QColor kPressed(0x00, 0xd9, 0x6b);
 const QColor kCloseHover(200, 40, 40, 90);   // rgba(200,40,40,0.35)
-const QColor kClosePressed(190, 32, 32, 215); // 深一档的红:按下时整块变红
+const QColor kClosePressed(190, 32, 32, 215); // Darker red: The whole piece turns red when pressed
 const QColor kClosePressedGlyph(255, 225, 225);
 constexpr qreal kCornerRadius = 2.0;
 const QColor kNeutralHover(255, 255, 255, 22);
 constexpr qreal kGlyphSize = 10.0;
-// × 比别的图形显眼:同样的外框看着更大,单独缩一档。
+// × More conspicuous than other graphics: the same frame looks larger, but is reduced by one step.
 constexpr qreal kCloseGlyphSize = 8.0;
 constexpr qreal kLineWidth = 1.5;
 } // namespace
@@ -82,8 +82,8 @@ void WindowGlyphButton::paintEvent(QPaintEvent* event)
         else
             background = pressed ? QColor(255, 255, 255, 46) : kNeutralHover;
 
-        // 贴着条边铺满,不留内边距 —— 留白会让按钮下面空出一块。右上角跟着
-        // 凸起条的圆角收一下,免得把窗口轮廓的圆角糊成直角。
+        // Spread it close to the edge of the strip, leaving no padding - white space will leave an empty space under the button. Follow the upper right corner
+        // Tighten the rounded corners of the raised strips to avoid making the rounded corners of the window outline into right angles.
         const QRectF r(rect());
         QPainterPath backgroundPath;
         backgroundPath.moveTo(r.left(), r.top());
@@ -100,7 +100,7 @@ void WindowGlyphButton::paintEvent(QPaintEvent* event)
         painter.fillPath(backgroundPath, background);
     }
 
-    // 10x10 的图形居中;线条 + 圆头,和位图时代的观感一致但不发虚。
+    // The graphics of 10x10 are centered; lines + round heads are consistent with the look and feel of the bitmap era but not artificial.
     const qreal glyphSize = close ? kCloseGlyphSize : kGlyphSize;
     const QRectF box(QPointF((width() - glyphSize) / 2.0, (height() - glyphSize) / 2.0),
                      QSizeF(glyphSize, glyphSize));
@@ -118,7 +118,7 @@ void WindowGlyphButton::paintEvent(QPaintEvent* event)
         path.addRect(box.adjusted(0.75, 0.75, -0.75, -0.75));
         break;
     case Glyph::Restore: {
-        // 前面一个方框 + 右上角露出的"后窗"两条边。
+        // A square frame in the front + two sides of the "rear window" exposed in the upper right corner.
         path.addRect(QRectF(box.left(), box.top() + 3.0, 7.0, 7.0).adjusted(0.75, 0.75, -0.75, -0.75));
         path.moveTo(box.left() + 3.0, box.top() + 3.0);
         path.lineTo(box.left() + 3.0, box.top() + 0.75);
@@ -133,7 +133,7 @@ void WindowGlyphButton::paintEvent(QPaintEvent* event)
         break;
     }
 
-    // 关闭按钮按下是红的(别的按钮才是绿的):绿 × 放在关闭键上像是在"确认"。
+    // The close button is red when pressed (other buttons are green): Green × placed on the close button looks like "confirm".
     QColor color = kNormal;
     if (pressed)
         color = close ? kClosePressedGlyph : kPressed;
@@ -141,7 +141,7 @@ void WindowGlyphButton::paintEvent(QPaintEvent* event)
         color = close ? QColor(0xff, 0xd0, 0xd0) : kHover;
 
     if (hovered && !pressed) {
-        // 轻微外发光:同一路径用更宽的半透明笔再描一遍。
+        // Slight Outer Glow: Trace the same path again with a wider translucent pen.
         QPen glow(color);
         glow.setWidthF(kLineWidth + 2.5);
         glow.setCapStyle(Qt::RoundCap);

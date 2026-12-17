@@ -2,21 +2,18 @@
 #define AUDIO_H
 
 /*
- * audio - 程序级提示音 + 主音量(两个项目共用)。
+ * audio - Program level prompt tone + master volume (shared by both projects).
  *
- * 从 gallery_info 的 volumepopupwidget.{h,cpp} 里搬出来的:那两份代码本来是
- * gi 专用的,但 tag_quick_editor 的日志窗口也要响,而"一条声音一条通路、
- * 各自节流、按级别分开"这套逻辑没有任何 gi 特有的东西,所以放进 common。
+ * One sound and one channel, each throttled and separated by level; both projects share the same set of implementations.
  *
- * 消费方必须在 .pro 里加 `QT += multimedia`(QMediaPlayer/QAudioOutput),
- * 否则链接不过。
+ * The consumer must add `QT += multimedia` (accompanied by QAudioDecoder/QAudioSink) to .pro,
+ * Otherwise the link fails.
  *
- * 音效素材编进 qrc(common/audio/sounds.qrc,约 290 KB),不再依赖构建时往
- * exe 目录拷文件;同时保留 `<exe 目录>/sounds/` 的后备查找,老部署(gi 的
- * QMAKE_POST_LINK 仍在拷)不用动也是好的。
+ * The sound effect materials are compiled into qrc (common/audio/sounds.qrc, about 290 KB) and do not depend on the build time.
+ * exe directory; a backup lookup in `<exe dir>/sounds/` is retained for compatibility with old deployments.
  *
- * 主音量存 exe 同目录 config.ini 的 [app] masterVolume(0..100,默认 70),
- * 和 gi 原来的位置、键名完全一致,所以用户已有的配置文件继续生效。
+ * The master volume stores exe in the same directory as config.ini [app] masterVolume (0..100, default 70),
+ * It is consistent with the original location and key name of gallery_info, and the user's existing configuration will continue to take effect.
  */
 
 #include <QString>
@@ -26,32 +23,32 @@ class QWidget;
 namespace appaudio {
 
 /*
- * 提示音分组(每条一个独立的 QMediaPlayer,互不打断)。
+ * Prompt tone grouping (each one is an independent QMediaPlayer, without interrupting each other).
  *
- * 只有日志窗口会用的两条(Warning/Error)是 tqe 的需求;其余是 gi 原有的
- * 训练集/去重反馈。放进同一个枚举,两个项目共用一张表,不会出现"同一条
- * 声音两个文件"的历史。
+ * Only the two items (Warning/Error) used by the log window are the requirements of tqe; the rest are the original ones of gi
+ * Training set/duplication feedback. Put into the same enumeration, the two projects share a table, and "the same item" will not appear
+ * Sound Two Files" history.
  */
 enum class Sound {
-    DatasetSuccess,   // 训练集:图片入队(拖入/监视到新导出) —— modern success
-    DatasetWarning,   // 训练集:警告 —— soft-ui warning
-    Warning,          // 日志窗口:Warning —— universfield warning notification
-    Error,            // 日志窗口:Error   —— universfield error notification
-    SingleAction,     // 去重:只处理当前这一对 —— dragon-studio pop
-    BatchAction,      // 去重:按选中多对批量处理 —— dragon-studio bubble pop
-    NothingRemoved,   // 去重:auto remove 一对都没移走 —— sfxmint mahjong
-    Count             // 哨兵(不是一条声音)
+    DatasetSuccess,   // Training set: Image enqueue (drag/monitor to new export) - modern success
+    DatasetWarning,   // Training set: Warning - soft-ui warning
+    Warning,          // Log window: Warning —— universfield warning notification
+    Error,            // Log window: Error —— universfield error notification
+    SingleAction,     // Deduplication: Only process the current pair - dragon-studio pop
+    BatchAction,      // Deduplication: Press to select multiple pairs for batch processing - dragon-studio bubble pop
+    NothingRemoved,   // Remove duplicates: auto remove None of the pairs have been removed - sfxmint mahjong
+    Count             // Sentinel (not a voice)
 };
 
-/* 0..100(默认 70;首次访问从 config.ini 读一次,之后走缓存) */
+/* 0..100 (default 70; read once from config.ini for the first time, and then cache it) */
 int  masterVolume();
-/* 更新缓存并立即写回 config.ini */
+/* Update cache and immediately write back config.ini */
 void setMasterVolume(int percent);
 
 /*
- * 播一条提示音(非阻塞;同一条声音重复调用会打断上一条重新播)。
- * 音量 = 主音量;素材缺失或多媒体后端起不来就退回 QApplication::beep()。
- * 只能在主线程调(内部是 QMediaPlayer)。
+ * Play a prompt sound (non-blocking; repeated calls of the same sound will interrupt the replay of the previous one).
+ * Volume = master volume; if the material is missing or the multimedia backend cannot be started, QApplication::beep() will be returned.
+ * It can only be adjusted in the main thread (internally it is QMediaPlayer).
  */
 void playSound(Sound kind);
 

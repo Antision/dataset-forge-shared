@@ -198,8 +198,7 @@ void revealFileInExplorer(const QString& filePath)
 
 #ifdef Q_OS_WIN
     // SHOpenFolderAndSelectItems hands the ITEMIDLIST straight to Explorer:
-    // no command line, so spaces and CJK path segments stay intact (the old
-    // `explorer.exe /select,` fallback opened Documents for those).
+    // no command line, so spaces and CJK path segments stay intact.
     if(info.exists()){
         const HRESULT hrInit=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
         const bool weInitialized=SUCCEEDED(hrInit);

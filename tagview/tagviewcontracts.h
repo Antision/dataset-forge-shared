@@ -29,10 +29,9 @@ class TagListView;
 /**
  * @brief What a tag view needs from the thing that stores captions (TV-03).
  *
- * The view used to take a `tePictureFile*`: it reached into the file for the
- * tag list, and it listened for the file's destruction. That is the tqe-side
- * storage model, and it is exactly what a shared tag view cannot carry into
- * gallery_info. Everything the view needs from a caption is here instead.
+ * The view does not take a `tePictureFile*` or listen for its destruction: that
+ * is the tqe-side storage model and cannot be carried into gallery_info.
+ * Everything the view needs from a caption is here instead.
  *
  * `open()` replaces the `load(path, TagList&)` sketched in REQUIREMENTS TV-03
  * on purpose: tqe keeps one tag list per picture and the undo history belongs
@@ -125,10 +124,9 @@ struct SuggestionItem
 /**
  * @brief Where tag completion comes from (TV-03).
  *
- * The editor widget used to search the global `ctags` array itself, which tied
- * every tag list in the program - including a future gallery_info one - to
- * tqe's tag index and its incremental range cache. gallery_info has no index
- * and simply installs no source.
+ * The editor widget no longer searches the global `ctags` array directly, so
+ * tag lists are not tied to tqe's tag index and its incremental range cache.
+ * gallery_info has no index and simply installs no source.
  */
 class SuggestionSource
 {

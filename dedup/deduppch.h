@@ -5,11 +5,9 @@
  * @file deduppch.h
  * @brief What the dedup module needs from its surroundings (MERGE-01).
  *
- * The module used to include gallery_info's `pch.h`, which dragged the whole
- * program's Qt surface (and its QSql/QNetwork modules) into a library that is
- * meant to be shared. This header is the module's own answer to the same
- * question: the Qt types the code here actually uses, plus the two imaging
- * dependencies (OpenCV and libjpeg-turbo).
+ * This header provides the Qt types the dedup module uses plus its two imaging
+ * dependencies (OpenCV and libjpeg-turbo), instead of including gallery_info's
+ * `pch.h` and pulling the whole program's Qt surface into the shared library.
  *
  * It is deliberately not added to any precompiled header: tag_quick_editor
  * compiles every source with its own PCH, and pulling OpenCV into that one

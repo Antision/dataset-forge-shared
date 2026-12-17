@@ -14,34 +14,34 @@ namespace {
 
 constexpr quint32 kMagic     = 0x54534331; // 'TSC1'
 /*
- * v4: ORB 改成"长边1024 / 800特征 / 带关键点坐标",并额外保存关键点。
- * 判据也随之从"描述子命中率"换成"几何校验内点数",特征必须重算,
- * 所以 v1~v3 的记录一律不认(读到版本不符就当空缓存,由扫描重写)。
+ * v4: ORB is changed to "long side 1024 / 800 features / with key point coordinates", and additional key points are saved.
+ * The criterion was also changed from "descriptor hit rate" to "number of geometric check points", and the features must be recalculated.
+ * Therefore, the records of v1~v3 will not be recognized (if the version does not match, the cache will be empty and rewritten by scanning).
  *
- * v5(已废弃):曾在每条记录末尾多写两个 double(visualDetail / noise)。
- * 实测存量缓存里 792/792 条都是 -1 —— 扫描阶段从不计算这两个值,侧栏现算的
- * 结果也不回写,等于纯 16 字节死重量。2026-11-20 整体摘除:写回固定 v4,
- * 读到时只跳过那 16 字节,所以不需要重扫存量 v5 缓存。
+ * v5 (obsolete): Two more double (visualDetail / noise) were written at the end of each record.
+ * 792/792 entries in the measured inventory cache are all -1 - these two values ​​are never calculated during the scanning phase, and the sidebar is calculated
+ * The result is not written back and is equal to a pure 16-byte dead weight. Overall removal: write-back fixed v4,
+ * Only those 16 bytes are skipped when reading, so there is no need to rescan the v5 cache.
  */
 constexpr quint16 kVersion   = 4;
 /*
- * 能读的最旧版本。v4 与 v5 的 ORB 特征完全一致,差的只有那段废弃尾段,
- * 所以 v5 仍然是"可读"的 —— 否则升级过的目录全部要重扫一遍。
+ * The oldest version that can be read. v4 has exactly the same characteristics as ORB of v5. The only difference is the discarded tail section.
+ * So v5 is still "readable" - otherwise all upgraded directories will have to be scanned again.
  */
 constexpr quint16 kOldestReadableVersion = 4;
-/* 记录尾部带 16 字节废弃尾段的版本上限(只跳过,不解析) */
+/* The upper version limit of the record with a 16-byte discarded trailer at the end (only skipped, not parsed) */
 constexpr quint16 kSkipTailVersion = 5;
 
-/* 部分结果日志 */
+/* Partial results log */
 constexpr quint32 kPartMagic   = 0x54535031; // 'TSP1'
-constexpr quint16 kPartVersion = 3;          // v3: payload 与 tscch v4 同构
-/* 单条 payload 的上限:只是防御坏文件,正常一条记录不超过几百 KB */
+constexpr quint16 kPartVersion = 3;          // v3: payload is isomorphic to tscch v4
+/* The upper limit of a single payload: it only protects against bad files. A normal record does not exceed a few hundred KB. */
 constexpr quint32 kMaxPartPayload = 128u * 1024u * 1024u;
 
 /*
- * 临时缓存目录(部分结果 + 未完成标记)。
- * 主窗口会用设置里的 temp 路径调 setWorkCacheDir();没调过就用 <程序目录>/cache/scan。
- * 只由 UI 线程在启动/改设置时写一次,扫描线程只读 —— 用 mutex 兜住这两个时机重叠的情况。
+ * Temporary cache directory (partial results + incomplete mark).
+ * The main window will use the temp path in the settings to adjust setWorkCacheDir(); if not, use <program directory>/cache/scan.
+ * It is only written once by the UI thread when starting/changing settings, and read-only by the scanning thread - use mutex to cover the situation where these two opportunities overlap.
  */
 QString        g_workCacheDir;
 QMutex         g_workCacheDirMutex;
@@ -75,7 +75,7 @@ inline QString resolveRelativePath(const QString &rootFolder, const QString &rel
     return QDir::cleanPath(QDir(rootFolder).absoluteFilePath(cleaned));
 }
 
-/* 空矩阵写 0/0/0;否则写 rows/cols/type + 逐行原始字节 */
+/* Write 0/0/0 for an empty matrix; otherwise write rows/cols/type + row-by-row raw bytes */
 bool writeMatBlock(QDataStream &out, const cv::Mat &m)
 {
     if (m.empty()) {
@@ -89,8 +89,8 @@ bool writeMatBlock(QDataStream &out, const cv::Mat &m)
     out << rows << cols << type;
 
     /*
-     * 不能用 m.isContinuous() 就直接整块写:cv::Mat 可能是别人切出来的 ROI。
-     * 逐行写永远正确,而且和下面的逐行读严格对称。
+     * You cannot use m.isContinuous() to directly write the whole block: cv::Mat. It may be ROI cut out by others.
+     * Line-by-line writing is always correct, and is strictly symmetrical with the line-by-line reading below.
      */
     const int rowBytes = m.cols * static_cast<int>(m.elemSize());
     for (quint32 r = 0; r < rows; ++r) {
@@ -101,7 +101,7 @@ bool writeMatBlock(QDataStream &out, const cv::Mat &m)
     return true;
 }
 
-/* 与 writeMatBlock 对称。故意不信任文件里的尺寸,先做上限检查再分配。 */
+/* Symmetrical to writeMatBlock. Deliberately do not trust the size in the file, first do the upper limit check and then allocate. */
 bool readMatBlock(QDataStream &in, cv::Mat &m)
 {
     quint32 rows = 0, cols = 0, type = 0;
@@ -139,22 +139,22 @@ bool writeRecord(QDataStream &out, const FileEntry &fe, const QString &rootFolde
         << static_cast<qint32>(fe.orbKeypoints);
     out.writeRawData(fe.SHA256, 32);
 
-    // ===== ORB 描述子 + 关键点坐标(几何校验要用,必须成对保存) =====
+    // ===== ORB descriptor + key point coordinates (used for geometric verification, must be saved in pairs) =====
     if (!writeMatBlock(out, fe.orbDescriptors))
         return false;
     if (!writeMatBlock(out, fe.orbPoints))
         return false;
 
-    /* v5 的记录尾部还有 16 字节(两个 double,恒为 -1),写的时候不再产出 */
+    /* There are still 16 bytes at the end of the record of v5 (two double, always -1), which will no longer be output when writing. */
     return out.status() == QDataStream::Ok;
 }
 
 /*
- * 跳过 v5 记录尾部那 16 字节废弃数据。
+ * Skip the 16 bytes of discarded data at the end of the v5 record.
  *
- * 这是整个工程里**唯一**一处 tscch 版本兼容分支,存在理由只有一个:
- * 别让已经升级到 v5 的目录因为退回 v4 而整份作废重扫。
- * 读到 v4 记录时没有这一段,直接返回。
+ * This is the **only** tscch version compatible branch in the entire project, and there is only one reason for its existence:
+ * Don't let the catalog that has been upgraded to v5 be invalidated and rescanned because v4 is returned.
+ * When reading the v4 record, there is no such paragraph and it returns directly.
  */
 bool skipRecordTail(QDataStream &in, quint16 version)
 {
@@ -184,10 +184,10 @@ bool readRecord(QDataStream &in, const QString &rootFolder, FileEntry &fe, quint
     if (!readMatBlock(in, points)) return false;
     if (!skipRecordTail(in, version)) return false;
 
-    // 类型不对就当没有:后面 verifyOrbPair 会据此拒绝,不会拿错数据去匹配
+    // If the type is incorrect, just assume it does not exist: verifyOrbPair will be rejected accordingly, and the wrong data will not be used for matching.
     if (!descriptors.empty() && descriptors.type() != CV_8U) descriptors = cv::Mat();
     if (!points.empty() && points.type() != CV_32F) points = cv::Mat();
-    // 行数对不上说明记录坏了(或版本不该进来),坐标与描述子无法一一对应,一并丢掉
+    // If the number of lines does not match, it means that the record is broken (or the version should not come in). The coordinates and descriptors cannot correspond one to one, so they are discarded together.
     if (!descriptors.empty() && !points.empty() && points.rows != descriptors.rows) {
         descriptors = cv::Mat();
         points = cv::Mat();
@@ -216,10 +216,10 @@ bool readRecord(QDataStream &in, const QString &rootFolder, FileEntry &fe, quint
     return true;
 }
 
-/* 把条目按“绝对路径 -> FileEntry”收进map。
- * 只接受【位于该 tscch 所在目录之下】的记录:这正是"不要污染别人的缓存"这个约束,
- * 而且比原来按 rootInputFolder 判断更准确 —— 扫描 ./b/ 时回写上一层的 tscch,
- * 那些条目的 rootInputFolder 是 ./b/ 而不是上层目录,但路径确实在上层目录之下,应当保留。 */
+/* Press "Absolute path -> FileEntry" to include the entry into map.
+ * Only accept records [located under the directory where tscch is located]: This is exactly the constraint of "do not pollute other people's caches".
+ * And it is more accurate than the original judgment of rootInputFolder - when scanning ./b/, the previous layer tscch is written back,
+ * The rootInputFolder of those entries is ./b/ rather than the upper directory, but the path is indeed under the upper directory and should be preserved. */
 void collectCacheable(const QVector<FileEntry> &entries, const QString &folder,
                       QHash<QString, FileEntry> &inout)
 {
@@ -275,12 +275,12 @@ QVector<FileEntry> cacheio::loadFileEntryCache(const QString &tscchPath, QString
         return result;
     }
     /*
-     * 魔法数对得上但版本超出可读范围 = 确认是我们自己的文件,可以直接覆盖
-     * (readable=true 是"允许重写"的开关,不设它这份文件会被永久当成"读不出来"
-     * 而再也不被覆盖)。记录本身一条都不解析 —— 别的版本的 ORB 特征与当前判据不兼容。
+     * The magic number matches but the version is outside the readable range = Confirm that it is our own file and can be overwritten directly
+     * (readable=true is the "allow rewriting" switch. If it is not set, this file will be permanently treated as "unreadable".
+     * and never be covered again). None of the records themselves are parsed - other versions of the ORB feature are incompatible with the current criteria.
      *
-     * 上限用 kSkipTailVersion 而不是 kVersion:v5 只多了一段已废弃的尾段,
-     * 跳过即可,不必让存量缓存重扫。
+     * The upper limit is kSkipTailVersion instead of kVersion:v5. There is only one more abandoned tail section.
+     * Just skip it, there is no need to rescan the inventory cache.
      */
     if (version < kOldestReadableVersion || version > kSkipTailVersion) {
         if (outError) *outError = QStringLiteral("cache version %1 not in [%2,%3], will be rewritten: %4")
@@ -291,7 +291,7 @@ QVector<FileEntry> cacheio::loadFileEntryCache(const QString &tscchPath, QString
     }
 
     if (outMeta) outMeta->savedAt = savedAt;
-    if (outMeta) outMeta->readable = true;   // 头部通过校验,这份文件是可以安全覆盖的
+    if (outMeta) outMeta->readable = true;   // If the header passes the verification, this file can be safely overwritten.
 
     result.reserve(static_cast<int>(std::min<quint32>(count, 1000000u)));
     QSet<QString> seen;
@@ -303,12 +303,12 @@ QVector<FileEntry> cacheio::loadFileEntryCache(const QString &tscchPath, QString
                                           .arg(i).arg(count).arg(tscchPath);
             break;
         }
-        if (seen.contains(fe.currentPath)) continue; // 去重(同一路径只保留第一条)
+        if (seen.contains(fe.currentPath)) continue; // Deduplication (only the first one of the same path is retained)
         seen.insert(fe.currentPath);
         result.push_back(std::move(fe));
     }
 
-    // 顶层子目录的更新时间表
+    // Update schedule for top-level subdirectories
     if (outMeta) {
         quint32 subCount = 0;
         in >> subCount;
@@ -348,29 +348,29 @@ int cacheio::writeFileEntryCache(const QString &tscchPath,
     CacheMeta oldMeta;
     bool hadFile = false;
 
-    // 1) 读入已有记录(连同元信息,以便保留 savedAt / 子目录时间表)
+    // 1) Read in existing records (along with meta information to retain savedAt / subdirectory schedule)
     if (info.exists()) {
         hadFile = true;
         QString err;
         const QVector<FileEntry> old = loadFileEntryCache(tscchPath, &err, &oldMeta);
         if (!oldMeta.readable) {
             /*
-             * 文件在、但读不出来(被占用 / 损坏 / 魔数不对 / 版本不认识)。
-             * 这时 merged 里只有本次扫描的记录,一旦写下去就等于把原有内容整片抹掉:
-             *   - 只合并(正则筛选 / 上级目录部分更新)时,会删掉别人的记录;
-             *   - 权威写入时,会删掉"本次重算失败"那些文件的记录。
-             * 所以直接拒绝写入。
+             * The file exists, but cannot be read (occupied/damaged/wrong magic number/unrecognized version).
+             * At this time, there is only the record of this scan in merged. Once written down, it is equivalent to erasing the entire original content:
+             * - When only merging (regular filtering / partial update of upper-level directory), other people's records will be deleted;
+             * - When writing authoritatively, the records of those files that "this recalculation failed" will be deleted.
+             * So writing is directly rejected.
              */
             if (outError)
-                *outError = QStringLiteral("已有缓存读不出来,拒绝覆盖:%1 (%2)")
+                *outError = QStringLiteral("The existing cache cannot be read and overwriting is refused: %1 (%2)")
                                 .arg(tscchPath, err);
             return -1;
         }
         collectCacheable(old, rootFolder, merged);
         /*
-         * 已有记录里SHA256为全0的(旧版本/被截断)直接丢弃,避免污染校验。
-         * 只在权威写入时做:只合并的承诺是"不动别人的记录",
-         * 而全0 SHA 的记录会在复用侧强制重算(见 scanFolders),最后被正常记录覆盖,不会一直是坏的。
+         * In the existing records, SHA256 is all 0 (old version/truncated) and is directly discarded to avoid contaminating the verification.
+         * Only do it on authoritative writes: the merge-only promise is to "do not touch other people's records",
+         * The records of all 0 SHA will be forced to be recalculated on the multiplexing side (see scanFolders), and will eventually be overwritten by normal records and will not always be bad.
          */
         if (!options.mergeOnly) {
             for (auto it = merged.begin(); it != merged.end(); ) {
@@ -383,24 +383,24 @@ int cacheio::writeFileEntryCache(const QString &tscchPath,
         }
     }
 
-    // 2) 新记录覆盖
+    // 2) New record coverage
     collectCacheable(entries, rootFolder, merged);
 
     /*
-     * 2.5) 调用方明确要求删掉的记录(文件被移位、旧记录已被新位置认领)。
+     * 2.5) The record that the caller explicitly requested to delete (the file has been moved, the old record has been claimed by the new location).
      *
-     * 放在"新记录覆盖"【之后】:同一个路径如果这一轮又有新记录,以新记录为准。
-     * 这一步不受 mergeOnly 影响 —— 调用方是 stat 过、确认路径已经不存在的,
-     * 不是"本次没扫到"。不删的话,僵尸记录会一直留在缓存里,
-     * 下次扫描又会被当成"丢失"重新认领一遍。
+     * Place it [after new record overwrite]: If there are new records on the same path this round, the new records will prevail.
+     * This step is not affected by mergeOnly - the caller has passed stat and confirmed that the path no longer exists.
+     * It's not "not scanned this time". If not deleted, the zombie records will remain in the cache.
+     * The next scan will be treated as "lost" and claimed again.
      */
     for (const QString &p : options.dropPaths)
         merged.remove(QDir::cleanPath(p));
 
-    // 3) 剔除磁盘上已经不存在的文件。
-    //    - 权威写入:整个作用域都是本次扫过的,所有"文件已不存在"的记录都清掉;
-    //    - 只合并:默认一个都不动(按正则筛选时,"没扫到"绝不等于"不存在");
-    //      但如果给了 pruneWithin,就只在这个子树里清理确认已不存在的记录。
+    // 3) Delete files that no longer exist on the disk.
+    //    - Authoritative writing: The entire scope is scanned this time, and all "file no longer exists" records are cleared;
+    //    - Merge only: none is moved by default (when filtering by regular rules, "not scanned" does not mean "does not exist");
+    //     But if pruneWithin is given, only records that are confirmed to no longer exist will be cleared in this subtree.
     if (!options.mergeOnly) {
         for (auto it = merged.begin(); it != merged.end(); ) {
             if (!QFileInfo::exists(it.key()))
@@ -418,11 +418,11 @@ int cacheio::writeFileEntryCache(const QString &tscchPath,
         }
     }
 
-    // 4) 时间戳
+    // 4) Timestamp
     CacheMeta newMeta;
     newMeta.exists = true;
     if (options.mergeOnly) {
-        // 部分更新:整体时间保持不变;只更新"我负责的那一块"
+        // Partial update: the overall time remains unchanged; only the "piece I am responsible for" is updated
         newMeta.savedAt = hadFile ? oldMeta.savedAt : 0;
         newMeta.subDirUpdatedAt = oldMeta.subDirUpdatedAt;
     } else {
@@ -433,7 +433,7 @@ int cacheio::writeFileEntryCache(const QString &tscchPath,
         newMeta.subDirUpdatedAt.insert(options.touchSubDir, options.touchSubDirMtime);
     }
 
-    // 5) 稳定排序后写出
+    // 5) Write out after stable sorting
     QStringList keys = merged.keys();
     std::sort(keys.begin(), keys.end());
 
@@ -454,7 +454,7 @@ int cacheio::writeFileEntryCache(const QString &tscchPath,
         if (writeRecord(os, merged.value(key), rootFolder)) ++written;
     }
 
-    // v3: 顶层子目录更新时间表
+    // v3: Top-level subdirectory update schedule
     QStringList subKeys = newMeta.subDirUpdatedAt.keys();
     std::sort(subKeys.begin(), subKeys.end());
     os << static_cast<quint32>(subKeys.size());
@@ -469,7 +469,7 @@ int cacheio::writeFileEntryCache(const QString &tscchPath,
     return written;
 }
 
-/* ========================= 部分结果日志(.part) ========================= */
+/* ========================= Partial result log (.part) ========================= */
 
 void cacheio::setWorkCacheDir(const QString &preferredTempDir)
 {
@@ -483,8 +483,8 @@ QString cacheio::workCacheDir()
     QMutexLocker lock(&g_workCacheDirMutex);
     if (g_workCacheDir.isEmpty()) {
         /*
-         * 默认位置也算一次就记住:writableCacheDir() 会真的写一个临时文件探测,
-         * 而 scanJournalPath() 每 128 张就要问一次,不能每次都去探。
+         * The default location is also remembered once: writableCacheDir() will actually write a temporary file detection,
+         * And scanJournalPath() has to ask once every 128 pictures, so you can't check every time.
          */
         g_workCacheDir = resolveWorkCacheDir(QString());
     }
@@ -498,8 +498,8 @@ QString cacheio::partialCachePathFor(const QString &tscchPath)
     if (dir.isEmpty()) return QString();
 
     /*
-     * 所有 .part 都堆在同一个 temp 目录里,靠名字区分目标 ——
-     * 用目标 tscch 绝对路径的 SHA-1,同一份缓存每次算出来都一样,重启后能对上。
+     * All .part are piled in the same temp directory, and the targets are distinguished by name——
+     * Using the SHA-1 with the absolute path of the target tscch, the same cache will be calculated the same every time, and it can be matched after restarting.
      */
     const QString key = QDir::cleanPath(QDir::toNativeSeparators(tscchPath)).toLower();
     const QString tag = QString::fromLatin1(
@@ -546,7 +546,7 @@ bool cacheio::PartialCacheLog::append(const FileEntry &fe)
 {
     if (!m_open) return false;
 
-    /* 单条记录先序列化到内存:这样"写一半就崩"只会影响这一条,不会把长度字段写脏 */
+    /* A single record is serialized into the memory first: in this way, "it will crash after writing half of it" will only affect this one record and will not write the length field dirty. */
     QByteArray payload;
     {
         QDataStream ps(&payload, QIODevice::WriteOnly);
@@ -604,8 +604,8 @@ QVector<FileEntry> cacheio::readPartialCacheLog(const QString &partPath, QString
         in >> partTarget;
 
     /*
-     * .part 只是崩溃检查点:payload 里的记录结构跟 tscch 一样会随特征改版而变,
-     * 所以版本不符直接当没有(重新扫描会重写它),不做兼容解析。
+     * .part is just a crash checkpoint: the record structure in payload will change with the feature revision like tscch.
+     * Therefore, if the version does not match, it will be treated as if it does not exist (rescan will rewrite it), and no compatibility analysis will be performed.
      */
     if (in.status() != QDataStream::Ok || magic != kPartMagic || version != kPartVersion) {
         if (outError) *outError = QStringLiteral("bad partial cache header: %1").arg(partPath);
@@ -630,15 +630,15 @@ QVector<FileEntry> cacheio::readPartialCacheLog(const QString &partPath, QString
         quint32 len = 0;
         in >> len;
         if (in.status() != QDataStream::Ok)
-            break;                       // 正常结尾,或者最后一条只写了一半
+            break;                       // Normal ending, or only half of the last line is written
         if (len == 0 || len > kMaxPartPayload) {
             ++truncated;
-            break;                       // 长度字段坏了,后面的无法再对齐
+            break;                       // The length field is broken and the subsequent ones cannot be aligned anymore.
         }
 
         QByteArray payload(static_cast<int>(len), '\0');
         if (in.readRawData(payload.data(), static_cast<int>(len)) != static_cast<int>(len)) {
-            ++truncated;                 // 崩溃时正在写的那一条
+            ++truncated;                 // The one I was writing when I crashed
             break;
         }
 
@@ -648,7 +648,7 @@ QVector<FileEntry> cacheio::readPartialCacheLog(const QString &partPath, QString
         if (readRecord(ps, root, fe, version))
             result.push_back(std::move(fe));
         else
-            ++truncated;                 // 单条坏了:跳过,继续读后面的
+            ++truncated;                 // The single item is broken: skip it and continue reading the following.
     }
 
     if (truncated > 0)
@@ -667,21 +667,21 @@ int cacheio::mergePartialCacheLog(const QString &tscchPath, QString *outError)
     int written = 0;
     if (!entries.isEmpty()) {
         /*
-         * 只能"只合并":这不是一次完整扫描,不能剔除记录、也不能把 savedAt 更新成现在
-         * (那等于宣称"这个目录刚刚完整扫过",下次就会跳过真正没算过的图)。
+         * Can only "merge only": This is not a complete scan, records cannot be eliminated, and savedAt cannot be updated to the current
+         * (That is equivalent to claiming that "this directory has just been completely scanned", and the pictures that have not been really scanned will be skipped next time).
          */
         WriteOptions wo;
         wo.mergeOnly = true;
         written = writeFileEntryCache(tscchPath, entries, wo, outError);
         if (written < 0)
-            return -1;           // 合并失败:留着 .part,下次再试
+            return -1;           // Merge failed: keep .part and try again next time
     }
 
     QFile::remove(part);
     return written;
 }
 
-/* ========================= 未完成扫描标记(JSON) ========================= */
+/* ========================= Incomplete scan mark (JSON) ========================= */
 
 QString cacheio::partialCacheTarget(const QString &partPath)
 {
@@ -721,11 +721,11 @@ int cacheio::sweepOrphanPartialCaches(const QStringList &referenced)
     for (const QFileInfo &fi : files) {
         const QString path = QDir::cleanPath(QDir::toNativeSeparators(fi.absoluteFilePath()));
         if (keep.contains(path.toLower()))
-            continue;                       // 有标记指向,交给用户决定
+            continue;                       // There are markers pointing to it and it’s up to the user to decide.
 
         const QString target = partialCacheTarget(path);
         if (target.isEmpty() || !QFileInfo::exists(QFileInfo(target).absolutePath())) {
-            QFile::remove(path);            // 读不出来 / 目标目录已经没了
+            QFile::remove(path);            // Unable to read / The target directory is gone
             ++handled;
             continue;
         }
@@ -786,8 +786,8 @@ bool cacheio::writeScanJournal(const QString &folder, const QString &target,
         return false;
 
     /*
-     * 已有文件里的 startedAt 要保留:一次扫描会写几十次,不能每次都重置开始时间
-     * (提示框里"从什么时候开始算的"就没意义了)。
+     * startedAt in the existing file should be retained: a scan will be written dozens of times, and the start time cannot be reset every time
+     * ("Since when" in the prompt box is meaningless).
      */
     qint64 startedAt = 0;
     {

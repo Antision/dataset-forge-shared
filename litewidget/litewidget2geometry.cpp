@@ -77,9 +77,9 @@ QRect stripRect(const QRect& window, bool maximized)
 
 QRect closeRect(const QRect& window, bool maximized)
 {
-    // 普通状态下一直画到内框底边(条高 + kInnerStroke):按钮的悬停/按下底色
-    // 正好填满凸起条的可见高度,下面不会剩一圈"空着"的条。最大化时标题栏
-    // 和 body 之间没有内框,按钮就是条高。
+    // In normal state, draw all the way to the bottom edge of the inner frame (bar height + kInnerStroke): button hover/press background color
+    // Exactly fills the visible height of the raised bar, leaving no "empty" bar underneath. Title bar when maximized
+    // There is no inner frame between body, and the button is the bar height.
     const int height = kStripHeight + (maximized ? 0 : kInnerStroke);
     return QRect(window.right() - kCloseWidth + 1, window.top(), kCloseWidth, height);
 }
@@ -130,8 +130,8 @@ QVector<QPointF> slopePoints(const QRectF& window, int samples, qreal inset)
         const qreal cosine = std::cos(kPi * t / 2.0);
         QPointF p(x0 + t * width, window.top() + height * cosine * cosine);
         if (inset > 0.0) {
-            // 切向量 (1, dy/dx);朝形状内部(下侧)的法线是 (-dy/dx, 1) 归一化。
-            // 两端 dy/dx = 0,法线正好竖直,和相邻的水平直边严丝合缝。
+            // The tangent vector is (1, dy/dx); the normal toward the inside (lower side) of the shape is (-dy/dx, 1) normalized.
+            // dy/dx = 0 at both ends, the normal line is exactly vertical, and it fits perfectly with the adjacent horizontal straight edge.
             const qreal sine = std::sin(kPi * t);
             const qreal slope = -height * kPi / (2.0 * width) * sine;
             const qreal length = std::sqrt(1.0 + slope * slope);
@@ -159,21 +159,21 @@ QPainterPath outlinePath(const QRectF& r, bool maximized, qreal inset)
         return path;
     }
 
-    // 左边(左下圆角上方)为起点,顺时针走一圈。
+    // Take the left side (above the lower left rounded corner) as the starting point and walk clockwise.
     path.moveTo(left, bottom - body);
     if (body >= 0.5)
         path.arcTo(QRectF(left, bottom - 2 * body, 2 * body, 2 * body), 180, 90);
     path.lineTo(right - body, bottom);
     if (body >= 0.5)
         path.arcTo(QRectF(right - 2 * body, bottom - 2 * body, 2 * body, 2 * body), 270, 90);
-    // 右边直上,穿过 body 顶边进入 strip。
+    // Go straight up on the right and cross the top edge of body into strip.
     path.lineTo(right, top + tab);
     if (tab >= 0.5)
         path.arcTo(QRectF(right - 2 * tab, top, 2 * tab, 2 * tab), 0, 90);
-    // strip 顶边向左,然后 cos^2 过渡落到 body 顶边。
+    // The top edge of strip goes to the left, and then cos^2 transitions to the top edge of body.
     path.lineTo(right - flatWidth(), top);
     appendSlope(path, slopePoints(r, 32, inset), slopeWidth(qRound(r.width())), false);
-    // body 顶边向左,左上圆角,回到起点。
+    // body Move the top edge to the left, round the upper left corner, and return to the starting point.
     path.lineTo(left + body, top + strip);
     if (body >= 0.5)
         path.arcTo(QRectF(left, top + strip, 2 * body, 2 * body), 90, 90);

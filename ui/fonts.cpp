@@ -6,9 +6,9 @@
 const QString& appFontFamily()
 {
     static const QString family = [] {
-        // Ubuntu 三字重(Light/Regular/Bold)一起注册,合并出 "Ubuntu" family:
-        // 主字重是 Light,需要粗体的地方能命中真 Bold 而不是合成粗体。
-        // 两个程序的资源前缀不同,按顺序尝试。
+        // Ubuntu three characters (Light/Regular/Bold) are registered together and merged into "Ubuntu" family:
+        // The main font weight is Light. Where bold is required, the true Bold can be hit instead of synthetic bold.
+        // The resource prefixes of the two programs are different, try them in order.
         static const char* const kPrefixes[] = {":/res/fonts/", ":/fonts/"};
         for (const char* prefix : kPrefixes) {
             int loaded = 0;

@@ -2,19 +2,19 @@
 #define PAIRCONTEXTMENU_H
 
 /*
- * 图片对右键菜单的**排版工具**(纯排版,不含业务判断)。
+ * **Typesetting tool** for picture right-click menu (pure typesetting, not including business judgment).
  *
- * 只做三件事:
- *   1) 用普通 QMenu(原生 action),这样滚动、键盘、Esc、屏幕边缘翻转都是系统行为;
- *   2) 段与段之间画一条分隔线(sections 里每个非空段之前加 QMenu::separator),
- *      把 Remove A / Remove B / Remove Both / Jump / 其它分组;
- *   3) 统一套一份和主界面一致的 QSS(颜色取自 imagededuplicatewindow.ui 里的 QMenu 段)。
+ * Just do three things:
+ * 1) Use ordinary QMenu (native action), so that scrolling, keyboard, Esc, and screen edge flipping are all system behaviors;
+ * 2) Draw a dividing line between segments (add QMenu::separator before each non-empty segment in sections),
+ * Put Remove A / Remove B / Remove Both / Jump / other groups;
+ * 3) Make a unified set of QSS that is consistent with the main interface (the color is taken from the QMenu section in imagededuplicatewindow.ui).
  *
- * 为什么不用 QWidgetAction 自绘面板:
- *   · 自绘按钮只支持单行纯文本,QPushButton 又不吃 HTML,想写"原因"只好塞 <div>,
- *     结果原样显示成文本;
- *   · 也没有原生菜单的悬停/键盘/贴边翻转行为。
- * 现在"为什么不能点"直接拼在条目文字后面的括号里,一行说完。
+ * Why not use QWidgetAction self-painted panel:
+ * · The self-drawn button only supports a single line of plain text. QPushButton does not accept HTML. If you want to write "reason", you have to plug in <div>.
+ * The results are displayed as text;
+ * · There is also no native menu hover/keyboard/edge flip behavior.
+ * Now "Why can't you click" is spelled directly in brackets after the entry text, and it's all in one line.
  */
 
 #include <QPoint>
@@ -30,17 +30,17 @@ namespace pairmenu {
 struct Entry {
     QString text;
     bool    enabled = true;
-    std::function<void()> trigger;   // 点中之后执行(菜单关闭后才执行)
+    std::function<void()> trigger;   // Execute after clicking (execute after closing the menu)
 };
 
-/* 一段 = 菜单里连续的一组条目;段与段之间画分隔线 */
+/* Section = a contiguous group of items in a menu; separate lines are drawn between sections */
 using Section = QVector<Entry>;
 
 /*
- * 在 globalPos 弹出菜单。
- * anchor 只用来定位/继承父窗口(可以为空);sections 全空时什么都不弹。
- * 触发器在 menu.exec() 返回之后才执行 —— 弹菜单是嵌套事件循环,
- * 在它里面搬文件/重建列表等于在自己脚下抽地板。
+ * In globalPos popup menu.
+ * anchor is only used to locate/inherit the parent window (can be empty); sections will not pop up anything when it is empty.
+ * The trigger is executed after menu.exec() returns - the pop-up menu is a nested event loop,
+ * Moving files/rebuilding lists in it is equivalent to pulling the floor under your feet.
  */
 void exec(QWidget *anchor, const QPoint &globalPos, const QVector<Section> &sections);
 

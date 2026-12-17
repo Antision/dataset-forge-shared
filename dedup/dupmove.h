@@ -2,8 +2,8 @@
 #define DUPMOVE_H
 
 /*
- * 文件级"移入 duplicate / 从 duplicate 恢复"的通用实现(不依赖窗口,可离屏测试)。
- * 规则:目标已存在时加 _1/_2 后缀,绝不覆盖;失败返回 error,不谎报成功。
+ * Universal implementation of file-level "move to duplicate / restore from duplicate" (does not rely on windows, can be tested off-screen).
+ * Rules: Add _1/_2 suffix when the target already exists, and never overwrite it; return error on failure, and do not falsely report success.
  */
 #include <QSet>
 #include <QString>
@@ -12,18 +12,18 @@ namespace dupmove {
 
 struct Result {
     bool    ok = false;
-    QString targetPath;   // 成功后的真实路径
+    QString targetPath;   // The true path after success
     QString error;
 };
 
-/* dir 下给 fileName 找一个不冲突的名字(存在即 _1、_2 …) */
+/* Find a non-conflicting name for fileName under dir (existence is _1, _2...) */
 QString uniquePath(const QString &dir, const QString &fileName,
                    const QSet<QString> &reserved = QSet<QString>());
 
-/* 把 filePath 移进 duplicateDir 子目录(不存在则创建) */
+/* Move filePath into the duplicateDir subdirectory (create it if it does not exist) */
 Result moveIntoDuplicate(const QString &filePath, const QString &duplicateDir);
 
-/* 把 duplicate 里的文件恢复到 originalPath;原名被占则加 _num,不覆盖 */
+/* Restore the files in duplicate to originalPath; if the original name is occupied, add _num and do not overwrite it. */
 Result restoreFromDuplicate(const QString &pathInDuplicate, const QString &originalPath);
 
 } // namespace dupmove

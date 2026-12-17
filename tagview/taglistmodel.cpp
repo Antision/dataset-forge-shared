@@ -142,7 +142,7 @@ Qt::ItemFlags TagListModel::flags(const QModelIndex& index) const
 {
     // The invalid index stands for the list itself, and it has to accept drops:
     // dropping *between* two tags is a drop on the parent, so returning
-    // NoItemFlags here made Qt refuse every drop that was not *onto* a tag.
+    // Returning NoItemFlags here would make Qt refuse every drop between tags.
     if(!index.isValid())
         return Qt::ItemIsDropEnabled;
     return Qt::ItemIsSelectable|Qt::ItemIsEnabled|Qt::ItemIsEditable
@@ -181,8 +181,7 @@ int TagListModel::insertTag(int row,std::shared_ptr<teTag> tag,int removeDuplica
         return 0;
     }
     MutationGuard guard(this);
-    // Refuse before announcing anything: the old widget based code announced the
-    // insertion first and then had to take it back.
+    // Refuse before announcing anything instead of announcing and taking it back.
     if(removeDuplicate==1&&m_list->remove_duplicate(tag,false))
         return -1;
     if(removeDuplicate==2){
@@ -353,8 +352,7 @@ bool TagListModel::moveTags(const QVector<int>& rows,int destination)
         m_list->insertTagIn(insertAt+i,moved[i]);
     endInsertRows();
 
-    // One undo record per moved tag, like the widget based drop used to get from
-    // teTagList::move().
+    // One undo record per moved tag, matching teTagList::move().
     for(int i=0;i<int(moved.size());++i)
         m_list->onTagMoved(moved[i],valid[i],insertAt+i);
 
@@ -520,11 +518,10 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
     const bool mainLook = anchor||cursor;
     // A cursor/anchor row that is NOT selected is not "selected": it gets the
     // green frame and green text with the row's own background, so that a
-    // Ctrl+click deselection and the row Ctrl+↑/↓ moved to read as unselected
-    // (2026-12-15).
+    // Ctrl+click deselection and the row Ctrl+↑/↓ moved to read as unselected.
     const bool cursorOnly = mainLook&&!selected;
     // The row does not light up as a whole: the hover frame belongs to one word
-    // and is drawn below (the old widget based list had a widget per word).
+    // and is drawn below.
     const TagColors colors = colorsFor(selected,mainLook&&selected,false);
 
     auto* core = index.data(TagListModel::TagCoreRole).value<teTag*>();
@@ -532,7 +529,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
                                   : TagVisual();
     // Merge review: strike the rows that will NOT be written. `-` starts
     // inactive and is kept until the user activates it, so "inactive" alone is
-    // not the rule (the old code struck exactly the rows that survive).
+    // not the rule (only rows that do not survive are struck).
     const bool inactiveMerge = core && !tagSurvivesMerge(core->mergeState,
                                                          core->mergeActive);
     QFont font(appFontFamily(),15);
@@ -721,8 +718,8 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
 
     // The text is hidden only while the inline editor is really on screen for
     // this row. Clearing m_editingRow when the editor closes is not enough on its
-    // own: cancelling with Escape used to leave the row blank until the next row
-    // was edited (and it stayed blank even after switching images).
+    // own: cancelling with Escape would leave the row blank until the next row
+    // is edited (even after switching images).
     if(!(m_activeEditor&&m_activeEditor->isVisible()&&m_editingRow==index.row())){
         painter->setFont(font);
         // Selected (and cursor/anchor) rows carry the reftaglist look: white
@@ -743,7 +740,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
         // advances are narrower than the metrics: "asymmetrical bangs") and
         // clipped the last glyph of "xxxxxx". The hover frame / hit test take
         // their geometry from layoutTagWords(..., font), which reads the same
-        // shaped positions through QTextLayout::cursorToX (2026-12-15).
+        // shaped positions through QTextLayout::cursorToX.
         painter->drawText(layout.textRect,Qt::AlignVCenter|Qt::AlignLeft,elided);
     }
 

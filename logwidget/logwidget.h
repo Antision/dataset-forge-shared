@@ -2,33 +2,31 @@
 #define LOGWIDGET_H
 
 /*
- * LogWidget - 两个项目共用的日志窗口。
+ * LogWidget - Log window shared by both projects.
  *
- * 来自 gallery_info 的 LogWidget(下载/去重/clear file 都指着它),搬到 common 后
- * tag_quick_editor 也用它,替代原来那个只有 QPlainTextEdit + clear 按钮的
- * LogWindow。原来那份没有任何分级、没有提示音、关掉之后再也不弹,用户看不到
- * 出错的日志。
+ * Shared by two projects: download, deduplication, clear, file and tag_quick_editor both use it, support logs
+ * Rating, tones and re-pops.
  *
- * 窗口本身是 LiteWindow(整宽标题栏 + 最小化/最大化/关闭三颗按钮,
- * 和日志窗口"一直摆在那儿"的定位匹配);内容和按钮都在标题栏下面。
+ * The window itself is LiteWindow (full width title bar + three buttons to minimize/maximize/close,
+ * Matches the "always there" positioning of the log window); the content and buttons are below the title bar.
  *
- * 它的定位永远是"某个窗口的附属窗口":构造时给 owner 当 parent —— 结果是一个
- * 独立窗口,但
- *   · 永远压在 owner 上面,不会被主界面或别的程序盖住;
- *   · owner 隐藏/销毁时它跟着隐藏/销毁(不需要谁去 detach);
- *   · 收到 Warning/Error 时自己 show() 回来(用户手动关掉过的也会回来)。
+ * Its positioning is always "a subsidiary window of a certain window": owner is given when constructing, when parent - the result is a
+ * independent window, but
+ * · It will always be pressed on owner and will not be covered by the main interface or other programs;
+ * · When owner is hidden/destroyed, it will be hidden/destroyed (no one needs to go to detach);
+ * · When Warning/Error is received, show() will return (if the user manually turns it off, it will also return).
  *
- * 配色走 QPlainTextEdit 的 QTextCharFormat,按钮状态走 designer 里写好的
- * QPushButton[class="warning"] / QPushButton[class="error"] 属性选择器。
- * 一旦进入 error 就不会再自发退回 warning —— 错误比"警告"更值得注意。
- * 按 OK 清除 class 属性回到正常态(可以反复点,不需要 disable)。
+ * The color matching is QPlainTextEdit and QTextCharFormat, and the button status is written in designer.
+ * QPushButton[class="warning"] / QPushButton[class="error"] attribute selector.
+ * Once inside error there will no longer be a spontaneous return to warning - errors are more noteworthy than "warnings".
+ * Press OK to clear class properties and return to normal state (you can click repeatedly, disable is not needed).
  *
- * 提示音按级别分开(见 appaudio::Sound):
+ * Tones are separated by level (see appaudio::Sound):
  *   Warning -> universfield-warning-notification
  *   Error   -> universfield-error-notification
- * 两种声音各自节流,Error 不会因为刚响过 Warning 就被吞掉。
+ * The two sounds are throttled separately. Error will not be swallowed just because Warning has just sounded.
  *
- * 消费方需要在 .pro 里 `QT += multimedia` 和 `include(common/common.pri)`。
+ * The consumer needs `QT += multimedia` and `include(common/common.pri)` in .pro.
  */
 
 #include "litewindow.h"
@@ -42,16 +40,16 @@ class LogWidget : public LiteWindow
     Q_OBJECT
 
 public:
-    /// 日志级别:决定文字颜色,以及要不要响提示音、把窗口顶到最前。
+    /// Log level: Determine the text color, as well as whether to sound a beep and bring the window to the front.
     enum class Level {
-        Info,     // 普通信息
-        Detail,   // 次要信息(跳过已有文件、重试之类)
-        Good,     // 成功
-        Warning,  // 可以做但需要注意(服务器上没有该文件、写盘失败...)
-        Error     // 其它失败
+        Info,     // general information
+        Detail,   // Minor information (skip existing files, try again, etc.)
+        Good,     // success
+        Warning,  // It can be done but you need to pay attention (the file does not exist on the server, writing to disk failed...)
+        Error     // Other failures
     };
 
-    /// OK 按钮的状态色。
+    /// OK button status color.
     enum class OkState {
         Normal,
         Warning,
@@ -61,15 +59,15 @@ public:
     explicit LogWidget(QWidget *parent = nullptr);
     ~LogWidget();
 
-    /// 追加一行彩色日志(自动带时间戳与换行)。任何线程都可以调。
+    /// Append a line of color log (with timestamp and line break automatically). Any thread can be adjusted.
     void append(const QString &text, Level level = Level::Info);
     void clearLog();
 
-    /// 设置 OK 按钮的样式状态;Warning 不会覆盖已经处于的 Error。
+    /// Sets the style state of the OK button; Warning will not overwrite the Error that is already in it.
     void setOkState(OkState state);
     OkState okState() const { return m_okState; }
 
-    /// 标题栏文字(默认 "Log");gi 的下载日志窗口用 "Download Log"。
+    /// Title bar text (default "Log"); the download log window of gi uses "Download Log".
     void setTitle(const QString& title);
 
 private slots:
@@ -77,21 +75,21 @@ private slots:
     void on_btn_ok_clicked();
 
 private:
-    /// 改动态属性后必须 unpolish/polish 一次,样式才会重算。
+    /// After changing the dynamic attributes, you must unpolish/polish once before the style will be recalculated.
     void applyOkClass(const QString &cls);
     /*
-     * Warning / Error 的"叫醒"流程:响提示音 + 把窗口弄回屏幕上 + 顶到最前。
-     * append 可能被工作线程调(各种日志 sink),所以真正干活的那份必须在
-     * 主线程跑 —— 本体就是这个函数,跨线程时用队列连接把自己投递回去。
+     * The "wake up" process of Warning / Error: sound the beep + bring the window back to the screen + bring it to the front.
+     * append may be adjusted by the working thread (various logs sink), so the one that actually does the work must be in
+     * Main thread running - the main body is this function, which uses queue connection to deliver itself back when crossing threads.
      */
     Q_INVOKABLE void notifyImportant(Level level);
 
     Ui::LogWidget *ui;
     OkState m_okState = OkState::Normal;
     /*
-     * 节流用的时间戳(毫秒),两种级别各记一份。
-     * 刷屏时最多 Warning 3 秒响一次 / Error 1.5 秒响一次,不然提示音会连成一片;
-     * 窗口的"显示 + 置前"不受节流限制 —— 那不需要代价,而漏看一条警告代价很大。
+     * The timestamp (milliseconds) used for throttling, one copy for each level.
+     * When refreshing the screen, the maximum beep time is Warning 3 seconds / Error 1.5 seconds, otherwise the beeps will be continuous;
+     * Window "display + bring to front" is not subject to throttling - there is no cost, whereas missing a warning is costly.
      */
     qint64 m_lastWarningMs = 0;
     qint64 m_lastErrorMs = 0;

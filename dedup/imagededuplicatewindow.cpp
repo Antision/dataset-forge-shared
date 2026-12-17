@@ -3,16 +3,16 @@
 #include "deduputils.h"
 #include "dedupenv.h"
 #include "foldercomparewidget.h"
-#include "folderscope.h"   // 目录级 remove / jump 的作用域判定(纯函数,有单测)
-#include "folderregionjump.h"   // 目录对比区域之间跳转的落点规则(纯函数,有单测)
-#include "paircandidates.h"  // 描述子指纹:ORB 候选不再由哈希否决
-#include "paircontextmenu.h" // 平铺分栏的右键菜单(列表行与操作按钮共用)
+#include "folderscope.h"   // Scope determination of directory level remove / jump (pure function, with single test)
+#include "folderregionjump.h"   // Rules for jumping between directory comparison areas (pure function, with single test)
+#include "paircandidates.h"  // Descriptor fingerprint: ORB Candidates are no longer rejected by hashing
+#include "paircontextmenu.h" // Right-click menu for tiled columns (shared with list rows and operation buttons)
 #include "animations.h"
 #include "dupmove.h"
 #include <QCryptographicHash>
 #include <QDirIterator>
 
-#include <QCloseEvent>   // closeEvent(导入整理:关窗 = 执行计划)
+#include <QCloseEvent>   // closeEvent (import sorting: close window = execution plan)
 #include <QDateTime>
 #include <QDir>
 #include <QStandardPaths>
@@ -91,22 +91,22 @@ static inline QString nowStr() {
 }
 
 /*
- * ============================ m_mutex 重入保护 ============================
- * m_mutex 是 std::shared_mutex,同一线程递归加锁(即使全是共享锁)在
- * Windows 的 SRWLock 上是未定义行为,会直接死锁。而这里有一条很深的调用链:
+ * ============================ m_mutex Reentrancy Protection ============================
+ * m_mutex is std::shared_mutex, the same thread recursively locks (even if all are shared locks)
+ * Windows and SRWLock have undefined behavior and will directly deadlock. And here is a very deep call chain:
  *
- *   displayPairByIndex (持 currentIndexMutex)
+ * displayPairByIndex (holds currentIndexMutex)
  *     -> displayPair
- *          -> getDisplayCache / putDisplayCache   (原本各自要拿 m_mutex)
+ * -> getDisplayCache / putDisplayCache (originally each wanted m_mutex)
  *     -> prefetchDisplayWindow
- *          -> pruneDisplayCache                   (原本要拿 m_mutex)
+ * -> pruneDisplayCache (Originally I wanted to get m_mutex)
  *
- * 这些调用方本来就持有 m_mutex,再去拿一次就是自锁。
- * 下面用“线程本地标记”记录当前线程是否已经持有 m_mutex,
- * 让这些内部函数按需跳过重复加锁(和递归锁RecursiveMutex同等效果)。
+ * These callers already hold m_mutex, and if they get it again, it will be self-locking.
+ * The following uses "thread local mark" to record whether the current thread already holds m_mutex,
+ * Let these internal functions skip repeated locking as needed (same effect as recursive lock RecursiveMutex).
  *
- * 注意:这个标记只在“持有 m_mutex 的作用域”里设置/清除,
- *      不改变对外语义 —— 没持有 m_mutex 的调用方仍然会正常加锁。
+ * Note: This flag is only set/cleared in the "scope holding m_mutex",
+ * The external semantics are not changed - callers that do not hold m_mutex will still lock normally.
  */
 ImageDeduplicateWindow::MMutexScope::MMutexScope(int &depth) : m_depth(depth) { ++m_depth; }
 ImageDeduplicateWindow::MMutexScope::~MMutexScope() { --m_depth; }
@@ -119,10 +119,10 @@ inline bool iwdHoldsMMutex() { return g_iwdMMutexDepth > 0; }
 }
 
 /*
- * 用法:放在函数体最前面。
- *   没持有 m_mutex -> 正常加共享锁;
- *   已经持有(同一线程) -> 跳过加锁,只把深度+1(用深度而不是bool,保证嵌套时也正确)。
- *   每个函数内只用一次,所以变量名固定即可。
+ * Usage: Put it at the front of the function body.
+ * m_mutex is not held -> add shared lock normally;
+ * Already held (same thread) -> Skip locking and only increase depth by 1 (use depth instead of bool to ensure correct nesting).
+ * It is only used once in each function, so the variable name can be fixed.
  */
 #define IWD_WITH_MMUTEX_SHARED()                                                  \
     std::shared_lock<std::shared_mutex> iwdSharedLk(m_mutex, std::defer_lock);    \
@@ -130,21 +130,21 @@ inline bool iwdHoldsMMutex() { return g_iwdMMutexDepth > 0; }
     ImageDeduplicateWindow::MMutexScope iwdMScope(g_iwdMMutexDepth)
 
 /*
- * 格式"质量档位"。和 conflictwindow / datasetwindow 里的同名逻辑保持一致。
+ * Format "quality gear". It is consistent with the logic of the same name in conflictwindow / datasetwindow.
  *
- * 只用 DQT 估计值(以及无损格式的 101)。以前这里还会拿"细节区高频零系数比"
- * 压分,但那个量是成对的相对值、单文件不可比,已整体摘除。
+ * Only DQT estimates are used (and 101 in lossless format); detail area high-frequency zero coefficient ratios are pairwise relative values,
+ * Single files are not comparable and therefore do not participate in scoring.
  */
 static int qualityRank(const FileEntry& file) {
     QString fmtStr = file.format.toLower();
-    if (fmtStr == "png") return 101;                 // 无损
+    if (fmtStr == "png") return 101;                 // Lossless
     if (fmtStr.startsWith("jp")&&(fmtStr.endsWith("g")||fmtStr.endsWith("e")))
         return file.quality;
     if (fmtStr == "gif") return 40;
     if (fmtStr == "bmp") return 101;
     if (fmtStr == "webp") {
-        // 无损webp是101,有损webp是1..100(由 webpquality 解析VP8量化索引得到)
-        // 解析失败(损坏/截断/动画的后续帧)才会落到中性档位
+        // Lossless webp is 101, lossy webp is 1..100 (obtained by webpquality parsing VP8 quantization index)
+        // Only when parsing fails (corrupted/truncated/sequent frames of animation) will it fall into the neutral gear.
         if (file.quality < 0) return kUnknownQualityRank;
         return file.quality;
     }
@@ -153,18 +153,18 @@ static int qualityRank(const FileEntry& file) {
 // small helper to wrap a std::function into QRunnable
 namespace {
 /*
- * 后台任务里未捕获的异常:写进 abort_trace.log(和崩溃现场同一份日志),绝不外抛。
+ * Uncaught exceptions in background tasks: Write to abort_trace.log (the same log as the crash scene) and never throw it out.
  *
- * 为什么需要它:QThreadPool 遇到 QRunnable::run() 抛出的异常会 catch(...) 后调
- * qTerminate() -> std::terminate -> abort()。而 MSVC 的 std::set_terminate 只在
- * 调用它的那个线程生效(main.cpp 里装的 handler 管不到线程池),所以现场只能看到
- * "abort() has been called",拿不到 what()。这里在任务边界上先把它记下来。
+ * QThreadPool will call qTerminate() when encountering an exception thrown by QRunnable::run() ->
+ * std::terminate -> abort(), and std::set_terminate of MSVC only takes effect in the thread that calls it
+ * (handler installed by main.cpp cannot manage the thread pool), and in the end you can only see "abort() has been called".
+ * Here, exceptions and what() are first recorded at the task boundary.
  */
 void recordTaskException(const char *where, const char *what)
 {
     const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
 
-    // 用户要求:日志不写 C 盘,统一 M:/Temp/gallery_info
+    // User requirements: The log does not write to the C disk, unify M:/Temp/gallery_info
     const QString dir = ::dedupenv::logDir();
     if (!dir.isEmpty()) {
         const QString path = dir + QStringLiteral("/abort_trace.log");
@@ -189,10 +189,10 @@ public:
     FunctionRunnable(std::function<void()> fn) : m_fn(std::move(fn)) { setAutoDelete(true); }
     void run() override {
         /*
-         * 任务里的异常绝不能逃出 run():Qt 会 qTerminate() -> abort(),整个进程死。
-         * 这些任务都是缓存/预取/像素计算,失败一次只影响自己,下次会自动重试。
-         * (实测:auto remove 把文件搬进 duplicate/ 后,预取任务按旧路径 loadMat()
-         *  读不到文件,两个线程同时中招,各弹一个 "abort() has been called")
+         * Exceptions in the task must not escape run():Qt. qTerminate() -> abort() will cause the entire process to die.
+         * These tasks are caching/prefetching/pixel calculation. Failure once only affects yourself and will automatically retry next time.
+         * (Actual measurement: auto remove After moving the file into duplicate/, the prefetch task follows the old path loadMat()
+         * Unable to read the file, two threads were hit at the same time, each playing "abort() has been called")
          */
         try {
             m_fn();
@@ -207,46 +207,45 @@ private:
 };
 
 /*
- * pixel diff 任务的内存参数(用于限制批量扫描的并发数)。
+ * pixel diff Memory parameters of the task (used to limit the number of concurrent batch scans).
  *
- * 实测(bench10,32MP / 4626x7016 四通道 PNG):
- *   单个任务的瞬时峰值增量 ≈ 714MB,优化后 ≈ 370MB。
- *   这些是 normalizeToBGR / makeAlignedPair / computePixelDiff 里
- *   一步步新分配的整图(93MB 一张),不是缓存。
- * 每像素按 12 字节估算(3ch 原图 + 3ch 原图 + 3ch 差值 + 1ch 灰度 等)。
+ * Actual measurement (bench10, 32MP / 4626x7016 four channels PNG):
+ * The instantaneous peak increment of a single task is ≈ 714MB, and after optimization ≈ 370MB.
+ * These are normalizeToBGR / makeAlignedPair / computePixelDiff
+ * The whole picture is newly allocated step by step (93MB one), not cached.
+ * Each pixel is estimated as 12 bytes (3ch original image + 3ch original image + 3ch difference + 1ch grayscale, etc.).
  */
 static const SIZE_T kPixelDiffBytesPerPixel   = 12;
-static const SIZE_T kPixelDiffMemoryBudgetMB  = 1500;   // 批量扫描允许的瞬时内存预算
+static const SIZE_T kPixelDiffMemoryBudgetMB  = 1500;   // Instantaneous memory budget allowed for batch scans
 /*
- * 并发上限。
+ * Concurrency limit.
  *
- * 不能只按核数开:每个任务要解码 2 张原图,而 pix 计算的矩阵缓存
- * (cachedFileIndices_forPixCompute)有固定槽位。worker 数超过槽位/2 就会
- * 互相淘汰、同一张图反复解码 —— 那时加线程只会更慢。
- * 16 个槽位 -> 最多 8 个 worker。
+ * It cannot be opened based on the number of cores only: each task needs to decode 2 original images, and the matrix cache calculated by pix
+ * (cachedFileIndices_forPixCompute) has fixed slots. worker The number exceeds the slot/2.
+ * Eliminate each other and decode the same picture repeatedly - then adding threads will only be slower.
+ * 16 slots -> up to 8 worker.
  */
 static const size_t kPixDiffMaxWorkers = 8;
 /*
- * 一对图连续失败多少次之后才把 pixel diff 落成 1(哨兵)并停止重试。
- * 失败通常是内存不够(分配异常)或文件暂时读不到,先给几次机会,
- * 免得一次偶发失败就把这一对永久标成"差异 100%"。
+ * How many times does a pair of graphs fail before setting pixel diff to 1 (sentinel) and stopping retrying.
+ * Failure is usually caused by insufficient memory (allocation exception) or the file cannot be read temporarily. Give it a few chances first.
+ * In order to avoid an accidental failure, this pair will be permanently marked as "100% difference".
  */
 static const int kPixelDiffMaxFailures = 3;
 
 /*
- * 批量扫描结束后,"没算成"的那些最多再单线程补算多少对。
- * 上限是为了防极端情况(比如整批都因为内存失败)把收尾阶段拖成几十分钟 ——
- * 超过的等用户切到对应图片时再算。
+ * After the batch scan is completed, the maximum number of pairs that are "not counted" can be recalculated in a single thread.
+ * The upper limit is to prevent extreme situations (such as the entire batch due to memory failure) from delaying the closing phase to dozens of minutes——
+ * The excess will be calculated when the user switches to the corresponding picture.
  */
 static const int kPixelDiffMaxSerialRetries = 60;
 
 /*
- * 收尾补算的时间预算(毫秒)。
+ * The time budget for final calculation (milliseconds).
  *
- * 补算是"对失败任务的修复",每对都要重新解码(大图 ~1 秒)。
- * 只按条数(60 对)收口不够:60 张 32MP × 2 次解码 = 好几分钟,
- * 而这段时间进度条早就满格了,用户只会觉得"卡在 99%/100% 不动"。
- * 超时的部分不清空、不丢弃 —— 用户切到那一对时会自动补算。
+ * Each pair of supplementary calculations must be re-decoded (about 1 second for a large image), and the limit based on the number of entries (60 pairs) is not enough:
+ * 60 32MP pictures × 2 decoding may last several minutes, and the progress bar is already full, the user will feel
+ * "Stuck at 99%/100%". The timeout part will not be cleared or discarded, and will be compensated when the user switches to that pair.
  */
 static const qint64 kPixelDiffRepairBudgetMs = 20000;
 
@@ -254,36 +253,36 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
     : LiteWindow(parent)
 {
     /*
-     * .ui 装到 LiteWindow 的内容面板(整宽标题栏下面那块)。
+     * .ui is installed into the content panel of LiteWindow (the one below the full-width title bar).
      *
-     * 面板必须先改名为 "ImageDeduplicateWindow":.ui 里 A/B 侧提示色的规则是
-     * QWidget#ImageDeduplicateWindow[abSide="A|B"],按 objectName 选中窗口自己。
-     * setupUi(contentWidget()) 时面板已经有名字("litewindowContent"),
-     * uic 不会改名,那条规则就永远匹配不上 —— 面板会退回默认底色。
+     * The panel must first be renamed "ImageDeduplicateWindow":.ui. The rules for the side prompt color of A/B are:
+     * QWidget#ImageDeduplicateWindow[abSide="A|B"], press objectName to select the window itself.
+     * When setupUi(contentWidget()), the panel already has a name ("litewindowContent"),
+     * uic will not be renamed, and that rule will never be matched - the panel will return to the default background color.
      */
     contentWidget()->setObjectName(QStringLiteral("ImageDeduplicateWindow"));
     ui.setupUi(contentWidget());
     /*
-     * uic 的 setupUi() 末尾会对"传入的那个 widget"调 connectSlotsByName ——
-     * 现在传的是 contentWidget(),而 on_btn_xxx_clicked 这些槽全在窗口类上,
-     * 面板上没有,于是所有按钮的自动连接都断了(按钮能按、点了没反应)。
-     * 这里补一次,让自动槽在真正的窗口对象上找。
+     * At the end of setupUi() of uic, "the incoming widget" will be called connectSlotsByName——
+     * What is passed now is contentWidget(), and on_btn_xxx_clicked. These slots are all on the window class.
+     * There is no one on the panel, so the automatic connections of all buttons are broken (the buttons can be pressed, but there is no response when clicked).
+     * Make a correction here so that the automatic slot can be found on the real window object.
      */
     QMetaObject::connectSlotsByName(this);
     // in ctor after ui.setupUi(...)
     setFocusPolicy(Qt::StrongFocus);
-    ::dedupenv::enableDarkTitleBar((void*)winId());//暗色模式
+    ::dedupenv::enableDarkTitleBar((void*)winId());// dark mode
     setWindowTitle(QStringLiteral("image deduplicate"));
-    // 首次显示按 sizeHint(.ui 设计尺寸)定大小;之后由 geometryKey 记住用户摆的位置
+    // The first display is sized according to sizeHint (.ui design size); after that, geometryKey remembers the user’s position.
     resize(1346, 781);
 
     /*
-     * LiteWindow 的关闭按钮不走 closeEvent(hide + emit closed):
-     * 会话收尾必须一起挂到 closed() 上,否则用户点 X 时"执行计划 / 结束这一轮"
-     * 全都不会发生。KeepOpen 时把窗口重新 show() 出来。
+     * The close button of LiteWindow does not move closeEvent(hide + emit closed):
+     * The session ending must be hung on closed(), otherwise when the user clicks X, "Execute plan/end this round"
+     * None of this will happen. Re-show() the window when KeepOpen.
      */
     connect(this, &LiteWindow::closed, this, [this]() {
-        if (m_closeSequenceDone) {       // closeEvent 那条路已经收过尾了
+        if (m_closeSequenceDone) {       // closeEvent That road has ended
             m_closeSequenceDone = false;
             return;
         }
@@ -299,26 +298,21 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
     m_pixelThreadPool->setMaxThreadCount(poolSize);
 
     /*
-     * 显示图预取专用线程池。
+     * Display graph prefetch dedicated thread pool.
      *
-     * 以前这里用的是 QtConcurrent::run(全局线程池)。那个池不归窗口管:窗口析构时
-     * 既不等它、也没法取消 —— 一张大图的预取还在解码(32MP 接近 1 秒),窗口先没了,
-     * 任务再往 m_files / m_mutex 里写就是踩已释放的内存(实测 AV 落在
-     * cv::Mat::operator= -> release)。窗口是 main() 里的长寿对象,平时不炸,
-     * 但只要程序退出时正好有一对图在预取,就会崩在退出路径上。
-     *
-     * 换成窗口自己的池以后,析构里 waitForDone() 就能保证"任务全部退出"再拆成员。
-     * 刻意【不】和 m_pixelThreadPool 共用:那个池是像素计算的,一批大图能把
-     * 它占满,显示图预取跟着排队就会一直不上屏。
+     * It must be the window's own pool: waitForDone() in the destructor can ensure that all prefetch tasks are exited before being dismantled.
+     * member to prevent tasks from accessing m_files / m_mutex after the window is destroyed. Deliberately disagree with
+     * m_pixelThreadPool Shared: Large image batches for pixel calculation will occupy the pool, and display image prefetching will follow
+     * The screen will stay off the screen while queuing.
      */
     m_prefetchPool = new QThreadPool(this);
     m_prefetchPool->setMaxThreadCount(2);
 
     /*
-     * 文件移动专用单线程池:remove/恢复 的物理 rename 在这里串行执行。
-     * 之所以要"单线程":同一文件可能先后入队 [移到duplicate] -> [恢复回去] 这种
-     * 相互反向的操作,必须严格按入队顺序执行才能保证最终状态是对的;
-     * 多线程并行会打乱顺序。串行同时也把"移动错误"的处理变成单点。
+     * Dedicated single-thread pool for file movement: remove/ recovery The physics of rename are executed serially here.
+     * The reason for "single thread": the same file may be queued one after another [Moved to duplicate] -> [Restored] This kind of
+     * Operations that are opposite to each other must be executed strictly in the order in which they are added to the queue to ensure that the final state is correct;
+     * Multithreading in parallel will disrupt the order. Serialization also makes the handling of "move errors" a single point.
      */
     m_fileOpPool = new QThreadPool(this);
     m_fileOpPool->setMaxThreadCount(1);
@@ -358,42 +352,41 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
     ui.lb_path_a->installEventFilter(this);
     ui.lb_path_b->installEventFilter(this);
     /*
-     * Qt6 的 windowsvista 样式下,QPlainTextEdit 自己的 stylesheet(.ui 里那条
-     * `background-color: rgb(18,15,25)`)只作用到外框,画文字的 viewport 是它
-     * 内部的独立 QWidget,不吃父控件的 stylesheet / palette —— 结果就是日志框
-     * 一片白底白字。实测(见 build/_probe_logbg.cpp):只有把 stylesheet 直接
-     * 设在 viewport() 上,文字区才会真正变深色。
+     * Qt6's windowsvista style, QPlainTextEdit's own stylesheet(.ui)
+     * `background-color: rgb(18,15,25)`) only affects the outer frame, and viewport is used to draw text.
+     * The internal independent QWidget does not eat the parent control stylesheet / palette - the result is the log box
+     * A white background with white characters. Actual measurement (see build/_probe_logbg.cpp): Only connect stylesheet directly
+     * Set it to viewport(), and the text area will actually become darker.
      */
     if (ui.pte_log) {
         auto *vp = ui.pte_log->viewport();
         vp->setStyleSheet(QStringLiteral(
             "QWidget { background-color: rgb(18, 15, 25); color: rgb(255, 255, 255); }"));
     }
-    /* 大图控件的过滤器:导航键(Ctrl+A / ← / →)必须和焦点无关,见 handleNavigationShortcut */
+    /* Filter for large picture control: Navigation keys (Ctrl+A / ← / →) must have nothing to do with focus, see handleNavigationShortcut */
     if (m_display) m_display->installEventFilter(this);
 
-    // 操作按钮的右键菜单(每个按钮只给自己的范围变体),左键语义不变
+    // The right-click menu of the operation button (each button only gives its own range variant), the left-click semantics remain unchanged
     setupActionButtonContextMenus();
     /*
-     * 按钮 tooltip 只在 setupActionButtonContextMenus 里写一份(含左键语义 +
-     * 右键入口 + 快捷键)。这里以前又 setToolTip 覆盖了一次,previous 那份只写了
-     * "回到上一对",右键入口和 Shift+← 就被覆盖没了 —— 两处写同一句迟早对不上。
+     * Button tooltip only writes one copy in setupActionButtonContextMenus (including left-click semantics,
+     * Right-click entry and shortcut keys) to avoid inconsistency between the two copywritings.
      */
 
-    // ===== 图片对列表(DuplicatePairListView) =====
+    // ===== Picture pair list (DuplicatePairListView) =====
     m_pairList = ui.pair_list_view;
     if (m_pairList) {
         /*
-         * 列表也挂导航键过滤器:不挂的话,"焦点在列表里按 →"会被 QListView 的
-         * 内建导航吃掉,大图不翻页(见 handleNavigationShortcut)。
+         * The list also has the navigation key filter: if not, "focus on the list and press →" will be QListView
+         * The built-in navigation is eaten, and large pictures do not turn pages (see handleNavigationShortcut).
          */
         m_pairList->installEventFilter(this);
         connect(m_pairList, &DuplicatePairListView::pairActivated,
                 this, &ImageDeduplicateWindow::onPairActivated);
         connect(m_pairList, &DuplicatePairListView::invalidPairActivated,
                 this, &ImageDeduplicateWindow::onInvalidPairActivated);
-        // 懒加载用QueuedConnection:列表可能在持有m_mutex时登记可见行,
-        // 排队执行可以等锁释放后再去读m_pairs,避免自锁。
+        // Lazy loading with the QueuedConnection: list may register visible rows while holding m_mutex,
+        // For queued execution, you can wait for the lock to be released before reading m_pairs to avoid self-locking.
         static const int kVecIntType = qRegisterMetaType<QVector<int>>("QVector<int>");
         Q_UNUSED(kVecIntType);
         connect(m_pairList, &DuplicatePairListView::lazyLoadRequested,
@@ -412,62 +405,62 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
     ui.splitter->setStretchFactor(2, 1);
 
     /*
-     * 右侧信息面板的宽度必须只由 splitter 决定,不能被里面的 label 文本带着走。
+     * The width of the right information panel must be determined only by splitter and cannot be carried away by the label text inside.
      *
-     * 现象:切图片/切 pair 时中间的 img_display_widget 会忽宽忽窄。
-     * 原因:lb_path_a / lb_path_b 显示的是完整文件路径,而且开着 wordWrap;
-     * 路径里没有空格,QTextLayout 认为"一个词"就有整条路径那么宽,于是
-     * QLabel 的 minimumSizeHint 宽度 = 路径像素宽度。QSplitter 不能把面板压到
-     * 最小宽度以下,只能去挤中间那一栏 —— 每换一对图就重新排一次版。
+     * Phenomenon: When cutting pictures/cutting pair, the img_display_widget in the middle will become wider and narrower.
+     * Reason: lb_path_a / lb_path_b displays the complete file path, and wordWrap is turned on;
+     * There are no spaces in the path. QTextLayout thinks that "one word" is as wide as the entire path, so
+     * minimumSizeHint width of QLabel = path pixel width. QSplitter The panel cannot be pressed to
+     * Below the minimum width, you can only squeeze the middle column - re-layout every time a pair of pictures is changed.
      *
-     * 把水平方向的 size policy 设成 Ignored:布局不再把标签的宽度当约束,
-     * 标签拿到的是分栏给它的宽度,文本在里面换行(路径按字符断行)。
+     * Set the horizontal size policy to Ignored: layout and no longer use the width of the label as a constraint.
+     * The label gets the width given to it by the column, and the text is wrapped inside (the path is broken by characters).
      */
     for (QLabel *lb : {ui.lb_path_a, ui.lb_path_b}) {
         if (!lb) continue;
         lb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         lb->setMinimumWidth(0);
     }
-    // 侧栏自身留一个下限,免得被拖到只剩几个像素看不出内容
+    // Leave a lower limit for the sidebar itself to prevent it from being dragged until there are only a few pixels left and the content cannot be seen.
     if (ui.sideWidget)
         ui.sideWidget->setMinimumWidth(160);
 
     std::unique_lock<std::shared_mutex> lk(m_mutex);
     clearState();
 
-    /* 任务队列按钮:初始为空 -> "没有待处理任务" + 禁用 */
+    /* Task queue button: initially empty -> "No pending tasks" + disabled */
     updateSessionQueueUi();
 }
 
 ImageDeduplicateWindow::~ImageDeduplicateWindow()
 {
     /*
-     * 从这里开始不再接受新的后台派发。
-     * 析构期间虽然不会处理事件,但收尾逻辑(restoreFromDuplicate 等)理论上还可能
-     * 走到 displayPairByIndex -> prepareDisplayPairAsync;那样任务会在
-     * "已经 waitForDone 之后"才进池,然后去碰正在销毁的 m_files。
+     * No new backend dispatches will be accepted from here on.
+     * Although events will not be processed during destruction, the closing logic (restoreFromDuplicate, etc.) is theoretically possible
+     * Go to displayPairByIndex -> prepareDisplayPairAsync; then the task will be in
+     * Enter the pool "after waitForDone", and then touch the m_files that is being destroyed.
      */
     m_tearingDown.store(true);
 
     /*
-     * 导入整理会话还没结束就销毁窗口(典型:用户直接退出程序,没点关闭窗口那个 X)。
-     * 此时"关窗执行计划"的时机永远不会到来 —— 明确说一句,免得用户以为
-     * 整理已经生效。这里【不】自作主张补执行:日志窗口可能已经先被销毁,
-     * 而且没有用户确认就动用户的文件不合适。
+     * The window is destroyed before the import and sorting session ends (typical: the user exits the program directly without clicking X to close the window).
+     * At this time, the time to "close the window and execute the plan" will never come - make it clear to avoid users thinking that
+     * The arrangement has taken effect. [Don't] make your own decisions here to perform supplementary execution: the log window may have been destroyed first.
+     * Moreover, it is inappropriate to touch the user's files without the user's confirmation.
      */
     if (m_importSessionActive) {
-        qWarning() << "ImageDeduplicateWindow: 导入整理会话未结束,窗口已销毁;"
-                      "本次整理计划不会执行(文件未被修改)";
+        qWarning() << "ImageDeduplicateWindow: The import sorting session has not ended and the window has been destroyed;"
+                      "This consolidation plan will not be executed (the file has not been modified)";
         m_importSessionActive = false;
     }
 
     if (m_worker) m_worker->cancel();
 
     /*
-     * 去重收尾(4.2):直接退出程序、没点窗口上的 X 时,closeEvent 不会来 ——
-     * 这里补上同一个口径的收尾,免得"关窗算结束、退出程序却不算"。
-     * m_autoDupFinalized 保证和 closeEvent 重复触发时只做一次;
-     * 回迁/移走的 rename 在下面 waitForDone() 之前入队,由那次等待保证落盘。
+     * Deduplication and finishing (4.2): When exiting the program directly without clicking X on the window, closeEvent will not come ——
+     * Add the ending of the same caliber here to avoid "closing the window counts as the end, but exiting the program does not count".
+     * m_autoDupFinalized guarantees and closeEvent will only do it once when triggered repeatedly;
+     * The relocated/removed rename is added to the queue before the following waitForDone(), and the placement is guaranteed by that wait.
      */
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
@@ -480,33 +473,31 @@ ImageDeduplicateWindow::~ImageDeduplicateWindow()
         m_pixelThreadPool->waitForDone();
     }
     /*
-     * 显示图预取:必须等它跑完才能拆 m_files。
-     * 这个池是窗口自己的(不是全局池),waitForDone 才有意义;
-     * 顺序放在像素池之后无所谓,但一定要在下面 fileOpPool 之前 ——
-     * 预取只读文件,不会和移动队列互相等。
+     * Display image prefetch: You must wait for it to finish running before disassembling m_files.
+     * This pool belongs to the window itself (not the global pool), so waitForDone is meaningful;
+     * It doesn’t matter the order after the pixel pool, but it must be before fileOpPool below——
+     * Prefetching read-only files will not wait for each other in the move queue.
      */
     if (m_prefetchPool) {
         /*
-         * 这一行不是噪声:它证明"关窗那一刻确实有预取在飞"。
-         * 以前这些任务跑在全局池上,这一句等不到它们,析构完任务还在往 m_files 里写 ——
-         * 就是那个 cv::Mat::release 的 AV。真出了这类问题,日志里能看到数量。
+         * Record the number of prefetches still flying when the window is closed; normally it should be waited in place by waitForDone().
          */
         {
             std::lock_guard<std::mutex> lk(m_displayCacheMutex);
             if (!m_displayPrefetchInFlight.isEmpty()) {
-                qDebug() << "[~ImageDeduplicateWindow] 析构时仍有"
+                qDebug() << "[~ImageDeduplicateWindow] still exists during destruction"
                          << m_displayPrefetchInFlight.size()
-                         << "个显示图预取任务,等它们退出";
+                         << "Display image prefetch tasks, wait for them to exit";
             }
         }
         m_prefetchPool->waitForDone();
     }
     /*
-     * 等文件移动队列跑完再退出。
-     * 不只是"优雅":队列里的 rename 还没执行时,UI 上已经乐观更新过 FileEntry,
-     * 直接退出会让"界面上显示已移到duplicate"和磁盘实际状态对不上 ——
-     * 这是用户的文件,必须落盘到一致状态。
-     * 队列是单线程串行的,waitForDone 会等它把剩余操作做完。
+     * Wait for the file movement queue to run out before exiting.
+     * Not just "elegant": before rename in the queue has been executed, UI has been optimistically updated with FileEntry,
+     * Exiting directly will make "the interface shows moved to duplicate" inconsistent with the actual status of the disk -
+     * This is the user's file and must be moved to a consistent state.
+     * The queue is single-threaded and serial, and waitForDone will wait for it to complete the remaining operations.
      */
     if (m_fileOpPool) {
         m_fileOpPool->waitForDone();
@@ -514,9 +505,9 @@ ImageDeduplicateWindow::~ImageDeduplicateWindow()
 }
 void ImageDeduplicateWindow::setEnablePixelDiff(bool enable) {
     m_enablePixelDiff.store(enable);
-    // 可选：当关闭 pixel diff 时，清理待计算队列以释放内存/取消工作
+    // Optional: When closing pixel diff, clear the queue to be calculated to release memory/cancel work
     if (!enable) {
-        // 不主动改变 m_pairs[].pixelRatioComputed，避免改变 UI 语义；但清空排队列表
+        // Do not actively change m_pairs[].pixelRatioComputed to avoid changing the semantics of UI; but clear the queue list
         std::lock_guard<std::mutex> queue_mtx(m_pixelQueuedMutex);
         m_pixelQueued.clear();
     }
@@ -525,36 +516,35 @@ void ImageDeduplicateWindow::setEnablePixelDiff(bool enable) {
 void ImageDeduplicateWindow::keyPressEvent(QKeyEvent *event)
 {
     /*
-     * ===== 全局导航键:先于一切业务键处理 =====
+     * ===== Global navigation keys: processed before all business keys =====
      *
-     *   Ctrl+A  -> 选中右侧列表的全部行
-     *   ← / →   -> 上一对 / 下一对(永远作用于中间的大图)
-     *   Shift+← / Shift+→ -> 上/下一个目录对比区域
+     * Ctrl+A -> Select all rows in the list on the right
+     * ← / → -> Previous pair / Next pair (always affects the big picture in the middle)
+     * Shift+← / Shift+→ -> Previous/next directory comparison area
      *
-     * 这三组键的落点和焦点无关:焦点可能在某个操作按钮上、在图片控件上、
-     * 也可能在列表里。用户的心智模型是"Ctrl+A 永远是全选右侧列表,
-     * 左右键永远是翻大图",不该因为刚才点了哪个控件就失效。
+     * The placement points of these three groups of keys have nothing to do with focus: the focus may be on an operation button, on a picture control,
+     * Might as well be on the list. The user's mental model is "Ctrl+A" which always selects all in the right list.
+     * The left and right keys will always "enlarge the picture", and it should not be invalid just because of which control was clicked.
      */
     if (handleNavigationShortcut(event))
         return;
 
     /*
-     * 业务键只认【纯按键】和【纯 Shift】。
+     * The business keys only recognize [Pure Key] and [Pure Shift].
      *
-     * 这里必须严格判等,不能只判 "有没有 Shift":以前 `Key_A` 分支只看了 shift,
-     * 于是 Ctrl+A(焦点在窗口/按钮上时冒泡到这里)会被当成 remove B ——
-     * 用户想做全选,结果删掉了一张图。Ctrl+S / Ctrl+D 同理。
+     * The judgment must be strict here, not just "whether there is Shift": Ctrl+A (when the focus is on the window or button
+     * bubble up here) will be regarded as remove B. The user wants to select all but deletes one picture. Same goes for Ctrl+S / Ctrl+D.
      */
     const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
     const bool shift = (mods == Qt::ShiftModifier);
     const bool plain = (mods == Qt::NoModifier);
 
     /*
-     * Shift + a/s/d = 以当前这一对为锚点进入筛选(见 startFilterFromCurrentPair):
-     *   Shift+A -> filter B  (锚点是 B 这张图)
-     *   Shift+S -> filter both(A、B 都是锚点)
-     *   Shift+D -> filter A  (锚点是 A 这张图)
-     * 和 a/s/d(remove B / remove both / remove A)一一对应,只是"改成先筛一遍"。
+     * Shift + a/s/d = Use the current pair as the anchor point to enter the filter (see startFilterFromCurrentPair):
+     * Shift+A -> filter B (the anchor point is the picture B)
+     * Shift+S -> filter both (A, B are all anchor points)
+     * Shift+D -> filter A (the anchor point is the picture A)
+     * Corresponds to a/s/d (remove B / remove both / remove A), just enter the screening first.
      */
     if (event->key() == Qt::Key_Space && plain)
     {
@@ -577,15 +567,15 @@ void ImageDeduplicateWindow::keyPressEvent(QKeyEvent *event)
     }
     else if (event->key() == Qt::Key_Q && plain)
     {
-        // Q:保持原来的语义(目录模式跳这两个目录,普通模式跳包含当前图的对)
+        // Q: maintains the original semantics (directory mode jumps to these two directories, normal mode jumps to the pair containing the current picture)
         on_btn_jump_this_file_clicked();
     }
     /*
-     * Shift + Backspace:把选中的行恢复为 Pending。
+     * Shift + Backspace: restores the selected row to Pending.
      *
-     * 列表是 ExtendedSelection,所以不用特判多选:选一行恢复一行,选多行批量恢复。
-     * 提示音由 applyBatchAction 按"实际处理了几行"来放(单行 pop / 多行 bubble),
-     * 全被跳过时不响 —— 那说明想法没落地,不该给"成功"的反馈。
+     * The list is ExtendedSelection, so there is no need to specialize in multiple selections: select one row to restore one row, and select multiple rows to restore in batches.
+     * The prompt sound is played by applyBatchAction according to "how many rows are actually processed" (single row pop / multi-row bubble),
+     * There is no sound when all are skipped - that means the idea has not been implemented, and "success" feedback should not be given.
      */
     else if (event->key() == Qt::Key_Backspace && shift)
     {
@@ -600,7 +590,7 @@ void ImageDeduplicateWindow::keyPressEvent(QKeyEvent *event)
     }
     else
     {
-        QWidget::keyPressEvent(event); // 保持默认行为
+        QWidget::keyPressEvent(event); // Keep default behavior
     }
 }
 
@@ -617,12 +607,12 @@ bool ImageDeduplicateWindow::handleNavigationShortcut(QKeyEvent *ke)
     }
 
     /*
-     * ←/→ 只认纯按键。Shift+←/→ 是目录区域跳转。
+     * ←/→ Only recognize pure buttons. Shift+←/→ is a directory area jump.
      *
-     * 焦点在列表里时 QListView 原本会把这两个键当内部导航吃掉(IconMode 里左右
-     * 移动选中项,ListMode 下没意义却仍被消费),焦点在图片控件/按钮上时又依赖
-     * 事件冒泡才能到窗口 —— 两条路都不稳。统一在这里判定,列表/图片控件用
-     * 事件过滤器把这两个键送进来(见 eventFilter),于是"按右键一定是下一对"。
+     * When the focus is in the list, QListView will originally use these two keys as internal navigation (the left and right keys in IconMode
+     * Move the selected item, which is meaningless under ListMode but is still consumed), and when the focus is on the image control/button, it depends on
+     * Events have to bubble up to get to the window - neither path is stable. The unified judgment is here, and the list/picture control is used
+     * The event filter sends these two keys in (see eventFilter), so "pressing the right button must be the next pair".
      */
     if (ke->key() == Qt::Key_Right) {
         if (mods == Qt::NoModifier)    { goToNextPair(); return true; }
@@ -640,33 +630,33 @@ bool ImageDeduplicateWindow::handleNavigationShortcut(QKeyEvent *ke)
 void ImageDeduplicateWindow::selectAllPairsInList()
 {
     /*
-     * Ctrl+A:选中右侧 pair 列表的全部行。
+     * Ctrl+A: selects all rows in the pair list on the right.
      *
-     * 为什么不让 QListView 自己处理:那要求焦点**恰好在列表上**。用户的实际流程是
-     * "Shift+S 进筛选 -> Ctrl+A 全选筛出来的对 -> s/a 批量移除",中间焦点常常停在
-     * 刚点过的按钮或大图上,Ctrl+A 到不了列表,反而冒泡到窗口被当成 remove B。
+     * Why not let QListView handle it on its own: that requires focus to be exactly on the list. The actual process of the user is
+     * "Shift+S enter filter -> Ctrl+A select all filtered pairs -> s/a batch remove", the center focus often stops at
+     * On the button or large picture just clicked, Ctrl+A cannot be found in the list. Instead, it bubbles up to the window and is regarded as remove B.
      *
-     * 筛选状态下列表里只有筛出来的那几对,所以"全选"天然就是"选中全部筛选结果",
-     * 不需要额外区分。
+     * In the filtering state, there are only the selected pairs in the list, so "select all" naturally means "select all filtered results".
+     * No additional distinction is needed.
      */
     if (!m_pairList || !m_pairList->model())
         return;
 
     const int rows = m_pairList->model()->rowCount();
     if (rows <= 0) {
-        createFloatingLabel(this, QStringLiteral("列表里没有可选的配对"));
+        createFloatingLabel(this, QStringLiteral("There are no available pairs in the list"));
         return;
     }
 
     m_pairList->selectAll();
     /*
-     * selectAll() 只改选择集、不动 currentIndex —— 这正是要的:
-     * 大图显示的仍然是当前那一对,按 s/a 时 dispatchPairAction 看到的是"多选"
-     * 从而走批量路径。
+     * selectAll() only changes the selection set, leaving currentIndex unchanged - this is exactly what you want:
+     * The big picture still shows the current pair. When pressing s/a, dispatchPairAction will see "Multiple Selection"
+     * Thus taking the batch route.
      */
-    logLine(QStringLiteral("[%1] Ctrl+A: 选中列表全部 %2 行%3")
+    logLine(QStringLiteral("[%1] Ctrl+A: Select list all %2 Row %3")
                 .arg(nowStr()).arg(rows)
-                .arg(m_filter.active ? QStringLiteral("(筛选结果)") : QString()));
+                .arg(m_filter.active ? QStringLiteral("(filter results)") : QString()));
 }
 
 void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
@@ -680,24 +670,21 @@ void ImageDeduplicateWindow::closeEvent(QCloseEvent *ev)
         return;
     }
     m_closeSequenceDone = true;
-    // accept 之后 LiteWindow::closeEvent 会再发一次 closed() —— 那边看到
-    // m_closeSequenceDone 就直接返回,不会把收尾跑两遍。
+    // After accept LiteWindow::closeEvent will be sent again closed() - see it over there
+    // m_closeSequenceDone will return directly and will not run the ending twice.
     LiteWindow::closeEvent(ev);
 }
 
 bool ImageDeduplicateWindow::runCloseSequence()
 {
     /*
-     * ===== 关窗 = 本轮会话结束:立刻让批量 pix diff 收手 =====
+     * ===== Close the window = This session is over: Let the batch pix diff stop immediately =====
      *
-     * clear file 的节奏是"关窗 -> 马上把判定为重复的图移进回收站 -> 下一个文件夹"。
-     * 而 pix diff 的批量阶段是 detached 线程 + 自己的 worker,靠 m_dataEpoch 判
-     * "我是不是已经过时";epoch 以前只在**下一次** load() 时才 +1,于是从关窗到
-     * 下一轮开扫这段时间里,那批 worker 还会继续读 m_files 里那些马上就要被删掉
-     * 的文件 —— 日志刷"像素比较失败: 矩阵不可用",而且每对都要重试几次。
-     *
-     * 所以关窗就把 epoch 推走:在飞的 worker 回到 core 顶部看到 epoch 不匹配直接
-     * 返回,排队中的任务全部作废。窗口要复用的话 load() 会再 +1,不影响下一轮。
+     * clear The rhythm of file is "Close the window -> Immediately move the pictures determined to be duplicates into the Recycle Bin -> Next folder".
+     * The batch phase of pix diff is the detached thread + its own worker, which is judged by m_dataEpoch
+     * Is it obsolete? Push epoch when the window is closed, worker is flying, return to the top of core, return immediately, queued ones
+     * All tasks are invalidated to avoid continuing to read the files in m_files that will be deleted. When windows are reused load()
+     * It will be +1 again and will not affect the next round.
      */
     auto stopPixelDiffPhase = [this]() {
         m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
@@ -706,12 +693,12 @@ bool ImageDeduplicateWindow::runCloseSequence()
     };
 
     /*
-     * 本轮任务到此结束:标记空闲 + 下一轮事件循环启动队首。
+     * This round of tasks ends here: mark idle + start the next round of event loop at the head of the queue.
      *
-     * 必须延后到下一轮:此处还在 closeEvent 内部,紧接着
-     * QWidget::closeEvent() 会把窗口 hide 掉;如果现在就 show() 下一个任务
-     * 的窗口,会被这一次 hide 顺手盖掉(clear file 的 continueAfterWindow
-     * 用 QTimer::singleShot(0) 也是同一个原因)。
+     * Must be postponed to the next round: this is still inside closeEvent, immediately following
+     * QWidget::closeEvent() will drop the window hide; if you show() the next task now
+     * The window will be covered by hide this time (clear file continueAfterWindow
+     * Use QTimer::singleShot(0) for the same reason).
      */
     auto finishSessionAndPump = [this]() {
         m_sessionActive = false;
@@ -721,9 +708,9 @@ bool ImageDeduplicateWindow::runCloseSequence()
     };
 
     /*
-     * 目录比较窗口是独立顶层窗口:不关掉它,主窗口关了程序也不会退出
-     * (Qt 默认 quitOnLastWindowClosed 还有窗口活着)。
-     * 这里直接销毁,不触发 closedByUser —— 关窗途中不该再去建图片对、起线程。
+     * The directory comparison window is an independent top-level window: if you don't close it, the program will not exit even if the main window is closed.
+     * (Qt defaults to quitOnLastWindowClosed and the window is still alive).
+     * Destroy it directly here without triggering closedByUser - you should not create image pairs or start threads while closing the window.
      */
     if (m_folderCompareWidget) {
         FolderCompareWidget *w = m_folderCompareWidget;
@@ -734,9 +721,9 @@ bool ImageDeduplicateWindow::runCloseSequence()
     }
 
     /*
-     * 导入整理模式:关闭 = "本次会话结束,可以执行计划了"。
-     * 先让会话问一句(它需要区分"执行整理 / 继续比较 / 放弃本次整理"),
-     * 被否决就继续留在窗口里 —— 注意收尾要放在这个确认之后,取消关窗不该把账结掉。
+     * Import finishing mode: Close = "This session is over and the plan can be executed."
+     * Let the session ask first (it needs to distinguish between "execute sorting / continue comparison / abandon this sorting"),
+     * If it is rejected, it will remain in the window - note that the closing should be placed after this confirmation. Canceling the window should not close the account.
      */
     if (m_importSessionActive && m_importCloseHandler) {
         switch (m_importCloseHandler()) {
@@ -745,15 +732,15 @@ bool ImageDeduplicateWindow::runCloseSequence()
 
         case ImportCloseResult::AbortSession:
             /*
-             * 放弃:会话的计划一条都不执行,窗口本身照常关掉。
+             * Give up: None of the session's plans are executed, and the window itself is closed as usual.
              *
-             * 这里【不能】走下面的 importSessionClosed —— 那个信号的含义是
-             * "用户做完了,去执行计划"。所以要先把会话相关的状态全部复位,
-             * 再单独发 importSessionAborted,让会话把 m_data 丢掉。
+             * Here [cannot] go to the following importSessionClosed - the meaning of that signal is
+             * "The user is done, go and execute the plan." Therefore, we must first reset all session-related states.
+             * Then send importSessionAborted separately to let the session discard m_data.
              *
-             * 也不做 finalizeExactDuplicateOwnership:导入整理是 Deferred 模式,
-             * 这个函数在这里本来就是空转(m_exactDupMoves 为空),但"放弃"的语义
-             * 要求连"可能动磁盘"的收尾入口都不要碰。
+             * Neither do finalizeExactDuplicateOwnership: import sorting is Deferred mode,
+             * This function is originally idling here (m_exactDupMoves is empty), but the semantics of "giving up"
+             * It is required not to touch even the final entrance that says "the disk may be moved".
              */
             stopPixelDiffPhase();
             m_importSessionActive = false;
@@ -770,16 +757,16 @@ bool ImageDeduplicateWindow::runCloseSequence()
     }
 
     /*
-     * 去重收尾(4.2):窗口关闭 = 本轮去重到此结束。
+     * End of deduplication (4.2): Window closed = This round of deduplication ends here.
      *
-     * 这是判"去重结束"的标准之一(另一个是进入下一轮,见 clearState()),
-     * 刻意不以"所有 pair 都处理完"为准:那只说明列表里暂时没有 Pending,
-     * 用户完全可以懒得多处理直接关窗 —— 剩下的 Pending 不参与统计,但收尾必须照做。
-     * 和 deduplicate_import 的判断一致。
+     * This is one of the criteria for judging "duplication completion" (the other is to enter the next round, see clearState()),
+     * Deliberately not based on "all pair have been processed": that only means that there is currently no Pending in the list.
+     * The user can simply close the window without any further processing - the remaining Pending will not be included in the statistics, but the finishing touches must be followed.
+     * It is consistent with the judgment of deduplicate_import.
      *
-     * 收尾要读还活着的 m_pairs / m_files,所以必须在任何清理之前;回迁/移走是
-     * 排队串行执行的,越早入队越可能在关窗后真正落到磁盘上。
-     * uiRefresh=false:列表马上就不存在了,不必重建。
+     * The end needs to read m_pairs / m_files that are still alive, so it must be before any cleanup; fetching/removing is
+     * For queued serial execution, the earlier you join the queue, the more likely it is that it will actually fall on the disk after closing the window.
+     * The uiRefresh=false: list will no longer exist immediately and does not need to be rebuilt.
      */
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
@@ -788,11 +775,11 @@ bool ImageDeduplicateWindow::runCloseSequence()
         finalizeExactDuplicateOwnership(/*uiRefresh=*/false);
     }
 
-    /* 收尾已经按这一轮的数据算完了 —— 现在可以让后台的 pix diff 停下来了 */
+    /* The ending has been calculated based on this round of data - now you can stop the pix diff in the background */
     stopPixelDiffPhase();
 
     /*
-     * 普通去重模式:关闭就是关闭,不掺和任何文件操作。
+     * Ordinary deduplication mode: close means close, without any file operations.
      */
     if (!m_importSessionActive) {
         emit windowClosed();
@@ -801,8 +788,8 @@ bool ImageDeduplicateWindow::runCloseSequence()
     }
 
     /*
-     * 先落标记再发信号:信号槽里会话会立刻读 importPairResults() 并启动执行,
-     * 这段时间里如果再收到一次 close 不会重复开一次会话。
+     * Drop the mark first and then send the signal: the session in the signal slot will immediately read importPairResults() and start execution.
+     * If close is received again during this period, a session will not be opened again.
      */
     m_importSessionActive = false;
     emit importSessionClosed();
@@ -835,10 +822,10 @@ QVector<ImageDeduplicateWindow::ImportPairResult> ImageDeduplicateWindow::import
 }
 
 /* ==================================================================
- *              remove cover:显式 A/B 对会话(Deferred)
+ * remove cover: explicit A/B pair session (Deferred)
  * ================================================================== */
 /* ==================================================================
- *  任务队列:四类会话共用同一个窗口对象时的调度
+ * Task queue: scheduling when four types of sessions share the same window object
  * ================================================================== */
 
 void ImageDeduplicateWindow::enqueueSession(const QString &label,
@@ -850,11 +837,11 @@ void ImageDeduplicateWindow::enqueueSession(const QString &label,
     updateSessionQueueUi();
 
     /*
-     * 空闲:立刻启动。忙:排队,closeEvent 会把 m_sessionActive 置 false
-     * 并在下一轮事件循环 pump 队首。
+     * Idle: Start immediately. Busy: Queued, closeEvent will set m_sessionActive to false
+     * And in the next round of event loop, pump is the head of the team.
      *
-     * 这里不能无条件 pump:当前任务可能正处在 closeEvent 内部(clear file
-     * 的消费者会在槽里再次入队下一个文件夹),那时窗口还没真正关完。
+     * This cannot be unconditional. pump:The current task may be inside closeEvent (clear file
+     * The consumer will queue up the next folder again in the slot), and the window has not really been closed at that time.
      */
     if (!m_sessionActive)
         pumpSessionQueue();
@@ -878,20 +865,19 @@ void ImageDeduplicateWindow::pumpSessionQueue()
     updateSessionQueueUi();
 
     /*
-     * req.start 里会 load*(内部拿 m_mutex 排他锁)并 show 窗口。
-     * 本函数不持锁,直接调用安全。
+     * req.start contains load* (with m_mutex exclusive lock internally) and show windows.
+     * This function does not hold a lock and is safe to call directly.
      *
-     * 但 start 也可能【什么都没做成】—— 目录不存在、扫描入口抛异常、
-     * 又或者窗口在 start 内部就被关掉。以前这些情况会让 m_sessionActive
-     * 永远停在 true:队列空了、按钮还写着"结束当前任务",外部会话
-     * (导入整理)则一直等一个不会来的关窗信号。所以这里兜一层:
-     * 一旦 start 抛出,把本轮的"忙"标记还回去,并跳到下一个任务。
+     * start may also accomplish nothing: the directory does not exist, the scan entry throws an exception, or the window is at start
+     * The inside is turned off. If not processed, m_sessionActive will always be true, the queue is empty but the button is still
+     * It says "end current task", and the external session will also keep waiting for the window closing signal that will not come. here at start
+     * When thrown, restore the "busy" mark and jump to the next task.
      */
     try {
         req.start();
     } catch (const std::exception &e) {
         qWarning() << "[session queue] start failed:" << e.what();
-        logLine(QStringLiteral("任务启动失败(%1),已跳过:%2")
+        logLine(QStringLiteral("Task startup failed (%1), skipped: %2")
                     .arg(QString::fromUtf8(e.what()), req.label));
         m_sessionActive = false;
         m_currentSessionLabel.clear();
@@ -899,7 +885,7 @@ void ImageDeduplicateWindow::pumpSessionQueue()
         QTimer::singleShot(0, this, [this]() { pumpSessionQueue(); });
     } catch (...) {
         qWarning() << "[session queue] start failed with unknown exception";
-        logLine(QStringLiteral("任务启动失败(未知异常),已跳过:%1").arg(req.label));
+        logLine(QStringLiteral("Task startup failed (unknown exception), skipped: %1").arg(req.label));
         m_sessionActive = false;
         m_currentSessionLabel.clear();
         updateSessionQueueUi();
@@ -914,7 +900,7 @@ void ImageDeduplicateWindow::updateSessionQueueUi()
     const int queued = m_sessionQueue.size();
 
     if (!m_sessionActive && queued == 0) {
-        ui.btn_next_task->setText(QStringLiteral("没有待处理任务"));
+        ui.btn_next_task->setText(QStringLiteral("No pending tasks"));
         ui.btn_next_task->setToolTip(QString());
         ui.btn_next_task->setEnabled(false);
         return;
@@ -923,14 +909,14 @@ void ImageDeduplicateWindow::updateSessionQueueUi()
     QString text;
     if (m_sessionActive) {
         text = queued > 0
-                   ? QStringLiteral("结束当前任务 · 队列 %1").arg(queued)
-                   : QStringLiteral("结束当前任务");
+                   ? QStringLiteral("End current task · Queue %1").arg(queued)
+                   : QStringLiteral("End current task");
     } else {
-        text = QStringLiteral("开始下一个任务 (%1)").arg(queued);
+        text = QStringLiteral("Start next task (%1)").arg(queued);
     }
 
     /*
-     * 按钮在右下角很窄,长任务名会把它撑爆 —— elide 截断,完整内容进 tooltip。
+     * The button is very narrow in the lower right corner, and the long task name will overwhelm it - elide is truncated, and the complete content is in tooltip.
      */
     const QFontMetrics fm(ui.btn_next_task->font());
     const int avail = qMax(60, ui.btn_next_task->width() - 12);
@@ -938,10 +924,10 @@ void ImageDeduplicateWindow::updateSessionQueueUi()
 
     QString tip;
     if (!m_currentSessionLabel.isEmpty())
-        tip = QStringLiteral("当前: %1").arg(m_currentSessionLabel);
+        tip = QStringLiteral("Current: %1").arg(m_currentSessionLabel);
     if (queued > 0)
         tip += (tip.isEmpty() ? QString() : QStringLiteral("\n"))
-               + QStringLiteral("队列中还有 %1 个任务").arg(queued);
+               + QStringLiteral("There are %1 tasks in the queue").arg(queued);
     ui.btn_next_task->setToolTip(tip);
     ui.btn_next_task->setEnabled(true);
 }
@@ -950,10 +936,10 @@ void ImageDeduplicateWindow::on_btn_next_task_clicked()
 {
     if (m_sessionActive) {
         /*
-         * 结束当前任务 = 关窗:closeEvent 走提交语义(clear file 的判定就是
-         * 在那里交给会话执行的),然后在下一轮事件循环 pump 队首。
-         * 如果当前会话的 closeHandler 选择"继续比较"(KeepOpen),close()
-         * 会被忽略、队列停住 —— 那是用户自己的选择。
+         * End the current task = close the window: closeEvent adopts the submission semantics (clear file).
+         * There it is handed over to the session for execution), and then in the next round of event loop pump is the head of the queue.
+         * If the current session's closeHandler selects "Continue Comparison" (KeepOpen), close()
+         * Will be ignored and queued - that's the user's choice.
          */
         close();
         return;
@@ -1216,11 +1202,11 @@ void ImageDeduplicateWindow::loadPairSessionWithStates(
     paths.removeDuplicates();
 
     /*
-     * 和 loadImportSession 同一套语义:Deferred + 会话标记,
-     * 关窗时通过 importSessionClosed 通知会话去执行删除计划。
+     * The same set of semantics as loadImportSession: Deferred + session tag,
+     * When closing the window, notify the session through importSessionClosed to execute the deletion plan.
      */
-    ++m_sessionSerial;   // 新会话:外部消费者据此识别"窗口已经不是我的了"
-    m_sessionActive = true;   // 队列据此判断"窗口忙不忙"
+    ++m_sessionSerial;   // New session: The external consumer recognizes that "the window is no longer mine"
+    m_sessionActive = true;   // The queue determines "whether the window is busy or not" based on this.
     m_fileOpMode = FileOpMode::Deferred;
     m_importSessionActive = true;
     m_importScanDone.store(false, std::memory_order_relaxed);
@@ -1229,7 +1215,7 @@ void ImageDeduplicateWindow::loadPairSessionWithStates(
     m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
     clearState();
 
-    // clearState 之后设置:扫描结束时 onWorkerScanFinished 要用它建 pair
+    // clearState After setting: at the end of the scan onWorkerScanFinished To use it to build pair
     m_explicitPairs = pairs;
     m_explicitStates = states;
 
@@ -1242,15 +1228,15 @@ void ImageDeduplicateWindow::loadPairSessionWithStates(
 }
 
 /* ==================================================================
- *              clear file:A=压缩包内容 / B=散图
+ * clear file:A=Compressed package content / B=Scattered image
  * ================================================================== */
 void ImageDeduplicateWindow::loadZipCompareSession(const QVector<ZipCompareFolder> &folders)
 {
     m_explicitPairs.clear();
     m_explicitStates.clear();
 
-    ++m_sessionSerial;   // 新会话:外部消费者据此识别"窗口已经不是我的了"
-    m_sessionActive = true;   // 队列据此判断"窗口忙不忙"
+    ++m_sessionSerial;   // New session: The external consumer recognizes that "the window is no longer mine"
+    m_sessionActive = true;   // The queue determines "whether the window is busy or not" based on this.
     m_fileOpMode = FileOpMode::Deferred;
     m_importSessionActive = true;
     m_importScanDone.store(false, std::memory_order_relaxed);
@@ -1259,8 +1245,8 @@ void ImageDeduplicateWindow::loadZipCompareSession(const QVector<ZipCompareFolde
     m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
     clearState();
     /*
-     * clearState 会把 m_zipCompareMode 复位(它属于"上一轮的数据集"状态),
-     * 所以必须在这里再打开一次。
+     * clearState will reset m_zipCompareMode (it belongs to the "last round of data set" state),
+     * So it must be opened again here.
      */
     m_zipCompareMode = true;
 
@@ -1270,7 +1256,7 @@ void ImageDeduplicateWindow::loadZipCompareSession(const QVector<ZipCompareFolde
         else                    ++dirsB;
     }
 
-    logLine(QStringLiteral("[%1] clear file 会话: A(压缩包内容) %2 个目录 / B(散图) %3 个目录 "
+    logLine(QStringLiteral("[%1] clear file Session: A (compressed package content) %2 directories / B (scattered images) %3 directories"
                            "[all file operations deferred]")
                 .arg(nowStr()).arg(dirsA).arg(dirsB));
     setProgressPhaseScanning();
@@ -1286,7 +1272,7 @@ void ImageDeduplicateWindow::buildPairsFromExplicitList(int epoch){
         return;
 
     auto norm = [](const QString &p) {
-        // Windows 路径大小写不敏感
+        // Windows path is not case sensitive
         return QDir::cleanPath(p).toLower();
     };
 
@@ -1328,7 +1314,7 @@ void ImageDeduplicateWindow::buildPairsFromExplicitList(int epoch){
         m_pairs.push_back(pi);
     }
 
-    // 最像的排前面,用户先看最可能删的那几对
+    // The most similar ones are ranked first. Users first look at the pairs that are most likely to be deleted.
     std::sort(m_pairs.begin(), m_pairs.end(),
               [](const std::shared_ptr<PairInfo> &x, const std::shared_ptr<PairInfo> &y) -> bool
     {
@@ -1345,58 +1331,58 @@ void ImageDeduplicateWindow::buildPairsFromExplicitList(int epoch){
 void ImageDeduplicateWindow::clearState()
 {
     /*
-     * 进入下一轮(同一个窗口被 load() 复用)之前,先把上一轮的账结掉:
-     * 4.2 的完全重复归属要按上一轮的人工决策来定,一旦 m_files/m_pairs 被清空就
-     * 再也算不出来了。
+     * Before entering the next round (the same window is reused by load()), first settle the accounts of the previous round:
+     * The complete duplicate ownership of 4.2 will be determined according to the previous round of manual decision-making. Once m_files/m_pairs is cleared,
+     * Can't figure it out anymore.
      *
-     * 调用方(load/构造函数)已经持有 m_mutex 排他锁,所以这里只调不能自己加锁的
-     * 版本;这些回迁/移走的 rename 会排在下面 waitForDone() 之前入队,
-     * 由那一次等待保证真正执行完。
+     * The caller (load/ constructor) already holds the m_mutex exclusive lock, so you can only adjust it here and cannot lock it yourself.
+     * version; these migrated/removed rename will be queued before the following waitForDone(),
+     * That wait ensures that the execution is actually completed.
      */
     if (!m_exactDupMoves.isEmpty() && !m_autoDupFinalized) {
-        logLine(QStringLiteral("[%1] 新一轮开始: 先按上一轮的人工决策收尾完全重复归属")
+        logLine(QStringLiteral("[%1] A new round begins: Completely repeat the attribution according to the manual decision-making of the previous round.")
                     .arg(nowStr()));
         finalizeExactDuplicateOwnership(/*uiRefresh=*/false);
     }
 
-    // 阻断"等待显示图加载"的切换状态(新数据集/停止后不该再有 pending)
+    // Block the switching state of "Waiting for display image loading" (there should be no more pending after new data set/stop)
     m_pendingDisplayIndex = -1;
     m_pendingDisplayEpoch = -1;
     /*
-     * 上一轮"等落盘再前进"的挂起状态作废:m_files/m_pairs 马上要重建,
-     * 旧 op.pair 已经不属于新数据集了。
+     * The suspension status of the last round of "Waiting for download before moving forward" is invalidated: m_files/m_pairs will be rebuilt soon.
+     * The old op.pair no longer belongs to the new data set.
      */
     m_awaitFileOpPair.reset();
     m_pairFileOpsInFlight.clear();
     m_displayLoadFailedIndices.clear();
-    /* 目录组排序的日志签名:换数据集必须重新打一次 */
+    /* Log signature of directory group sorting: you must re-enter when changing the data set */
     m_lastFolderRankLog.clear();
-    /* clear file 的 A/B 组模式属于"这一轮的数据集",换数据集必须复位 */
+    /* The A/B group mode of clear file belongs to the "data set of this round" and must be reset when changing the data set. */
     m_zipCompareMode = false;
-    /* 文件下标换了,上一轮算的 ORB 结果全部失效 */
+    /* The file subscript has been changed, and the ORB results of the previous round are all invalid. */
     m_orbVerifyCache.clear();
 
     /*
-     * 换了数据集:筛选会话直接作废。
-     * 这里不做"swap 回 A/B"——PairInfo 马上跟着 m_pairs 一起丢掉,换回去没有意义;
-     * 但按钮文案和列表的筛选标记必须复位,否则新数据集一进来 remove A 还写着 finished。
+     * If the data set is changed, the filtering session will be directly invalidated.
+     * We do not do "swap back to A/B" here - PairInfo will be thrown away immediately along with m_pairs, there is no point in changing it back;
+     * But the button copy and the filter mark of the list must be reset, otherwise when the new data set comes in, remove A will still read finished.
      */
     if (m_filter.active) {
-        logLine(QStringLiteral("[%1] 数据集重置:放弃进行中的筛选").arg(nowStr()), true);
+        logLine(QStringLiteral("[%1] Dataset reset: Abandoning ongoing filtering").arg(nowStr()), true);
         m_filter = PairFilterSession();
     }
     updateFilterUi();
 
     /*
-     * 先等在途的文件移动跑完。
-     * 物理移动是用户已经做出的决定,不能因为"换了数据集"就丢掉 ——
-     * 而且也必须保证下面清空 m_files 时,队列/在途表已经是一致的。
-     * 这里的等待是有界的(只有队列里剩下的那几次 rename)。
+     * Wait for the file movement in transit to finish.
+     * Physical movement is a decision that the user has already made and cannot be thrown away just because the data set is changed——
+     * And it must also be ensured that when m_files is cleared below, the queue/in-transit table is already consistent.
+     * The waiting here is bounded (only the few times rename left in the queue).
      */
     if (m_fileOpPool) m_fileOpPool->waitForDone();
 
     if (m_pixelThreadPool) {
-        m_pixelThreadPool->waitForDone();  // 等待所有像素任务完成
+        m_pixelThreadPool->waitForDone();  // Wait for all pixel tasks to complete
     }
     {
         std::lock_guard<std::mutex> lkOp(m_fileOpMutex);
@@ -1406,9 +1392,10 @@ void ImageDeduplicateWindow::clearState()
         m_fileOpWorkerActive = false;
     }
     /*
-     * 完全重复归属改判的"延后驱逐"登记(见 finalizeExactDuplicateOwnership):
-     * 键值都是上一轮的 fileIdx,换代后全部失效 —— 直接放弃,别在新数据集上
-     * 执行驱逐。回迁的物理结果回调即使晚到,epoch 检查也会拦住。
+     * Deferred eviction registrations from exact-duplicate ownership changes
+     * (see finalizeExactDuplicateOwnership):
+     * The key values are all fileIdx from the previous round. They are all invalid after the generation change - just give up and don't use it on the new data set.
+     * Execute eviction. Even if the physical result callback of the migration arrives late, the epoch check will block it.
      */
     m_pendingEvictAfterRestore.clear();
     {
@@ -1420,22 +1407,21 @@ void ImageDeduplicateWindow::clearState()
         m_pixelQueued.clear();
     }
     {
-        std::lock_guard<std::mutex> lkC(cacheMutex);//缓存锁,访问cachedFileIndices和cachedFileIndices_forPixCompute时上锁
+        std::lock_guard<std::mutex> lkC(cacheMutex);// Cache lock, locked when accessing cachedFileIndices and cachedFileIndices_forPixCompute
         cachedFileIndices.clear();
         cachedFileIndices_forPixCompute.clear();
         trackedPixCacheIndices.clear();
     }
-    m_files.clear();   // FileEntry析构,cv::Mat引用计数归零,内存真正释放
-    qDebug()<<"ImageDeduplicateWindow::clearState";
-    // 本函数被调用时,m_mutex 已经被调用方(load/构造函数)以排他锁持有,
-    // 所以这里只能调 *Locked 版本,不能再自己去拿 m_mutex。
+    m_files.clear();   // FileEntry is destructed, cv::Mat reference count returns to zero, and memory is truly released
+    // When this function is called, m_mutex has been exclusively locked by the caller (load/ constructor).
+    // So here you can only adjust the *Locked version, and you can no longer get m_mutex by yourself.
     clearDisplayPairImagesLocked();
     m_pairs.clear();
     {
         std::lock_guard<std::mutex> lkCache(m_displayCacheMutex);
         m_displayCacheIndex.clear();
     }
-    if (m_pairList) m_pairList->clearPairs();   // 重置图片对列表
+    if (m_pairList) m_pairList->clearPairs();   // Reset image pair list
     m_pixDiffDoneCount.store(0);
     m_pixDiffExpectedCount.store(0);
     m_pixDiffPhaseStarted = false;
@@ -1447,9 +1433,9 @@ void ImageDeduplicateWindow::clearState()
     m_currentPairImageLoading = false;
     if (m_display) m_display->setStatusBadge(QString());
     /*
-     * 上一轮可能在"切图等待上屏"的中间被停止/换数据集,按钮还锁着。
-     * 这里必须解开,否则新一轮一开始所有操作按钮都是灰的,而且再也等不到
-     * 那次会解锁的 paint。
+     * The previous round may have been stopped/changed the data set in the middle of "cutting pictures and waiting for the screen to appear", and the button was still locked.
+     * This must be unlocked, otherwise all the operation buttons will be gray at the beginning of the new round, and you will never be able to wait.
+     * That will unlock paint.
      */
     m_switchInfoPending = false;
     m_pendingInfoValid = false;
@@ -1472,12 +1458,11 @@ void ImageDeduplicateWindow::on_btn_stop_clicked()
     m_worker->cancel();
 
     /*
-     * 先把后台任务等停,再独占着清状态 —— 两个顺序都不能反:
-     *   - 后台的解码/像素任务都会去申请 m_mutex,持着排他锁等它们就是死锁;
-     *   - 而 clearState() 会清空 m_files/m_pairs,不持锁就是"边清边被后台读",
-     *     原来这里就是这么调的(clearState 的注释写着"应外部加锁")。
-     * m_dataEpoch 一起递增:那个 detached 的像素/排序线程靠它判定自己已经过时,
-     * 否则它拿完锁还会继续用已经被清空的下标去访问 m_files/m_pairs。
+     * Stop background tasks first, then clear state under the exclusive lock; the order matters:
+     * - The background decoding/pixel tasks will all apply for m_mutex, and waiting for them while holding the exclusive lock is a deadlock;
+     * - clearState() empties m_files/m_pairs and must run under the lock to avoid background reads.
+     * m_dataEpoch is incremented together: the pixel/sorting thread of detached relies on it to determine that it is obsolete.
+     * Otherwise, after taking the lock, it will continue to use the cleared subscript to access m_files/m_pairs.
      */
     if (m_pixelThreadPool) m_pixelThreadPool->waitForDone();
     if (m_fileOpPool)      m_fileOpPool->waitForDone();
@@ -1490,19 +1475,19 @@ void ImageDeduplicateWindow::on_btn_stop_clicked()
     }
 
     /*
-     * 会话模式下 Stop = 结束当前任务(和 btn_next_task 同一条路):
-     * 扫描阶段点 Stop 只 cancel+清状态的话,m_sessionActive 仍是 true,
-     * 外层会话(clear file / 导入整理)等不到 windowClosed/importSessionClosed
-     * 就永远停在等待里,按钮还写着"结束当前任务" —— 用户必须再手动点一下。
-     * 现在直接 close(),由 closeEvent -> runCloseSequence 走完整的收尾语义
-     * (导入整理的关窗询问、windowClosed/importSessionClosed、pump 下一轮队列);
-     * 会话的 closeHandler 选"继续比较"(KeepOpen)时 close 被忽略 —— 那是用户自己的选择。
+     * In session mode Stop = end the current task (same path as btn_next_task):
+     * If the scanning phase point Stop only clears the status of cancel+, m_sessionActive is still true.
+     * External sessions (clear file / import organize) never receive windowClosed/importSessionClosed
+     * It just stays in waiting forever, and the button still says "End current task" - the user must click it manually again.
+     * Now directly close(), from closeEvent -> runCloseSequence to complete the finishing semantics
+     * (Import the sorted closed window inquiry, windowClosed/importSessionClosed, pump next round queue);
+     * closeHandler of the session is ignored when "Continue Comparison" (KeepOpen) is selected - that is the user's own choice.
      *
-     * 注意两点:
-     *   - close() 必须在排他锁释放之后调:runCloseSequence 自己要拿共享 m_mutex,
-     *     持排他锁再调就是同线程 SRWLock 死锁;
-     *   - 普通去重等非会话场景(m_sessionActive == false)保持原行为:
-     *     停止扫描、清状态、窗口留着,不发任何会话信号。
+     * Note two points:
+     * - close() must be adjusted after the exclusive lock is released: runCloseSequence. If you want to get the shared m_mutex,
+     * Holding the exclusive lock and then adjusting it is a deadlock in the same thread SRWLock;
+     * - Non-session scenarios such as ordinary deduplication (m_sessionActive == false) maintain the original behavior:
+     * Stop scanning, clear the status, keep the window, and do not send any session signals.
      */
     if (m_sessionActive)
         close();
@@ -1524,14 +1509,14 @@ void ImageDeduplicateWindow::onWorkerLog(const QString &msg)
 
 void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
 {
-    // 先快照当前已经在 pixel 队列里的任务，避免和 displayPairByIndex() 重复提交
+    // Snapshot the tasks already in the pixel queue to avoid double submission from displayPairByIndex()
     std::unordered_set<std::shared_ptr<PairInfo>> queuedSnapshot;
     {
         std::lock_guard<std::mutex> lkQ(m_pixelQueuedMutex);
         queuedSnapshot = m_pixelQueued;
     }
 
-    // 先把待计算任务快照出来
+    // First take a snapshot of the tasks to be calculated
     std::vector<std::shared_ptr<PairInfo>> tasks;
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
@@ -1540,25 +1525,25 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
         tasks.reserve(m_pairs.size());
 
         /*
-         * pix diff 覆盖**全部相似对**,不区分有没有目录方向。
+         * pix diff covers all similar pairs, regardless of folder direction.
          *
-         * 目录方向决定的是"A/B 谁在左、完全重复移哪一侧",它不影响"哪些对算相似"。
-         * 没有方向的目录对(相似率不够、被用户 jump)同样要参与:
-         *   · 列表排序要用 pix 做组内相似度键;
-         *   · "像素完全相同"的对照样要能被 auto remove 认出来(见
-         *     on_btn_auto_rm_clicked 的 pixelIdentical 分支:留小的那份)。
-         * 只有真正算不动的(内存不够)才留到切图时补算。
+         * The directory direction determines "who is on the left A/B, and which side is completely repeated", it does not affect "which pairs are similar".
+         * Directory pairs without direction (insufficient similarity rate, user jump) also need to participate:
+         * · When sorting the list, use pix as the similarity key within the group;
+         * · The control sample with "identical pixels" must be recognized by auto remove (see
+         * on_btn_auto_rm_clicked pixelIdentical branch, keeping the smaller copy).
+         * Only pairs that cannot be computed (out of memory) are left for repair on the next switch.
          */
         for (auto &pi : m_pairs) {
             if (!pi) continue;
 
-            // 已经算完的直接跳过
+            // If you have already finished the calculation, just skip it.
             {
                 std::lock_guard<std::mutex> lkState(pi->stateMutex);
                 if (pi->pixelRatioComputed) continue;
             }
 
-            // 已经被 displayPairByIndex() 或其他逻辑送入队列的，跳过，避免重复提交
+            // Those that have been sent to the queue by displayPairByIndex() or other logic will be skipped to avoid repeated submissions.
             if (queuedSnapshot.find(pi) != queuedSnapshot.end()) {
                 continue;
             }
@@ -1568,30 +1553,25 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
     }
 
     if (tasks.empty()) {
-        // -1 = "从当前显示的下一对开始";函数内部自己按 m_mutex -> currentIndexMutex 加锁
+        // -1 = "Start from the next pair currently displayed"; Inside the function, press m_mutex -> currentIndexMutex to lock
         sortPairsFromIndex(/*startIndex=*/-1, epoch);
         return;
     }
 
     /*
-     * ===== 进度条分母:开工前一次定死 =====
+     * ===== The denominator of the progress bar: the final time before starting =====
      *
-     * 这一步是"卡在 99%"的根本修复。以前分母是"已经被 worker 领走的任务数"
-     * (每个任务在自己开头 +1),而分子是"做完的任务数" —— 两者永远只差
-     * "在飞的那几个"(并发数)。于是 35000 对跑了 5 分钟还是 99%:
-     *   · 真正的进度 10% 时,显示的是 994/1000 = 99%;
-     *   · 真正的进度 90% 时,显示的是 31500/31506 = 99.98%。
-     * 换句话说这个进度条从来就没有反映过真实进度,它开工几秒后就到 99% 了。
-     *
-     * 现在:总数 = 这一轮本来就要算的对数(待建任务的 tasks + 已经在别的线程
-     * 里算着的 queuedSnapshot),开工前一次性写进分母;任务自己不再 +1。
+     * Total = the logarithm that has to be calculated in this round (tasks of the task to be built + the logarithm that has been calculated in other threads
+     * queuedSnapshot). The denominator is fixed up front and workers never increment it. If the denominator follows each
+     * worker, denominator and numerator differ only by the concurrency count and the bar freezes at 99%.
+     * It would stop at 99% and no longer reflect real progress.
      */
     const int totalToDo = (int)(tasks.size() + queuedSnapshot.size());
     {
         m_pixDiffDoneCount.store(0);
         m_pixDiffExpectedCount.store(totalToDo);
         m_pixDiffBulkPhase.store(true);
-        // 立刻把进度条拉回 0/N —— 让"这一阶段刚开始"对用户可见
+        // Reset the progress bar to 0/N so the user can see that this phase just started
         requestProgressRefresh(/*scanning=*/false, 0, std::max(1, totalToDo));
     }
 
@@ -1601,18 +1581,18 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
     m_queue.finished = true;
 
     /*
-     * 并发数不能按 CPU 核数来 —— 这个任务链是**内存**瓶颈,不是 CPU 瓶颈。
+     * Concurrency must be based on memory, not CPU cores: this pipeline is memory-bound.
      *
-     * 实测(32MP / 4626x7016,bench10):
-     *   单个 pixel diff 任务的瞬时峰值增量 ≈ 714MB(优化后约 370MB),
-     *   因为 normalizeToBGR / makeAlignedPair / computePixelDiff 每一步都要
-     *   新分配一整张 93MB 的图。
-     * 按 hardware_concurrency() 开线程(16 核)就是 11GB,分配必然失败;
-     * 失败会被 normalizeToBGR 的 catch(...) 静默吞掉,上层就把这一对
-     * 永久记成 "pix diff = 1"(实测用户遇到的就是这个)。
+     * Measurement (32MP / 4626x7016, bench10):
+     * one pixel diff task peaks at about 714MB extra (about 370MB after optimization),
+     * Because every step of normalizeToBGR / makeAlignedPair / computePixelDiff
+     * Newly allocate a whole picture of 93MB.
+     * Pressing hardware_concurrency() to open a thread (16 cores) is 11GB, and the allocation will inevitably fail;
+     * Failure will be swallowed silently by catch(...) of normalizeToBGR, and the upper layer will
+     * It is permanently recorded as "pix diff = 1" (this is what actual users encountered).
      *
-     * 所以这里按"内存预算"限制并发:预算默认 1.5GB,每任务按
-     * 最大图片像素数 x 12 字节估算(32MP ≈ 370MB),上下限 [1, 4]。
+     * Concurrency is therefore limited by a memory budget (default 1.5GB); per task, estimate from
+     * Maximum number of picture pixels x 12 bytes estimate (32MP ≈ 370MB), upper and lower limits [1, 4].
      */
     const unsigned hc = std::thread::hardware_concurrency();
     SIZE_T maxPixels = 0;
@@ -1630,14 +1610,14 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
         }
     }
     /*
-     * 尺寸未知(m_files[].size 为 0)时必须给一个保守估计。
+     * Unknown sizes (m_files[].size == 0) need a conservative estimate.
      *
-     * 否则 perTaskMB 会被算成 1 MB → memCap = 1500 → 并发只受 CPU 上限约束,
-     * 8 个 worker 各要几百 MB 同时开,分配直接失败 —— 日志里
-     * "最大图 0.0 MP, 单任务约 1 MB" 后面跟着的"矩阵不可用"就是这么来的。
-     * 扫描阶段解码失败的文件 size 就是 0(见 dedupworker.cpp)。
+     * Otherwise perTaskMB will be counted as 1 MB → memCap = 1500 → concurrency is only subject to the upper limit of CPU,
+     * 8 worker cost several hundred each. If MB is opened at the same time, the allocation fails directly - in the log
+     * "The maximum image size is 0.0 MP, and a single task is about 1 MB" This is where the "matrix unavailable" that follows comes from.
+     * The file size that failed to decode during the scanning phase is 0 (see dedupworker.cpp).
      */
-    static const SIZE_T kUnknownSizePixels = (SIZE_T)8 * 1000 * 1000;   // 按 8 MP 兜底
+    static const SIZE_T kUnknownSizePixels = (SIZE_T)8 * 1000 * 1000;   // Press 8 MP for details
     const bool sizeUnknown = (maxPixels == 0);
     if (sizeUnknown) maxPixels = kUnknownSizePixels;
 
@@ -1645,12 +1625,12 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
     const SIZE_T budgetMB   = kPixelDiffMemoryBudgetMB;
     const size_t memCap     = (size_t)std::max<SIZE_T>(1, budgetMB / perTaskMB);
     /*
-     * CPU 上限只给一半核数。
+     * The upper limit of CPU is only given to half the number of cores.
      *
-     * 这些 worker 是"纯计算、无 IO 等待"的,按核数开满(12 核开 8 个)之后,
-     * UI 线程、显示图解码(m_pixelThreadPool 4 线程)、缩略图加载全都在抢 CPU,
-     * 表现就是"进度条在走,但按什么键都没反应 / 图一直不上屏"。
-     * 留一半核给交互和上屏,总耗时几乎不变。
+     * These worker are "pure calculations, no waiting for IO". After the number of cores is fully activated (8 out of 12 cores),
+     * UI threads, display image decoding (m_pixelThreadPool 4 threads), and thumbnail loading are all competing for CPU,
+     * The performance is "the progress bar is running, but no response occurs when pressing any keys/the picture never appears on the screen."
+     * Leaving half of the cores for interaction and screen display, the total time consumption is almost the same.
      */
     const size_t cpuCap     = (size_t)std::max<unsigned>(1u, (hc ? hc : 4u) / 2u);
     const size_t workerCount = std::max<size_t>(
@@ -1658,17 +1638,17 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
         std::min<size_t>({ tasks.size(), cpuCap, memCap, kPixDiffMaxWorkers })
         );
 
-    logLine(QString("[%1] 像素比较: %2 个任务, 最大图 %3 MP%4, 单任务约 %5 MB, "
-                    "并发 %6(CPU 上限 %7 / 内存预算 %8 MB)")
+    logLine(QString("[%1] Pixel comparison: %2 tasks, maximum image %3 MP%4, single task about %5 MB,"
+                    "Concurrency %6 (CPU upper limit %7 / memory budget %8 MB)")
                 .arg(nowStr()).arg(tasks.size())
                 .arg(maxPixels / 1000000.0, 0, 'f', 1)
-                .arg(sizeUnknown ? QStringLiteral("(尺寸未知,按 8MP 估算)") : QString())
+                .arg(sizeUnknown ? QStringLiteral("(The size is unknown, estimated as 8MP)") : QString())
                 .arg(perTaskMB).arg(workerCount).arg(cpuCap).arg(budgetMB));
 
     auto worker = [this,epoch]() {
         /*
-         * 这一层是 std::thread,不是 QThreadPool:异常逃出线程入口同样会 terminate。
-         * computePixelForPair 内部已有 try/catch,这里兜住队列操作等边角路径。
+         * This layer is std::thread, not QThreadPool:. Exception escape thread entry will also be terminate.
+         * computePixelForPair already has try/catch inside, which covers corner paths such as queue operations.
          */
         try {
             for (;;) {
@@ -1713,28 +1693,28 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
     }
 
     /*
-     * 并发阶段结束。
+     * The concurrent phase ends.
      *
-     * 1) 先关掉批量标志:后面的收尾补算走"冻结"路径,不再碰分母。
-     * 2) 把 done/expected 拉平 —— 个别任务可能因为 epoch 变化/异常没走到 tick,
-     *    不能让进度条永远差那几条(以前就是这个 + 分母错误一起造成的 99%)。
-     * 3) 按满格刷一次,然后冻结计账,补算不再影响进度条。
+     * 1) Turn off the batch flag first: the subsequent final calculation will take the "frozen" path and no longer touch the denominator.
+     * 2) Level up done/expected - some tasks may not reach tick due to changes/abnormalities in epoch.
+     * You can't let the progress bar always be that few.
+     * 3) Press Full to swipe once, and then freeze the calculation. The additional calculation will no longer affect the progress bar.
      */
     m_pixDiffBulkPhase.store(false);
     {
         const int done = m_pixDiffDoneCount.load();
         const int notTicked = m_pixDiffExpectedCount.load() - done;
         /*
-         * 会话已经结束(关窗把 epoch 推走了)时不要打这行:
-         * 那时候 worker 是"被叫停"而不是"算完了",报"0 对/0 秒"只会让
-         * clear file 日志里多一条看起来像出错的记录。
+         * Do not type this line when the session has ended (closing the window pushed epoch away):
+         * At that time, worker was "stopped" rather than "finished". Reporting "0 pairs/0 seconds" would only cause
+         * clear file There is an additional record in the log that looks like an error.
          */
         if (epoch == m_dataEpoch.load(std::memory_order_relaxed)) {
-            logLine(QString("[%1] 像素比较并发阶段完成: %2 对, 用时 %3 秒, 并发 %4%5")
+            logLine(QString("[%1] Pixel comparison concurrent phase completed: %2 pair, taking %3 seconds, concurrent %4%5")
                         .arg(nowStr()).arg(done).arg(bulkTimer.elapsed() / 1000.0, 0, 'f', 1)
                         .arg(workerCount)
                         .arg(notTicked > 0
-                                 ? QStringLiteral("(有 %1 个任务未上报完成,已按完成计入)").arg(notTicked)
+                                 ? QStringLiteral("(%1 tasks have not been reported for completion and have been counted as completed)").arg(notTicked)
                                  : QString()));
             requestProgressRefresh(/*scanning=*/false, done, std::max(1, done));
         }
@@ -1744,15 +1724,15 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
     }
 
     /*
-     * 收尾补算:并发那一轮里如果有没算成的(典型原因就是内存紧张 ——
-     * 并发 N 个任务各要几百 MB,分配失败就被当成"算不了"),
-     * 这里用单线程再补一轮:单线程的瞬时内存占用最小,最不容易再失败。
+     * Final calculation: If there is any failure in the concurrent round (the typical reason is memory shortage——
+     * Concurrent N tasks each cost several hundred MB, and failure to allocate them is regarded as "cannot be counted"),
+     * Here we use a single thread to make up for it: the instantaneous memory usage of a single thread is the smallest and the least likely to fail again.
      *
-     * 这一轮是"结果正确性"的最后一道保险:没有它的话,失败的那几对
-     * 只能等用户下次切到它们时才补算(在界面上表现为一直 "computing...")。
+     * This round is the last insurance for "result correctness": without it, the failed pairs
+     * It can only be calculated when the user switches to them next time (shown as "computing..." on the interface).
      *
-     * 但它【不能】无限期拖着:每对都要重新解码(大图 ~1 秒),几千对失败就是几十分钟。
-     * 所以按时间预算收口(见 kPixelDiffRepairBudgetMs),剩下的等用户切到再算。
+     * But it [can't] drag on indefinitely: every pair has to be re-decoded (large picture ~1 second), and a failure of thousands of pairs can take dozens of minutes.
+     * Therefore, it is closed according to the time budget (see kPixelDiffRepairBudgetMs), and the rest will be calculated after the user switches.
      */
     {
         std::vector<std::shared_ptr<PairInfo>> retry;
@@ -1770,7 +1750,7 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
             }
         }
         if (!retry.empty() && epoch == m_dataEpoch) {
-            logLine(QString("[%1] 有 %2 对图片的像素比较没算成,单线程补算(最多 %3 对 / %4 秒)")
+            logLine(QString("[%1] There is %2, the pixel comparison of the picture is not calculated, single-thread computation (up to %3 pairs / %4 seconds)")
                         .arg(nowStr()).arg(retry.size()).arg(kPixelDiffMaxSerialRetries)
                         .arg(kPixelDiffRepairBudgetMs / 1000));
             QElapsedTimer repairTimer;
@@ -1788,59 +1768,53 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
                 ++done;
             }
             if (skipped > 0) {
-                logLine(QString("[%1] 补算提前收口:已补 %2 对,还剩 %3 对未算"
-                                "(切到那些图片时会自动补算)")
+                logLine(QString("[%1] Compensation is closed in advance: %2 pairs have been compensated, and %3 pairs are left to be calculated."
+                                "(It will be automatically compensated when switching to those pictures)")
                             .arg(nowStr()).arg(done).arg(skipped));
             }
         }
     }
 
-    // 冻结解除:之后用户在会话里的单对请求(切图)照常计数,不会倒退(见 tick)
+    // Unfreezing: Afterwards, the user's single pair of requests (picture cuts) in the session will be counted as usual and will not go backwards (see tick)
     m_pixDiffProgressFrozen.store(false);
 
-    // 在后台线程里完成重排(函数内部自己按 m_mutex -> currentIndexMutex 加锁)
+    // Complete the rearrangement in the background thread (inside the function, press m_mutex -> currentIndexMutex to lock)
     QElapsedTimer sortTimer;
     sortTimer.start();
     sortPairsFromIndex(/*startIndex=*/-1, epoch);
     if (epoch == m_dataEpoch) {
-        logLine(QString("[%1] 像素比较收尾排序完成: 用时 %2 秒(总耗时 %3 秒)")
+        logLine(QString("[%1] Pixel comparison sorting completed: %2 seconds (total time %3 seconds)")
                     .arg(nowStr()).arg(sortTimer.elapsed() / 1000.0, 0, 'f', 2)
                     .arg(bulkTimer.elapsed() / 1000.0, 0, 'f', 1));
-        logLine("计算完了全部像素并且排序完毕");
+        logLine("All pixels have been calculated and sorted");
     }
 
-    // pixel diff 算完并重排后,m_pairs里每一项的位置都可能变了;
-    // 这里在GUI线程重建列表并重新同步选中项(本函数运行在后台线程,不能直接碰UI)。
+    // pixel diff After calculation and rearrangement, the position of each item in m_pairs may have changed;
+    // Here, the GUI thread rebuilds the list and resynchronizes the selected items (this function runs in the background thread and cannot directly touch UI).
     QPointer<ImageDeduplicateWindow> self(this);
     QTimer::singleShot(0, this, [self, epoch]() {
         if (!self) return;
         if (epoch != self->m_dataEpoch) return;
 
         /*
-         * 这里**不再**补一轮"像素完全相同"的自动移除。
+         * There is no more automatic removal of "identical pixels".
          *
-         * 扫描阶段只能靠 SHA256 找出字节相同的对;字节不同、但解码后逐像素
-         * 完全一致的(同一张图重新编码过)以前在这里被批量搬走。按新规则,
-         * 这类对留哪一份要看文件大小,和合集方向可能相反,所以一律留在比较
-         * 列表里,由用户按 auto remove 处理(见 on_btn_auto_rm_clicked 的
-         * pixelIdentical 分支)。它们和其它对一起参与正常排序(半选模式是
-         * 目录组 -> pHash -> pix),不会消失,一键 auto remove 就整批处理掉。
+         * In the scanning phase, you can only rely on SHA256 to find pairs with the same bytes; the bytes are different but decoded pixel by pixel.
+         * Which copy to keep that is consistent (the same picture has been re-encoded) depends on the file size, which may be opposite to the direction of the collection.
+         * Therefore, it is always left in the comparison list and processed by the user according to auto remove (see
+         * pixelIdentical branch of on_btn_auto_rm_clicked), and participate in normal sorting.
          */
 
         /*
-         * ===== 重排后回到"第一个 Pending" =====
+         * ===== Return to "the first Pending" after rearrangement =====
          *
-         * 重排是整表重排:排序键从 pHash 换成了 pix,列表顺序整个变了,
-         * 重排前停在哪一行、"当前这一对"是谁,都已经没有参考意义 ——
-         * 继续钉在原来那一对上,用户看到的是"排序后随机停在中间某一对",
-         * 想从头处理还得手动滚回顶部。
-         *
-         * 所以这里明确回到"列表里第一个还没处理的 pair"(等价于用户按 Home 之后
-         * 再按 next)。如果确实一对 Pending 都没有,才退回原来的"保持当前对"。
+         * The rearrangement is a rearrangement of the entire table: the sort key is changed from pHash to pix, and the order of the list is completely changed.
+         * The row position and "current pair" have no reference meaning. Go back to the first one in the list Pending
+         * pair (equivalent to pressing Home and then next); the current pair is maintained only when there is no Pending.
          */
         int target = -1;
         {
-            // 排序后pair下标全部变了,显示图缓存里的内容不再对应,直接清掉重建
+            // After sorting, all pair subscripts have changed, and the content in the display cache no longer corresponds to it, so clear it and rebuild directly.
             self->clearDisplayCache();
 
             std::unique_lock<std::shared_mutex> lk(self->m_mutex);
@@ -1848,9 +1822,9 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
             self->rebuildPairList();
 
             /*
-             * 筛选状态下不能跳:列表此刻只显示筛选集合里的那几对,
-             * 跳到集合外的 pair 会把当前对和选中行直接撕开(而且 sortPairsFromIndex
-             * 在筛选期间本来就跳过整表重排,顺序没变,也没有"回到开头"的必要)。
+             * Cannot jump in the filtering state: the list only displays the pairs in the filtered set at the moment.
+             * Jumping to pair outside the collection will directly separate the current pair and the selected row (and sortPairsFromIndex
+             * During the filtering process, the entire table reordering is skipped, the order remains unchanged, and there is no need to "go back to the beginning").
              */
             if (!self->m_filter.active) {
                 for (int i = 0; i < (int)self->m_pairs.size(); ++i) {
@@ -1866,18 +1840,18 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
 
         if (target >= 0 && target < (int)self->m_pairs.size()) {
             /*
-             * 诊断(定位"重排后不回到第一个 Pending"用):
-             * displayPairByIndex 在显示图没就绪时是**故意不切**的(见它的注释),
-             * 会等后台加载完再回调。所以要区分"没跳"是没调用,还是在等图。
+             * Diagnosis (used to locate "Does not return to the first Pending after rearrangement"):
+             * displayPairByIndex is **intentionally not cut** when the display image is not ready (see its comments),
+             * It will wait until the background is loaded before calling back. Therefore, it is necessary to distinguish whether "no jump" means not calling or waiting for the picture.
              */
-            self->logLine(QString("[%1] 重排后回到第一个 Pending: pair %2").arg(nowStr()).arg(target));
-            // displayPairByIndex 自己会拿共享锁、切 currentIndex、同步列表选中并预取窗口
+            self->logLine(QString("[%1] Return to the first one after rearrangement Pending: pair %2").arg(nowStr()).arg(target));
+            // displayPairByIndex will take the shared lock, cut currentIndex, select the synchronization list and prefetch the window
             self->displayPairByIndex(target, epoch);
             return;
         }
-        self->logLine(QString("[%1] 重排后没有 Pending 了(保持当前对)").arg(nowStr()));
+        self->logLine(QString("[%1] There is no Pending after rearrangement (keep the current pair)").arg(nowStr()));
 
-        // 没有 Pending(全部处理完了):保持原来的行为 —— 按当前下标重建显示窗口
+        // None Pending (all processed): Rebuild the display window according to the current index
         int center = -1;
         QVector<int> displayWindow;
         {
@@ -1926,10 +1900,10 @@ void ImageDeduplicateWindow::writeShaSnapshotsFromScan()
         QString err;
         const int n = dedup::writeShaRecords(i.key(), i.value(), &err);
         if (n >= 0)
-            logLine(QStringLiteral("[%1] [缓存] current_sha256.json 更新 %2 条: %3")
+            logLine(QStringLiteral("[%1] [Cache] current_sha256.json Update %2 Article: %3")
                         .arg(nowStr()).arg(n).arg(QDir::toNativeSeparators(i.key())), true);
         else
-            logLine(QStringLiteral("[%1] [缓存] current_sha256.json 写回失败: %2")
+            logLine(QStringLiteral("[%1] [Cache] current_sha256.json Writeback failed: %2")
                         .arg(nowStr()).arg(err), true);
     }
 }
@@ -1937,20 +1911,20 @@ void ImageDeduplicateWindow::writeShaSnapshotsFromScan()
 void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& files,int epoch)
 {
     /*
-     * 扫描完成到"FolderCompare 弹出/第一对图出现"之间全都在 UI 线程上同步跑,
-     * 而且整段都握着 m_mutex 的排他锁 —— 用户看到的就是"扫完了,界面卡住不动"。
-     * 这里按阶段计时,卡住时能直接看出是哪一段(目录级判定 / 建对 / 摆位 / 重建列表)。
+     * Everything from the completion of scanning to "FolderCompare pops up/the first pair of images appears" is run synchronously on the UI thread.
+     * And the entire section holds the exclusive lock of m_mutex - what the user sees is "scanning completed, the interface is stuck".
+     * The timing here is based on stages, and you can directly see which section it is when you get stuck (directory level judgment/pair building/positioning/rebuilding list).
      */
     QElapsedTimer stageTimer;
     stageTimer.start();
     qint64 tAnalyzeMs = 0, tBuildMs = 0, tPostMs = 0, tRebuildMs = 0;
 
-    bool pendingFolderPost = false;   // 需要"摆位 -> 移完全重复 -> 资源去重"这套收尾
+    bool pendingFolderPost = false;   // It needs the ending of "positioning -> moving and completely repeating -> deduplicating resources"
     {
         std::unique_lock<std::shared_mutex> lk(m_mutex);
         if(epoch!=m_dataEpoch)
             return;
-        // 扫描结果已经落地,导入整理会话可以据此判断"关窗时到底有没有比较结果"
+        // The scan results have been landed, and the import sorting session can be used to determine "whether there are comparison results when closing the window."
         m_importScanDone.store(true, std::memory_order_relaxed);
         m_files.clear();
         {
@@ -1965,32 +1939,31 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
         logLine(QString("[%1] Scan finished: %2 files").arg(nowStr()).arg(m_files.size()));
 
         /*
-         * remove cover 给的是显式 A/B 对:必须原样建 pair,
-         * 不能走 buildPairsFromFiles 的 pHash/dHash 阈值(否则"裁剪+遮罩"的封面会被筛掉)。
+         * remove cover gives explicit A/B. Right: pair must be built as it is.
+         * The pHash/dHash threshold of buildPairsFromFiles cannot be used (otherwise the "cropped + mask" cover will be filtered out).
          */
         /*
-         * 半选 internal:先做目录级"合集优先"判定,再建图片对。
-         * 判定结果影响 pair 的 A/B 排序与 auto remove 的方向(见 folderKeepDirFor)。
+         * Half selection internal: first makes a directory-level "collection priority" determination, and then creates a picture pair.
+         * The judgment result affects the A/B sorting of pair and the direction of auto remove (see folderKeepDirFor).
          */
         analyzeInternalFolders();
         tAnalyzeMs = stageTimer.restart();
 
         if (m_explicitPairs.isEmpty()) {
             /*
-             * 半选模式:相似图片对**先建好**,不管目录方向定没定。
+             * Semi-selection mode: Similar image pairs are created first, regardless of whether the directory direction is determined or not.
              *
-             * 用户选目录只是决定"哪一侧当合集",它影响的是 A/B 摆位和完全重复的
-             * 归属,而不是"哪些对算相似"。所以现在的顺序是:
-             *   建对 -> 算 pix diff -> (需要时)人工定方向 -> 摆位/移重复
-             * 以前反过来(方向定完才建对),代价是 FolderCompareWidget 弹出来的时候
-             * 后面一对图都还没有,用户选完还要再等一轮扫描 + 像素比较。
+             * The user's selection of the directory only determines "which side is the collection", which affects the placement of A/B and the complete duplication
+             * Attribution does not affect "which pairs are similar". So the order is:
+             * Build a pair -> Calculate pix diff -> Manually determine the direction (if necessary) -> Repeat positioning/shifting
+             * In this way, when FolderCompareWidget pops up, there will already be a pair of pictures behind it, so there is no need to wait for another round of scanning after selecting.
              */
             if (!m_folderManualViews.isEmpty()) {
                 m_waitingFolderDecision = true;
                 m_folderPendingEpoch = epoch;
             }
             buildPairsFromFiles(epoch);
-            // 摆位/移重复都要等锁放开后再做(applyFolderOrdering 自己拿排他锁)
+            // Repeat positioning/moving, you have to wait for the lock to be released before doing it (applyFolderOrdering, get the exclusive lock yourself)
             pendingFolderPost = true;
         } else {
             buildPairsFromExplicitList(epoch);
@@ -2001,22 +1974,22 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
     tBuildMs = stageTimer.restart();
 
     /*
-     * 4.1 的收尾必须按这个顺序:
-     *   1) 先把"合集侧"摆到 A 位(applyFolderOrdering)
-     *   2) 再移完全重复 —— autoMoveExactDuplicates 的前提就是"A 是合集侧",
-     *      顺序反了它会因为 topDirPathOfFile(ia) != keep 把每一对都跳过,
-     *      表现就是"完全重复一张都没移",日志里却什么都没说。
-     * 3) 资源文件走二进制比较,单独一条通道。
+     * The ending of 4.1 must be in this order:
+     * 1) First move the "collection side" to the A position (applyFolderOrdering)
+     * 2) Move and repeat completely - the premise of autoMoveExactDuplicates is that "A is the collection side",
+     * If the order is reversed, it will skip every pair because topDirPathOfFile(ia) != keep,
+     * The performance is "completely repeated without moving a single file", but there is nothing in the log.
+     * 3) Resource files are compared in binary, using a separate channel.
      */
     /*
-     * 方向还没定的时候先别摆位、别移完全重复:
-     * 摆位要用 m_folderKeep,移重复更要求"A 就是合集侧",这时候都还没有依据。
-     * 这两件事统一在 finishFolderDecisionsAndBuildPairs() 里做。
+     * Don’t position or move before the direction is determined. Repeat exactly:
+     * m_folderKeep is required for positioning, and "A is the collection side" for shifting and repeating. There is no basis for this at this time.
+     * These two things are done in finishFolderDecisionsAndBuildPairs().
      */
     /*
-     * clear file 模式跳过这一段:它只做 A↔B 的视觉比较,完全重复与资源文件
-     * 早在会话的二进制阶段就按 SHA-256 处理掉了;再让这两个函数(它们会直接
-     * 把文件移进 duplicate/)跑一遍,会在用户还没看到列表之前就改磁盘。
+     * clear file mode skips this section: it only does a visual comparison of A ↔ B, which completely duplicates the resource file
+     * As early as the binary phase of the session, it was processed according to SHA-256; let these two functions (they will directly
+     * Move the file into duplicate/) and run it again, the disk will be changed before the user sees the list.
      */
     if (pendingFolderPost && !m_waitingFolderDecision && !m_zipCompareMode) {
         applyFolderOrdering();
@@ -2029,81 +2002,81 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
             resMoved = dedupeResourceFiles();
         }
         if (resMoved > 0) {
-            logLine(QStringLiteral("[%1] 资源文件: %2 个重复已移入 duplicate")
+            logLine(QStringLiteral("[%1] Resource file: %2 duplicates moved into duplicate")
                         .arg(nowStr()).arg(resMoved));
         }
     }
     tPostMs = stageTimer.restart();
 
     /*
-     * 注意:displayPair / displayPairByIndex / rebuildPairList 内部都会去拿 m_mutex,
-     * 所以下面这一段必须在“排他锁已经释放”之后执行,
-     * 否则就是同线程"排他锁下再拿共享锁",Windows SRWLock 上会死锁。
+     * Note: displayPair / displayPairByIndex / rebuildPairList will internally get m_mutex,
+     * So the following paragraph must be executed after "the exclusive lock has been released",
+     * Otherwise, if the same thread "takes the shared lock under the exclusive lock", Windows SRWLock will be deadlocked.
      */
     rebuildPairList();
 
     if (!m_pairs.empty()) {
         /*
-         * 锁序约定:displayPairByIndex 内部要拿 m_mutex 共享锁,不能在
-         * currentIndexMutex 之内调用(后台排序线程是"先 m_mutex 再
-         * currentIndexMutex",反着拿就是锁序反转死锁)。这里 index 是常量 0,
-         * 外层锁本来就没有保护任何东西,直接去掉。
+         * Lock sequence agreement: displayPairByIndex needs to take the m_mutex shared lock internally and cannot
+         * Called within currentIndexMutex (the background sorting thread is "first m_mutex and then
+         * currentIndexMutex", holding it backward is a lock sequence reversal deadlock). Here index is a constant 0,
+         * The outer lock doesn't protect anything in the first place, so just remove it.
          */
         displayPairByIndex(0,epoch);
     } else {
         logLine("No candidate duplicate pairs found.");
     }
-    // 选中第一组(在锁外做,避免和列表的懒加载请求互相抢锁)
+    // Select the first group (do it outside the lock to avoid competing with the lazy loading request of the list)
     syncPairListSelection();
     tRebuildMs = stageTimer.restart();
 
     /*
-     * 扫描后处理的分段耗时。
+     * Segmentation time for post-scan processing.
      *
-     * 这一段(old: "扫完之后卡上好一会")全部在 UI 线程同步执行,而且前面三段
-     * 还握着 m_mutex 排他锁 —— 期间界面完全不响应。有了这条日志就不用再猜:
-     *   · 目录级判定大 -> analyzeInternalFolders 里的 ORB 目录两两匹配
-     *   · 建对      大 -> buildPairsFromFiles 的 BK树/ORB 候选 + ORB 精比
-     *   · 摆位/移重复大 -> 完全没有(它只排队 rename),除非磁盘极慢
-     *   · 重建列表  大 -> 列表模型构建/首次显示
+     * This section (old: "It stuck for a while after scanning") is all executed synchronously in the UI thread, and the first three sections
+     * Still holding the m_mutex exclusive lock - the interface was completely unresponsive during this period. With this log, you don’t have to guess anymore:
+     * · Directory level judgment is large -> ORB directories in analyzeInternalFolders match in pairs
+     * · Build the BK tree/ORB candidate of buildPairsFromFiles + ORB fine ratio
+     * · Position/shift duplication is large -> not at all (it only queues rename), unless the disk is extremely slow
+     * · Rebuild List Large -> List Model Build/First Display
      */
     if (tAnalyzeMs + tBuildMs + tPostMs + tRebuildMs > 500) {
-        logLine(QStringLiteral("[%1] [耗时] 扫描后处理 %2ms(目录级判定 %3 / 建对 %4 / 摆位+移重复 %5 / 重建列表 %6)")
+        logLine(QStringLiteral("[%1] [Time consuming] Post-scan processing %2ms (catalog-level determination %3 / build pair %4 / position + shift repetition %5 / rebuild list %6)")
                     .arg(nowStr())
                     .arg(tAnalyzeMs + tBuildMs + tPostMs + tRebuildMs)
                     .arg(tAnalyzeMs).arg(tBuildMs).arg(tPostMs).arg(tRebuildMs), true);
     }
 
-    // 有需要人工定方向的目录对 -> 扫描结束后弹 FolderCompareWidget 队列
+    // There are directory pairs that require manual direction determination -> pop up the FolderCompareWidget queue after the scan is completed
     if (m_waitingFolderDecision) {
-        logLine(QStringLiteral("[%1] 目录方向未确定: 已建好 %2 对相似图片,等待 Folder Compare 选择")
+        logLine(QStringLiteral("[%1] Directory direction is not determined: already built %2 For similar pictures, waiting for Folder Compare to select")
                     .arg(nowStr()).arg(m_pairs.size()));
         /*
-         * 用户在 FolderCompare 里选的时候,pix diff 就在后台跑。
-         * 这些 pix 不是白算的:目录方向只决定 A/B 摆位和完全重复归属,
-         * 而"组内按相似度排序""像素完全相同也对"都要用到它。
+         * When the user selects in FolderCompare, pix diff runs in the background.
+         * These pix are not calculated in vain: the directory direction only determines the placement and complete duplication of A/B,
+         * It is used in "sorting by similarity within a group" and "even if the pixels are exactly the same".
          */
         startPixelDiffPhaseForFolderMode(epoch);
         QTimer::singleShot(0, this, [this]() { presentNextFolderCompare(); });
         return;
     } else if (!m_folderKeep.isEmpty()) {
-        createFloatingLabel(this, QStringLiteral("目录判定: 自动定方向 %1 对,无人工项")
+        createFloatingLabel(this, QStringLiteral("Catalog judgment: Automatic direction determination %1 Yes, no manual items")
                                       .arg(m_folderKeep.size()));
     }
 
-    // 扫描阶段结束 -> 切到第二层(黄绿色chunk),开始pixel diff计算
-    // 注意:分母不是 m_pairs.size()。有些pair在入队时就已经算好会被跳过,
-    // 拿全表大小当分母进度就永远到不了100%。这里从0开始,
-    // 每受理一个真正要算的pair就 +1(见 computePixelForPair / requestComputePixelForPair)。
+    // The scanning phase ends -> Switch to the second layer (yellow-green chunk) and start pixel diff calculation
+    // Note: The denominator is not m_pairs.size(). Some pair are already calculated when joining the team and will be skipped.
+    // If the entire table size is used as the denominator, the progress will never reach 100%. Starting from 0 here,
+    // +1 for each pair that is actually accepted (see computePixelForPair / requestComputePixelForPair).
     m_pixDiffDoneCount.store(0);
     m_pixDiffExpectedCount.store(0);
     setProgressPhasePixelDiff();
 
-    // --- 安全地收集需要计算 pixelRatio 的 pair indices（在锁内），但在锁外实际调用 requestComputePixelForPair ---
+    // --- Safely collect pair indices that requires computing pixelRatio (inside the lock), but actually call requestComputePixelForPair outside the lock ---
     QPointer<ImageDeduplicateWindow> self(this);
     std::thread([self, epoch]() {
         if (!self) return;
-        // detached std::thread 的异常同样会走到 terminate,这里兜住并记录
+        // The anomaly of detached std::thread will also go to terminate, capture and record it here
         try {
             self->computeAllPixelDiffsAndResort(epoch);
         } catch (const std::exception &e) {
@@ -2117,9 +2090,9 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
 
 
 /*
- * 把pix计算用LRU整体清掉,并且“真的”释放那些不再被预加载缓存引用的矩阵。
- * 直接调用LRUCache::clear()只会清表,矩阵会变成没人管的内存(直到下次clearState)。
- * trackedPixCacheIndices 记录了曾经放进LRU的下标,用它来精确释放。
+ * Clear the entire pix calculation using LRU, and "really" release those matrices that are no longer referenced by the preload cache.
+ * Directly calling LRUCache::clear() will only clear the table, and the matrix will become unattended memory (until the next clearState).
+ * trackedPixCacheIndices records the subscript that has been put into LRU, and uses it to release accurately.
  */
 void ImageDeduplicateWindow::releaseAllPixComputeCache(int excludeA, int excludeB)
 {
@@ -2150,36 +2123,29 @@ static inline uint32_t fnv1a32_hash_descriptor(const cv::Mat &descRow, int maxBy
 }
 void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
 {
-    qDebug() << QStringLiteral("[ImageDeduplicateWindow::sortPairsFromIndex]:收到排序任务,当前epoch:%1,传入epoch:%2")
-                    .arg(m_dataEpoch.load())
-                    .arg(epoch);
-
     /*
-     * ============================ 锁(很重要) ============================
+     * ============================ Lock (very important) ============================
      *
-     * 这个函数会【就地重排 m_pairs】,而且它是在后台线程里跑的
-     * (computeAllPixelDiffsAndResort 那个 detached std::thread)。
-     * 以前这里只拿了 currentIndexMutex 就直接 std::sort(m_pairs) —— 而 UI 线程
-     * (auto remove / remove A/B/both、批量菜单)只拿【共享】m_mutex 就在遍历 m_pairs,
-     * 两者并发时,排序中被搬来搬去的 shared_ptr 会被读到:
-     * 轻则拿到错的对,重则 shared_ptr 的引用计数被读脏 -> 直接崩。
-     * 用户反馈的"pix diff 算完、点 auto remove 程序异常"就是撞在这个窗口上。
+     * This function will rearrange m_pairs in place and run in the background thread
+     * (detached of computeAllPixelDiffsAndResort std::thread). UI thread
+     * (auto remove / remove A/B/both, batch menu) hold share m_mutex traverse m_pairs,
+     * Therefore, the sorting must exclusively occupy m_mutex, otherwise it may read the moved shared_ptr or data competition.
      *
-     * 所以:
-     *   1) 先独占 m_mutex(重排必须排他);
-     *   2) 再拿 currentIndexMutex 读 m_currentIndex;
-     *   3) 顺序必须是 m_mutex -> currentIndexMutex —— 和 UI 线程的
-     *      on_btn_auto_rm_clicked / on_btn_rm_* 完全一致,反过来会锁序反转;
-     *   4) 登记 MMutexScope:下面的内部调用(requestComputePixelForPair 等)
-     *      会按需申请共享锁,不登记就是"持排他锁再拿共享锁",SRWLock 上直接死锁。
+     * So:
+     * 1) Exclusively acquire m_mutex first (rearrangement must be exclusive);
+     * 2) Then take currentIndexMutex and read m_currentIndex;
+     * 3) The sequence must be m_mutex -> currentIndexMutex —— and UI thread
+     * on_btn_auto_rm_clicked / on_btn_rm_* are completely consistent, and in turn will reverse the lock sequence;
+     * 4) Register the internal calls under MMutexScope: (requestComputePixelForPair, etc.)
+     * Shared locks will be applied for on demand. Failure to register is "holding the exclusive lock and then taking the shared lock", resulting in a direct deadlock on SRWLock.
      */
     /*
-     * 筛选期间不许重排:m_filter.members 存的是 m_pairs 下标,
-     * 一旦整表重排,筛选集合会指向完全不同的对。pix diff 收尾的那次重排
-     * 赶在筛选中间到达时直接跳过(退出筛选后也不会补排,排序只影响浏览顺序)。
+     * Rearrangement is not allowed during the screening period: m_filter.members stores the subscript m_pairs,
+     * Once the entire table is rearranged, the filtered set will point to completely different pairs. pix diff The final rearrangement
+     * Skip directly when you arrive in the middle of filtering (it will not be supplemented after exiting filtering, and sorting only affects the browsing order).
      */
     if (m_filter.active) {
-        logLine(QStringLiteral("[%1] 筛选进行中,跳过本次整表重排").arg(nowStr()));
+        logLine(QStringLiteral("[%1] Filtering in progress, skip this entire table rearrangement").arg(nowStr()));
         return;
     }
 
@@ -2187,25 +2153,20 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     MMutexScope mScope(g_iwdMMutexDepth);
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
 
-    if (epoch != m_dataEpoch.load()) {
-        qDebug() << "[ImageDeduplicateWindow::sortPairsFromIndex]: stale epoch, abort";
+    if (epoch != m_dataEpoch.load())
         return;
-    }
 
     const int n = static_cast<int>(m_pairs.size());
     if (n <= 1) return;
 
     /*
-     * ============ 一律整表排序(startIndex 参数只为兼容保留) ============
+     * ============ Always sort the entire table (startIndex parameters are only reserved for compatibility) ============
      *
-     * 以前只排 m_currentIndex 之后那一段,本意是"已经看过的部分别再动",
-     * 但实际后果是:排序键(pix)在会话里是不断到齐的,于是"当前对之前"的那一段
-     * 永远停在一个过时的顺序里,而之后的一段是新顺序 —— 同一张表里两种口径,
-     * 用户回看前面的对时会觉得"排序根本没生效/顺序是乱的"。
-     *
-     * 现在全部重排,代价是 O(N log N) 一次(35000 对约几百毫秒,且大多在后台线程),
-     * 换来的是整表顺序始终一致。当前正在看的那一对靠 shared_ptr 找回新下标(见下面),
-     * 所以"重排前看到的是谁,重排后还是谁",不会跳到别处。
+     * The sort keys (pix) will arrive one after another during the session. If you only sort the section after m_currentIndex,
+     * "Before the current pair" will always stay in the obsolete order. There are two calibers in the same table, and it looks like sorting when looking back.
+     * Didn't take effect. Therefore, each time the entire table is rearranged: the cost is O (N log N) once (35000 pairs of about a few hundred milliseconds,
+     * And mostly in the background thread), so that the order of the entire table is always consistent. The current pair is shared_ptr to retrieve the new subscript,
+     * You still see the same pair before and after rearrangement.
      */
     startIndex = 0;
 
@@ -2239,13 +2200,13 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         return result;
     };
 
-    // 排序前：记录当前窗口里的 pair 和 file
+    // Before sorting: record pair and file in the current window
     std::unordered_set<int> beforePairs = collectPrefetchPairSet(viewIndex);
     std::unordered_set<int> beforeFiles = collectNeededFilesFromPairs(
         std::vector<int>(beforePairs.begin(), beforePairs.end())
         );
 
-    // 当前正在显示的 pair，建议始终保留它的文件缓存
+    // Currently displaying pair, it is recommended to always keep its file cache
     if (viewIndex >= 0 && viewIndex < n) {
         const auto &cur = m_pairs[viewIndex];
         if (cur) {
@@ -2255,25 +2216,25 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     }
 
     /*
-     * ============================ 排序键快照(很重要) ============================
+     * ============================ Sort key snapshot (very important) ============================
      *
-     * 绝对不能拿 m_pairs 里的活对象直接喂 std::sort:
+     * Never feed live objects in m_pairs directly to std::sort:
      *
-     *   pixelDiffRatio / pixelRatioComputed 是 pixel diff 任务线程写的,而那个线程
-     *   写回时**只持 pair 自己的 stateMutex,不持 m_mutex**(见 computePixelForPairCore
-     *   末尾的写回块)。本函数虽然持着 m_mutex 排他锁,但拦不住它 ——
-     *   于是 std::sort 排到一半,比率被改了,同一个 cmp(a,b) 前后会给出相反答案。
+     * pixelDiffRatio / pixelRatioComputed is written by the pixel diff task thread, and that thread
+     * When writing back ** only holds pair and its own stateMutex, but does not hold m_mutex** (see computePixelForPairCore
+     * writeback block at the end). Although this function holds the m_mutex exclusive lock, it cannot stop it——
+     * So std::sort is ranked halfway, the ratio is changed, and the same cmp (a, b) will give opposite answers before and after.
      *
-     *   MSVC Debug 的 std::sort 会检查比较器是否自洽(_DEBUG_LT_PRED):
-     *   只要 pred(a,b) 和 pred(b,a) 同时为真,就 "invalid comparator" + abort()。
-     *   这正是"扫完 pix diff / 点 auto remove 后弹 abort()"的根因:
-     *   displayPairByIndex 每次切图都会往 m_pixelThreadPool 投新的 pixel 任务,
-     *   与本函数的排序完全可能重叠;数据量越大、任务越多,撞上的概率越高,
-     *   小测试集几秒算完就永远复现不了。
+     * MSVC std::sort of Debug will check whether the comparator is self-consistent (_DEBUG_LT_PRED):
+     * "invalid comparator" + abort().
+     * This is the root cause of "after scanning pix diff / click auto remove and then play abort()":
+     * displayPairByIndex will cast a new pixel task to m_pixelThreadPool every time the picture is cut.
+     * It is completely possible to overlap with the sorting of this function; the larger the amount of data and the more tasks, the higher the probability of collision.
+     * The small test set can never be reproduced after a few seconds.
      *
-     * 修法:先把排序键读进局部快照(读字段时持 stateMutex,保证读到的是完整值),
-     * 排序只比较快照,最后按快照顺序写回 m_pairs。快照一旦生成就不会再变,
-     * 比较器天然满足严格弱序。
+     * Correction method: First read the sort key into the partial snapshot (hold stateMutex when reading fields to ensure that the complete value is read),
+     * Sorting only compares snapshots, and finally writes back m_pairs in snapshot order. Once a snapshot is generated, it will not change again.
+     * Comparators naturally satisfy strict weak ordering.
      */
     struct SortEntry {
         std::shared_ptr<PairInfo> p;
@@ -2282,50 +2243,49 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         double orbMatchRatio = 0.0;
         double pix           = 1.0;
         QString pathA, pathB;
-        /* 半选 internal: A、B 各自**直属父目录**对的规范化键(A↔B 与 B↔A 相同) */
+        /* Half-selected internal: A, B The normalized keys of their respective **immediate parent directory** pairs (A↔B is the same as B↔A) */
         QString dirKey;
-        /* 这对目录有没有"合集方向"(自动判定或人工选择) */
+        /* Does this pair of directories have a "collection direction" (automatic determination or manual selection) */
         bool   hasKeep = false;
-        /* 这个目录组的排序键(大 = 更该先处理),见 foldergroup::Stat::rank() */
+        /* The sort key of this directory group (bigger = newer should be processed first), see foldergroup::Stat::rank() */
         qint64 groupRank = 0;
         int    idxA = 0, idxB = 0;
-        /* 排序前它在 m_pairs 里的下标 —— 用来算 old -> new 的置换 */
+        /* Its subscript in m_pairs before sorting - used to calculate the replacement of old -> new */
         int    oldIndex = -1;
     };
 
     /*
-     * 半选 internal 模式的排序契约(与普通模式不同,不能混在一起):
+     * Sorting contract of half-selected internal mode (different from normal mode, cannot be mixed together):
      *
-     *   1) 第一键 = 目录对(A、B 各自直属父目录对的字典序)。这样列表里
-     *      "这一对目录之间的相似图"会连成一片,用户处理完这一段再进入下一对
-     *      目录,不会被三个目录的图片来回打断。
-     *      2026-10-28 起粒度从"顶层子目录对"细化到"直属父目录对":
-     *      D/fa/sub1 ↔ D/fb/sub1 和 D/fa/sub2 ↔ D/fb/sub1 由此分成两个组,
-     *      与 Jump These Folders、"下一个目录对比区域"的口径一致
-     *      (见 pairDirSortKey 的注释)。
-     *   2) 组内才比相似度:**pHash -> 像素差异 -> ORB -> dHash**
-     *      (pHash/pix/dHash 越小越像,ORB 越大越像)。
-     *      2026-10-28 起两种模式的相似度口径统一成这个顺序 —— 以前半选模式把
-     *      pix 放在 pHash 前面,和普通模式不一致;pix 更容易被局部改动拉高,
-     *      拿它当第一键会让"几乎一样"的对排到后面去。
+     * 1) The first key = directory pair (A, B are each directly subordinate to the lexicographic order of the parent directory pair). In this list
+     * The "similarity graphs between this pair of directories" will be connected into one piece. The user can finish processing this section before entering the next pair.
+     * Directory, it will not be interrupted by pictures in three directories.
+     * The granularity is refined from "top-level subdirectory pair" to "direct parent directory pair":
+     * D/fa/sub1 ↔ D/fb/sub1 and D/fa/sub2 ↔ D/fb/sub1 are thus divided into two groups,
+     * Same caliber as Jump These Folders, "next directory comparison area"
+     * (See comments for pairDirSortKey).
+     * 2) Intra-group similarity: **pHash -> Pixel difference -> ORB -> dHash**
+     * (The smaller pHash/pix/dHash is, the more similar it is; the larger ORB is, the more similar it is).
+     * The similarity caliber of the two modes is unified into this order: pix is more likely to be increased by local changes.
+     * Using it as the first key will push the "almost identical" pairs to the back.
      *
-     * 普通模式没有"目录对"这个概念(单目录 internal 全部属于同一组),
-     * 直接按上面的相似度顺序排。
+     * There is no concept of "directory pair" in normal mode (single directories internal all belong to the same group),
+     * Arrange directly according to the similarity order above.
      */
     const bool folderMode = isFolderCompareMode();
 
     /*
-     * 分组键是第一键,所以半选模式必须整表排序。
-     * 只排 currentIndex 之后那段会把同一对目录的对拆到两处,分组就失去意义了。
-     * (普通模式现在也是整表排序,见上面的说明。)
-     * 代价是当前显示的对可能换位置 —— 下面按 shared_ptr 找回新下标再同步。
+     * The grouping key is the first key, so the half-select mode must sort the entire table.
+     * Only arranging the section after currentIndex will split the same pair of directories into two places, and the grouping will be meaningless.
+     * (Normal mode now also sorts the entire table, see the description above.)
+     * The price is that the currently displayed pair may change position - press shared_ptr below to retrieve the new index and then synchronize.
      */
 
     /*
-     * 目录组之间的先后:不再是目录名字典序,而是"这一组把子集侧解释得有多充分"。
-     * 典型场景见 foldergroup.h —— 大量 A-C(滤镜变体)会把真正该先做的 B-C 压到后面。
-     * 打分只用扫描阶段就有的 pHash/dHash/ORB,所以整轮会话里顺序是稳定的,
-     * pix diff 算完再排一次也不会让分组跳来跳去。
+     * The order between directory groups: it is no longer the dictionary name order, but "how fully this group explains the subset side."
+     * See foldergroup.h for a typical scenario - a large number of A-C (filter variants) will push the B-C that should be done first to the back.
+     * Scoring only uses pHash/dHash/ORB that is available during the scanning phase, so the order is stable throughout the session.
+     * pix diff After calculating and queuing again, the groups will not jump around.
      */
     QHash<QString, qint64> groupRankOf;
     if (folderMode) {
@@ -2334,7 +2294,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         for (auto it = stats.constBegin(); it != stats.constEnd(); ++it)
             groupRankOf.insert(it.key(), it.value().rank());
 
-        // 同样的顺序不重复刷日志(排序在切图/批量后还会被调用)
+        // Do not brush logs repeatedly in the same order (sorting will be called after cutting/batching)
         QString sig;
         sig.reserve(stats.size() * 48);
         for (auto it = stats.constBegin(); it != stats.constEnd(); ++it) {
@@ -2363,15 +2323,15 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
                 QString nameB = dirs.value(1);
                 nameA = nameA.mid(nameA.lastIndexOf(QLatin1Char('/')) + 1);
                 nameB = nameB.mid(nameB.lastIndexOf(QLatin1Char('/')) + 1);
-                parts << QStringLiteral("%1↔%2 覆盖%3张/均值%4(档%5)")
+                parts << QStringLiteral("%1↔%2 covers %3 sheets/average %4 (file %5)")
                              .arg(nameA, nameB)
                              .arg(st.covered)
                              .arg(st.avgBest, 0, 'f', 3)
                              .arg(st.rank() - qint64(st.covered) * 1000);
             }
             if (rank.size() > show)
-                parts << QStringLiteral("…共 %1 组").arg(rank.size());
-            logLine(QStringLiteral("[%1] 目录组排序: %2")
+                parts << QStringLiteral("…a total of %1 groups").arg(rank.size());
+            logLine(QStringLiteral("[%1] Directory group sorting: %2")
                         .arg(nowStr(), parts.join(QStringLiteral(", "))));
         }
     }
@@ -2394,7 +2354,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
             e.idxA = p->idxA;
             e.idxB = p->idxB;
         }
-        // 路径只用来打破平局;顺带做范围检查 —— 越界会让 Debug STL 直接断言
+        // Paths are only used to break ties; incidentally do range checks - out of bounds will cause Debug STL to be asserted directly
         if (e.idxA >= 0 && e.idxA < (int)m_files.size()) e.pathA = m_files[e.idxA].currentPath;
         if (e.idxB >= 0 && e.idxB < (int)m_files.size()) e.pathB = m_files[e.idxB].currentPath;
         if (folderMode) {
@@ -2404,9 +2364,9 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         }
         if (m_zipCompareMode) {
             /*
-             * clear file 的分组键 = A 侧(压缩包内容)的扫描根目录。
-             * 用 rootInputFolder 而不是"直属父目录":一个压缩包解压后内部可能
-             * 还有多层目录,那些层级不该把同一个包的图拆成好几段。
+             * The grouping key of clear file = the scanning root directory on the A side (compressed package content).
+             * Use rootInputFolder instead of "direct parent directory": after decompressing a compressed package, the internal
+             * There are also multiple levels of directories, and those levels should not split the images of the same package into several sections.
              */
             if (e.idxA >= 0 && e.idxA < (int)m_files.size())
                 e.dirKey = m_files[e.idxA].rootInputFolder.toLower();
@@ -2418,20 +2378,20 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     }
 
     if ((int)entries.size() != n - startIndex) {
-        // 理论到不了:buildPairsFromFiles 只 push 有效 pair。真到了就保持原顺序,
-        // 绝不带着错位写回 m_pairs(那会让 idxA/idxB 与 m_files 对不上,后续全是越界)。
-        logLine(QString("[%1] 排序中止: 排序键快照数量异常(%2 != %3)")
+        // The theory cannot be reached: buildPairsFromFiles is only valid for push and pair. When it comes, keep the original order,
+        // Never write back m_pairs with misalignment (that will make idxA/idxB and m_files incompatible, and all subsequent steps will be out of bounds).
+        logLine(QString("[%1] Sorting aborted: Abnormal number of sort key snapshots (%2 != %3)")
                     .arg(nowStr()).arg(entries.size()).arg(n - startIndex), true, 3);
         return;
     }
 
     /*
-     * 排序前记下"当前这一对"的指针:整表重排之后,按下标找回来的是别的对。
-     * 用指针找新位置,用户正在看的那一组不会突然变成别的内容。
+     * Before sorting, write down the pointer of "the current pair": after the whole table is rearranged, the other pairs will be retrieved by pressing the index.
+     * Use the pointer to find a new position so that the group the user is looking at will not suddenly change to something else.
      *
-     * 以前只在半选模式这么做(普通模式只排尾部、当前下标不会变);
-     * 现在两种模式都整表排序,所以两种模式都必须按指针跟回去 ——
-     * 不跟的话列表会"跳到一个中间的索引位置"(那个下标现在属于别的对)。
+     * In the past, this was only done in half-select mode (normal mode only rows the tail, and the current subscript will not change);
+     * Now both modes sort the entire table, so both modes must follow back by pointer ——
+     * Otherwise the list will "jump to an intermediate index position" (that index now belongs to another pair).
      */
     std::shared_ptr<PairInfo> curPair;
     if (viewIndex >= 0 && viewIndex < n)
@@ -2442,9 +2402,9 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     {
         if (zipMode) {
             /*
-             * clear file:先按 A 组的解压根目录分组,组内
-             * pHash(小=更像) -> 像素差异(小=更像) -> ORB(大=更像) -> dHash。
-             * 和半选/普通模式的组内顺序完全一致,用户不用重新适应。
+             * clear file: is first grouped by the decompression root directory of the A group.
+             * pHash (small = more like) -> Pixel difference (small = more like) -> ORB (large = more like) -> dHash.
+             * The order within the group is exactly the same as the half-selected/normal mode, and the user does not need to adapt again.
              */
             if (a.dirKey != b.dirKey)
                 return a.dirKey < b.dirKey;
@@ -2462,20 +2422,16 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
                 return a.dHashDistance < b.dHashDistance;
         } else if (folderMode) {
             /*
-             * 0) 组间按"这一组把子集侧解释得有多充分"排(大 = 先做)。
+             * 0) Rank the groups according to "how well this group explained the subset side" (big = do it first).
              *
-             * 这是第一键,**不再**先按"有没有合集方向"分组。
+             * The order between groups is not in hasKeep or directory name dictionary order: dictionary order will make "A" added to C
+             * "Filter" groups of hundreds of pictures are always ranked first; hasKeep will make a filter variant set covering all pictures.
+             * It was judged as a collection by the directory, but it was ahead of the real B-C. Now press the number of covers ×
+             * Similar quality determines the order (see foldergroup.h). Groups with a collection relationship usually have high coverage.
+             * Naturally ranked first.
              *
-             * 原来第一键是 hasKeep(有方向的优先),第二键是目录名字典序。
-             * 两个都会被"体量"带偏:
-             *   · 字典序:"A 给 C 加了滤镜"这种几百张的组总是排在前头;
-             *   · hasKeep:滤镜变体集因为"张数更多、覆盖了 C 的全部图片",会被
-             *     目录判定当成合集(A 是超集),于是它反而**抢**在真正的 B-C 前面。
-             * 现在的口径:覆盖张数 × 相似质量决定先后(见 foldergroup.h)。
-             * 真正有合集关系的组通常覆盖率高,自然排在前面,不需要额外的特权。
-             *
-             * 2) 分数相同时才让"有方向"的组优先(它可以直接自动搬重复文件),
-             *    再相同就退回目录对字典序,保证顺序确定。
+             * 2) Only when the scores are the same will the "directed" group be given priority (it can directly and automatically move duplicate files),
+             * If they are the same again, return to the directory pair dictionary order to ensure that the order is determined.
              */
             if (a.groupRank != b.groupRank)
                 return a.groupRank > b.groupRank;
@@ -2487,12 +2443,11 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
                 return a.dirKey < b.dirKey;
 
             /*
-             * 2) 组内按相似度:**pHash(小=更像) -> 像素差异(小=更像) -> ORB(大=更像)**。
+             * 2) According to the similarity within the group: **pHash (small = more like) -> Pixel difference (small = more like) -> ORB (large = more like)**.
              *
-             * 顺序和普通模式保持一致(2026-10-28 调整):
-             * pHash 是"整张图的指纹",先按它分层更稳定;pix diff 更容易被
-             * 少量像素噪声/局部改动拉高,放在第二键。
-             * 以前这里把 pix 放在 pHash 前面,和普通模式的口径不一致。
+             * The order remains the same as in normal mode:
+             * pHash is the "fingerprint of the whole picture", it is more stable to layer it first; pix diff is more likely to be
+             * A small amount of pixel noise/local changes are raised and placed on the second button.
              */
             if (a.pHashDistance != b.pHashDistance)
                 return a.pHashDistance < b.pHashDistance;
@@ -2506,7 +2461,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
             if (a.dHashDistance != b.dHashDistance)
                 return a.dHashDistance < b.dHashDistance;
         } else {
-            // 普通模式:pHash -> pix -> ORB -> dHash(与半选模式的组内顺序一致)
+            // Normal mode: pHash -> pix -> ORB -> dHash (the same as the order within the group in half-selected mode)
             if (a.pHashDistance != b.pHashDistance)
                 return a.pHashDistance < b.pHashDistance;
 
@@ -2514,9 +2469,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
                 return a.pix < b.pix;
 
             /*
-             * ORB 匹配率**越大越相似**,所以要降序。
-             * 这里原来是 `<`(升序),等于把"最不相似的排最前" —— 与"按相似度排序"
-             * 的语义正好相反,是个实实在在的排序 bug(2026-10-26 修正)。
+             * ORB The larger the matching rate, the more similar they are, so they are arranged in descending order.
              */
             if (a.orbMatchRatio != b.orbMatchRatio)
                 return a.orbMatchRatio > b.orbMatchRatio;
@@ -2537,21 +2490,21 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
 
     std::sort(entries.begin(), entries.end(), cmp);
 
-    // 按快照排好的顺序写回。m_pairs 只在这里被搬运一次,不再边比较边读。
+    // Write back in the order in which the snapshots are sorted. m_pairs is only moved once here and is no longer read while comparing.
     for (int i = 0; i < (int)entries.size(); ++i)
         m_pairs[startIndex + i] = entries[i].p;
 
     /*
-     * 记下 old -> new 的置换(只有被排序的那一段会变)。
+     * Note the substitution of old -> new (only the sorted section will change).
      *
-     * 重排本身不会算错 pixel diff(任务是按 shared_ptr 派发、结果写回 pair 对象),
-     * 但下面这些"按 pair 下标记账"的 UI 副表会全部指向别的对:
-     *   · m_displayCacheIndex   —— 显示图缓存的下标集合
-     *   · m_displayPrefetchInFlight —— 正在后台生成的显示图
-     *   · m_pendingDisplayIndex —— "正在等哪一对上屏"
-     *   · m_displayLoadFailedIndices —— 加载失败过的下标
-     * 不跟着搬的话,重排后当前这一对会被当成"没缓存"而重新解码一次
-     * (大图 1 秒),pruneDisplayCache 还会把窗口里那对的图清掉。
+     * The rearrangement itself will not be miscalculated pixel diff (the task is dispatched according to shared_ptr, and the result is written back to the pair object),
+     * But the following UI sub-tables "marked by pair" will all point to other pairs:
+     * · m_displayCacheIndex - Display the subscript collection of the graph cache
+     * · m_displayPrefetchInFlight - Display image being generated in the background
+     * · m_pendingDisplayIndex —— "Which pair are you waiting for to appear on the screen?"
+     * · m_displayLoadFailedIndices - subscript that failed to load
+     * If you don't move it accordingly, the current pair will be regarded as "not cached" after rearrangement and will be decoded again.
+     * (1 second for large image), pruneDisplayCache will also clear the pair of images in the window.
      */
     std::vector<int> newIndexByOld(n, -1);
     for (int i = 0; i < (int)entries.size(); ++i)
@@ -2560,10 +2513,10 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     auto remapPairIndex = [&](int oldIdx) -> int {
         if (oldIdx < 0 || oldIdx >= n) return oldIdx;
         const int ni = newIndexByOld[oldIdx];
-        return ni >= 0 ? ni : oldIdx;    // -1 = 没被重排(在 startIndex 之前),位置不变
+        return ni >= 0 ? ni : oldIdx;    // -1 = Not rearranged (before startIndex), the position remains unchanged
     };
 
-    // 整表重排后把"当前这一对"跟回去(仍持 currentIndexMutex,同步改是安全的)
+    // After rearranging the entire table, follow the "current pair" back (still holding currentIndexMutex, it is safe to change it simultaneously)
     if (curPair) {
         for (int i = 0; i < n; ++i) {
             if (m_pairs[i] == curPair) {
@@ -2573,7 +2526,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         }
     }
 
-    // 按 pair 下标记账的 UI 副表:整体搬过去(不是清空,所以不会重复解码)
+    // Press pair to mark the UI sub-table of the account: move it over as a whole (not clear it, so it will not be decoded repeatedly)
     {
         std::lock_guard<std::mutex> lkCache(m_displayCacheMutex);
         if (!m_displayCacheIndex.isEmpty()) {
@@ -2586,17 +2539,17 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
             m_displayCacheIndex = remapped;
         }
         /*
-         * 正在飞的任务不能按 old->new 重映射。
+         * The flying task cannot be remapped according to old->new.
          *
-         * 任务体里捕获的是【派发时的下标】,结束 guard 也是按那个下标 remove。
-         * 如果这里把集合里的 6 改成 3,任务结束时 remove(6) 什么也没删,
-         * 3 就永远留在集合里 —— 这一对之后的每次预取都被"已经在飞"挡掉,
-         * 没有缓存、没有失败日志、8 秒超时后也不会再有人重试。
-         * 2026-11-11 现场抓到的 m_displayPrefetchInFlight={3}、displayPairReady=0
-         * 就是这个状态。
+         * What is captured in the task body is [the subscript when dispatched]. To end guard, press the subscript remove.
+         * If 6 in the set is changed to 3, nothing will be deleted from remove(6) at the end of the task.
+         * 3 stays in the set forever - every prefetch after this pair is blocked by "already flying",
+         * There is no cache, no failure logs, and no retries after the 8 second timeout.
+         * m_displayPrefetchInFlight={3}, displayPairReady=0 caught at the scene
+         * This is the state.
          *
-         * 直接清空:旧任务的下标已经没意义,让它自然退出;
-         * 后续 displayPairByIndex 会按新下标重新派发(最多多解码一次)。
+         * Clear directly: the subscript of the old task is meaningless, let it exit naturally;
+         * Subsequently, displayPairByIndex will be redistributed according to the new subscript (decoded at most once).
          */
         m_displayPrefetchInFlight.clear();
     }
@@ -2610,21 +2563,16 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     }
 
     /*
-     * 窗口也要按【新】下标去取。
-     * 以前这里沿用排序前的 viewIndex —— 排序后同一个下标已经是别的对了,
-     * 于是"排序后窗口"圈到的是别人家的邻居:该预取的没预取,当前对的图反而
-     * 可能被 pruneDisplayCache 当成"窗口外"清掉。
+     * The window after sorting must also be retrieved according to the new subscript: if the viewIndex before sorting is used, the same subscript has been
+     * If it is another pair, the window will circle the wrong neighbor, the prefetched one is not prefetched, and the image of the current pair may also be
+     * pruneDisplayCache is cleared as outside the window.
      */
     const int afterViewIndex = remapPairIndex(viewIndex);
 
-    qDebug() << "void ImageDeduplicateWindow::sortPairsFromIndex: pair 排序完毕,当前epoch:" << epoch;
-
-    if (epoch != m_dataEpoch.load()) {
-        qDebug() << "[ImageDeduplicateWindow::sortPairsFromIndex]: epoch changed after sort, abort cache sync";
+    if (epoch != m_dataEpoch.load())
         return;
-    }
 
-    // 排序后：重新计算当前窗口里的 pair 和 file(用重映射后的下标)
+    // After sorting: Recalculate pair and file in the current window (using the remapped subscripts)
     std::unordered_set<int> afterPairs = collectPrefetchPairSet(afterViewIndex);
     std::unordered_set<int> afterFiles = collectNeededFilesFromPairs(
         std::vector<int>(afterPairs.begin(), afterPairs.end())
@@ -2638,7 +2586,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         }
     }
 
-    // 1) 新进入窗口的 pair：请求 pixel diff 计算
+    // 1) pair of the newly entered window: Request pixel diff calculation
     for (int pairIdx : afterPairs) {
         if (beforePairs.find(pairIdx) != beforePairs.end()) continue;
         if (pairIdx < 0 || pairIdx >= n) continue;
@@ -2654,7 +2602,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
         requestComputePixelForPair(p,epoch);
     }
 
-    // 3) 新增/移出的文件缓存：按差集加载/释放
+    // 3) Newly added/removed file cache: load/release by difference set
     {
         std::lock_guard<std::mutex> lk_c(cacheMutex);
 
@@ -2683,7 +2631,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
     }
 }
 
-/* SHA256 是否真的算过(全 0 = 这次没算,不能用来判断"内容相同") */
+/* Whether SHA256 has really been counted (all 0 = not counted this time, cannot be used to judge "the same content") */
 static bool shaIsNonZero(const FileEntry &fe)
 {
     static const char zero[32]{};
@@ -2706,7 +2654,6 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         if (fe.size.width() == 0 || fe.size.height() == 0) {
             cv::Mat img = dedup::readImageBGR(dedup::readDataFromPath(fe.currentPath));
             if (!img.empty()) fe.size = QSize(img.cols, img.rows);
-            qDebug()<<"[ImageDeduplicateWindow::buildPairsFromFiles]:picture do not have size";
         }
     }
 
@@ -2716,45 +2663,45 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         treeP.insert(m_files[i].pHash, i);
         treeD.insert(m_files[i].dHash, i);
     }
-    // 参数（可调）
-    const int SAMPLE_DESCRIPTORS_PER_IMAGE = 200; // 精确索引每张图采样的描述子数
-    const int MAX_BUCKET_BYTES = 8; // 精确索引用描述子前8字节
-    const int TOPK_CANDIDATES = 30; // 对每张图取 top K 候选进行精比对
+    // Parameters (adjustable)
+    const int SAMPLE_DESCRIPTORS_PER_IMAGE = 200; // Accurately index the number of descriptors sampled in each image
+    const int MAX_BUCKET_BYTES = 8; // Precise index uses the first 8 bytes of the descriptor
+    const int TOPK_CANDIDATES = 30; // For each picture, top K candidates are selected for precise comparison.
 
     /*
-     * ===== 描述子倒排索引 =====
+     * ===== Descriptor inverted index =====
      *
-     * 老实现只有"前 8 字节精确哈希"一张表。它对【同一像素网格、同一尺度】的重复有效
-     * —— 实测"纯裁切 60% 面积"的照片和原图有 49 条描述子前缀完全相同(ORB 描述子在
-     * 同一尺度下逐位相同),这就是"高度裁切的原图能被认出来"的原因。
+     * The old implementation only had a table of "precise hashing of the first 8 bytes". It is valid for repetitions of [same pixel grid, same scale]
+     * ——The actual measured "pure cropping 60% area" photo and the original image have 49 descriptor prefixes that are exactly the same (ORB descriptor in
+     * bit-by-bit identical at the same scale), which is why "the highly cropped original image can be recognized".
      *
-     * 但它对"换过分辨率 / 被旋转过"的版本失效:同一张图裁切+缩放+转3° 之后只剩 2 条
-     * 命中;而用户那两对(分辨率不同 + 轻微旋转)是 0 条 —— 一条候选都进不来,
-     * 后面那套 ORB 精比根本没机会跑。另外这些命中是"全有全无",一旦按
-     * 1/4 采样(step = rows/200)就很容易一个都采不到。
+     * But it does not work for the "resolution changed/rotated" version: after the same picture is cropped + scaled + rotated 3°, only 2 images remain.
+     * hits; and the user's two pairs (different resolutions + slight rotation) are 0 - not a single candidate can come in,
+     * The latter set of ORB Jingbi has no chance of running. Additionally these hits are "all or nothing", once pressed
+     * With 1/4 sampling (step = rows/200), it is easy to sample none.
      *
-     * 所以补 4 张 32 位位带表:描述子按 8 字节一段切成 4 段,每段单独入一张表。
-     * 只要某一段的 32 位恰好没被翻转(位翻转是散开的,单段全中概率约 3%~7%),
-     * 这一对就能拿到票。票数只用来"决定谁值得精比",判重永远由几何校验定,
-     * 所以这里的误报只花时间、不影响正确性。
+     * Therefore, four 32-bit bitband tables are added: the descriptor is divided into 4 segments according to 8 bytes, and each segment is entered into a separate table.
+     * As long as the 32 bits of a certain segment happen to not be flipped (the bit flips are scattered, the probability of all hits in a single segment is about 3%~7%),
+     * This pair will get the tickets. The number of votes is only used to "determine who deserves to be compared", and the weight is always determined by geometric calibration.
+     * So the false positives here only take time and do not affect the accuracy.
      *
-     * 表 0 = 精确前缀(高精度,同尺度裁切靠它);表 1..4 = 位带(容忍旋转/换分辨率)。
-     * 用"排好序的扁平数组"而不是 unordered_map:35000 张图约 3500 万条,
-     * map 每个节点几十字节会把内存吃到 GB 级,扁平数组一条只要 8 字节。
-     * 布局:高 40 位是 key32,低 24 位是图片下标(所以图片数上限 1677 万)。
+     * Table 0 = Accurate prefix (high precision, same-scale cropping depends on it); Table 1..4 = Bitband (tolerant of rotation/resolution).
+     * Use "sorted flat array" instead of unordered_map:35000. There are about 35 million pictures,
+     * map A few dozen bytes per node will consume memory to GB level, and a flat array only takes 8 bytes.
+     * Layout: The high 40 bits are key32, and the low 24 bits are the image subscripts (so the upper limit of the number of images is 16.77 million).
      */
     constexpr int kBandTables = 4;
-    /* 每段 32 位(4 字节),段间步长 8 字节:取 0/8/16/24 起头,刚好盖住全部 32 字节 */
+    /* Each segment is 32 bits (4 bytes), and the step between segments is 8 bytes: starting with 0/8/16/24, just covering all 32 bytes */
     constexpr int kBandStride = 8;
     const int kTableCount = 1 + kBandTables;
     /*
-     * 索引条目预算。位带表默认【全量索引】而不是跨步采样:
-     * 实测草稿/成品那一对全量 800 条能拿 63 票,按 1/4 跨步采样会掉到 0 票
-     * (匹配上的描述子在行号上挨得近,跨步采样有大概率一条都采不到)。
-     * 35000 张图 ≈ 3400 条/图 × 8 字节 ≈ 900MB,所以给一个预算上限,
-     * 超过时按比例减少位带采样数,保证不会把内存吃光。
+     * Index entry budget. The bitband table defaults to [full index] instead of stride sampling:
+     * The actual draft/finished product pair can get 63 votes for a total of 800 items. If you press 1/4 step sampling, it will drop to 0 votes.
+     * (The matching descriptors are close to each other in row numbers, and there is a high probability that none of them will be sampled during stride sampling).
+     * 35000 pictures ≈ 3400 pictures/picture × 8 bytes ≈ 900MB, so give a budget upper limit,
+     * When exceeded, the number of bitband samples will be reduced proportionally to ensure that the memory will not be eaten up.
      */
-    const qint64 kIndexEntryBudget = 64000000;   // 约 510MB
+    const qint64 kIndexEntryBudget = 64000000;   // About 510MB
 
     int bandSample = dedup::kOrbFeatureCount;
     if (qint64(nFiles) * (qint64(SAMPLE_DESCRIPTORS_PER_IMAGE) + qint64(bandSample) * kBandTables)
@@ -2768,15 +2715,15 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     auto packKey = [](quint32 key, int img) -> quint64 {
         return (quint64(key) << 24) | (quint64(img) & kIdxMask);
     };
-    /* 描述子里第 byteOffset 字节起的 4 字节,当成 32 位无符号数 */
+    /* The 4 bytes starting from the byteOffset byte in the descriptor are regarded as 32-bit unsigned numbers. */
     auto bandKey = [](const cv::Mat &row, int byteOffset) -> quint32 {
         const uchar *p = row.ptr<uchar>(0) + byteOffset;
         return (quint32(p[0]) << 24) | (quint32(p[1]) << 16)
              | (quint32(p[2]) << 8)  |  quint32(p[3]);
     };
 
-    /* 注意:不能写成 indexTables(size_t(kTableCount)) —— 那是最经典的 vexing parse,
-     * 编译器会把它当成"声明一个名叫 indexTables 的函数",后面所有下标全部报错。 */
+    /* Note: It cannot be written as indexTables(size_t(kTableCount)) - that is the most classic vexing parse,
+     * The compiler will treat it as "declaring a function named indexTables", and all subsequent subscripts will report errors. */
     std::vector<std::vector<quint64>> indexTables;
     indexTables.resize(size_t(kTableCount));
     if (nFiles < (1 << 24)) {
@@ -2804,24 +2751,24 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     }
 
     /*
-     * ============================ 候选对 ============================
+     * ============================ Candidate pairs ============================
      *
-     * 老实现:对每张图的每个描述子做一次 lower_bound(表 0 取 200 个、4 张位带表
-     * 各取 800 个),也就是每张图 3400 次二分查找;每次都是 log2(几百万) 次
-     * 随机访存。实测 200 张图 = 350ms(约 1.8ms/图),3 万张接近 1 分钟 ——
-     * 而且全程在 UI 线程上、握着 m_mutex 排他锁。
+     * Old implementation: do lower_bound once for each descriptor of each picture (200, 4 bitband tables are taken from table 0
+     * Take 800 each), that is, 3400 binary searches for each picture; each time is log2 (several million) times
+     * Random access. Actual measurement of 200 pictures = 350ms (about 1.8ms/ pictures), 30,000 pictures is close to 1 minute——
+     * And the whole process is on the UI thread, holding the m_mutex exclusive lock.
      *
-     * 但"哪两张图共享描述子"本身就是一个自连接:5 张表都排好序之后,线性扫一遍,
-     * 同一个 key 下的图片两两投一票即可。复杂度从
-     *      O(图数 × 描述子数 × 表数 × log(条目数))
-     * 降到
-     *      O(条目数) + O(票数)
-     * 而且和查询顺序无关,不需要每张图再维护一个 hitCount 哈希表。
+     * But "Which two pictures share descriptors" itself is a self-join: after the five tables are sorted, scan them linearly.
+     * Just vote for two pictures under the same key. Complexity ranges from
+     * O(number of pictures × number of descriptors × number of tables × log(number of entries))
+     * down to
+     * O(number of entries) + O(number of votes)
+     * And it has nothing to do with the query order, so there is no need to maintain a hitCount hash table for each picture.
      *
-     * 票数口径与老实现差一个固定倍数(老实现 A->B、B->A 各查一次,同一对描述子
-     * 会被计两次),top-K 的排序结果不变。
+     * The difference between the number of votes and the old implementation is a fixed multiple (the old implementation A->B, B->A is checked once for the same pair of descriptors
+     * will be counted twice), the sorting result of top-K remains unchanged.
      */
-    constexpr quint64 kPairKeyMask = 0xFFFFFFu;   // 低 24 位放图片下标(与 packKey 一致)
+    constexpr quint64 kPairKeyMask = 0xFFFFFFu;   // The lower 24 bits contain the image subscript (consistent with packKey)
     std::unordered_map<quint64, int> pairVotes;
     pairVotes.reserve(size_t(nFiles) * 4);
 
@@ -2833,7 +2780,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
             size_t j = i + 1;
             while (j < m && (table[j] >> 24) == key) ++j;
             if (j - i >= 2) {
-                /* 组内条目按 (key, 图片下标) 排序,所以下标天然升序 -> a < b */
+                /* The items in the group are sorted by (key, picture subscript), so the subscripts are naturally in ascending order -> a < b */
                 for (size_t x = i; x < j; ++x) {
                     const int a = int(table[x] & kPairKeyMask);
                     for (size_t y = x + 1; y < j; ++y) {
@@ -2847,7 +2794,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         }
     }
 
-    /* 把票表拆到"每张图一份",顺便按票数取 top-K(BK 树给的那几个另外加) */
+    /* Split the ticket list into "one copy for each picture" and take top-K according to the number of votes (BK plus the ones given by the tree) */
     std::vector<std::vector<std::pair<int, int>>> partnersOf;
     partnersOf.resize(size_t(nFiles));
     for (const auto &kv : pairVotes) {
@@ -2860,11 +2807,11 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     pairVotes.rehash(0);
 
     /*
-     * 候选对容器。
+     * Candidate pair container.
      *
-     * orb 在下面**并行**算:ORB 几何校验是这一步最贵的操作
-     * (800x800 双向 kNN + RANSAC,实测 Debug 构建下单对 5~20ms),
-     * 而候选对的量级是"文件数 × 30"—— 几万对串行就是几分钟。
+     * orb is calculated **in parallel** below: ORB The geometric check is the most expensive operation in this step
+     * (800x800 bidirectional kNN + RANSAC, actual measurement Debug builds order pair 5~20ms),
+     * The magnitude of candidate pairs is "number of files × 30" - tens of thousands of pairs take a few minutes to serialize.
      */
     struct CandPair {
         int a = -1, b = -1;
@@ -2883,22 +2830,22 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         const int a = std::min(ia, ib), b = std::max(ia, ib);
 
         /*
-         * ===== clear file 的 A/B 组:只跨组比较 =====
-         * A = 压缩包解压内容,B = 散图。同一个组内(包括多个压缩包解压出的
-         * 多个根目录之间)一律不建对 —— 那些图本来就是同一个作品的不同部分,
-         * 互相"去重"没有意义,只会把列表塞满。
+         * ===== clear file of A/B group: only compare across groups =====
+         * A = Decompressed content of compressed package, B = Scattered image. Within the same group (including those extracted from multiple compressed packages)
+         * There will be no alignment between multiple root directories - those pictures are originally different parts of the same work.
+         * There is no point in "removing duplicates" from each other, it will only fill up the list.
          */
         if (m_files[a].compareSide >= 0 && m_files[a].compareSide == m_files[b].compareSide)
             return;
 
         /*
-         * ===== 内部去重规则(现在是每个输入目录各自的 internal 模式)=====
-         * 同一个输入目录内的两个文件:
-         *   None(0)          -> 不比较(目录之间仍然照常比较);
-         *   AcrossTopDirs(1) -> 只有落在【不同顶层子目录】里才比较
-         *                       (半勾选:各顶层子目录之间互相去重,单个子目录内部不去重);
-         *   All(2)           -> 全都比较。
-         * internalMode 在扫描时按目录的 cb_internal_x 填进 FileEntry。
+         * ===== Internal deduplication rules (now internal mode per input directory) =====
+         * Two files in the same input directory:
+         * None(0) -> No comparison (directories are still compared as usual);
+         * AcrossTopDirs(1) -> Compare only if they fall in [different top-level subdirectories]
+         * (Half-checked: deduplication between top-level subdirectories and no deduplication within a single subdirectory);
+         * All(2) -> Compare them all.
+         * internalMode When scanning, fill in FileEntry according to cb_internal_x in the directory.
          */
         if (m_files[a].rootInputFolder == m_files[b].rootInputFolder) {
             const int mode = m_files[a].internalMode;
@@ -2915,7 +2862,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         }
 
         const uint64_t key = ((uint64_t)a << 32) | uint64_t(b);
-        if (!seenPairs.insert(key).second) return;   // 已经被别的图带上来了
+        if (!seenPairs.insert(key).second) return;   // It has been brought up by another picture
 
         CandPair c;
         c.a = a;
@@ -2929,22 +2876,22 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     };
 
     for (int i = 0; i < nFiles; ++i) {
-        /* 1) pHash / dHash 的 BK 树邻居(这些对**已经定案**,ORB 只用来填显示值) */
+        /* 1) BK tree neighbor of pHash / dHash (these pairs have been finalized, ORB is only used to fill in the display value) */
         std::vector<int> candidatesP, candidatesD;
         treeP.query(m_files[i].pHash, m_pHashThreshold, candidatesP);
         treeD.query(m_files[i].dHash, m_dHashThreshold, candidatesD);
         for (int c : candidatesP) considerPair(i, c, 0);
         for (int c : candidatesD) considerPair(i, c, 0);
 
-        /* 2) 描述子倒排索引的 top-K(按票数) */
+        /* 2) top-K describing the sub-inverted index (by number of votes) */
         auto &partners = partnersOf[size_t(i)];
         if (partners.empty()) continue;
         if (int(partners.size()) > TOPK_CANDIDATES) {
             std::partial_sort(partners.begin(), partners.begin() + TOPK_CANDIDATES,
                               partners.end(),
                               [](const std::pair<int,int> &x, const std::pair<int,int> &y) {
-                                  if (x.first != y.first) return x.first > y.first;  // 票多的优先
-                                  return x.second < y.second;                       // 票同按下标,保证可复现
+                                  if (x.first != y.first) return x.first > y.first;  // Those with more votes are given priority
+                                  return x.second < y.second;                       // Press the bid for the same ticket, guaranteed to be reproducible
                               });
             partners.resize(size_t(TOPK_CANDIDATES));
         } else {
@@ -2959,12 +2906,12 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     partnersOf.clear();
     partnersOf.shrink_to_fit();
 
-    /* 候选对总数(建对日志里报出来,方便判断"卡"是候选太多还是单对太慢) */
+    /* The total number of candidate pairs (reported in the pair creation log to facilitate the judgment whether the "stuck" is due to too many candidates or a single pair is too slow) */
     const int candTotal = int(cands.size());
 
-    /* ===== ORB 几何校验(并行) ===== */
-    int orbCompareCount = 0;      // 真正跑了 kNN + RANSAC 的次数
-    int orbCacheReuse = 0;        // 复用目录级判定结果的次数
+    /* ===== ORB Geometry Verification (Parallel) ===== */
+    int orbCompareCount = 0;      // The number of times kNN + RANSAC was actually run
+    int orbCacheReuse = 0;        // Number of times to reuse directory-level judgment results
     int orbSkippedByGeometry = 0;
     int orbOnlyHits = 0;
     qint64 orbCompareMs = 0;
@@ -2984,23 +2931,23 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
             dedup::OrbVerifyResult orbRes;
             if (!m_files[c.a].orbDescriptors.empty() && !m_files[c.b].orbDescriptors.empty()) {
                 /*
-                 * ORB 精比对所有候选都跑。
+                 * ORB fine comparison is run on all candidates.
                  *
-                 * 原始尺寸/长宽比、pHash/dHash 只能作为低成本证据,不能反过来
-                 * 否决 ORB:大图裁切/重编码后的同图,原始面积比和 pHash 距离
-                 * 都可能很差,但特征已经统一缩到长边 1024,几何校验照样成立。
-                 * 尺度合理性由 verifyOrbPair 自己的 scale 校验负责。
+                 * Original size/aspect ratio, pHash/dHash can only be used as evidence of low cost, not the other way around
+                 * Rejected ORB: The same picture after cropping/recoding the large picture, the original area ratio and the distance of pHash
+                 * They may all be poor, but the features have been uniformly shrunk to the long side 1024, and the geometric check still holds.
+                 * Scale plausibility is taken care of by verifyOrbPair's own scale checksum.
                  *
-                 * 特征点太少(纯色/极简图)时匹配率没有统计意义:
-                 * 十几个点也可能"全配上"给出很高的比率,那是噪声不是证据。
+                 * When there are too few feature points (solid color/minimalist image), the matching rate has no statistical significance:
+                 * A dozen or so points may give a very high ratio "fully matched", but that is noise and not evidence.
                  */
                 const bool enoughKeypoints = (m_files[c.a].orbDescriptors.rows >= 20
                                               && m_files[c.b].orbDescriptors.rows >= 20);
                 if (enoughKeypoints) {
                     /*
-                     * 半选模式:目录级合集判定刚对同一对图跑过一遍 ORB,
-                     * 结果在 m_orbVerifyCache 里(只读并发访问,写入只发生在
-                     * analyzeInternalFolders 的单线程阶段)。
+                     * Half-selection mode: Directory-level collection judgment has just been run on the same pair of pictures ORB,
+                     * The result is in m_orbVerifyCache (only read concurrent access, writing only occurs in
+                     * Single-threaded phase of analyzeInternalFolders).
                      */
                     const quint64 ck = (quint64(std::min(c.a, c.b)) << 32)
                                        | quint64(std::max(c.a, c.b));
@@ -3024,15 +2971,15 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
 
         if (!cands.empty()) {
             /*
-             * 线程数:UI 线程此刻在等这一炉算完,所以可以吃到全核;但仍然留一个核
-             * 给事件循环/其它后台池,并且上限 8 —— 再多没有收益(内存带宽先饱和)。
+             * Number of threads: UI The thread is currently waiting for this batch to be completed, so it can eat all cores; but one core is still left
+             * Give it to the event loop/other background pools, and the upper limit is 8 - there is no benefit any more (the memory bandwidth will be saturated first).
              */
             const unsigned hc = std::thread::hardware_concurrency();
             const int want = std::clamp(int(hc ? hc : 4u) - 1, 1, 8);
             const int threads = std::min<int>(want, int(cands.size()));
 
             QElapsedTimer phaseT;
-            phaseT.start();   // 默认构造的 QElapsedTimer 是"无效"的,不 start 就会拿到垃圾值
+            phaseT.start();   // The default constructed QElapsedTimer is "invalid", otherwise start will get garbage value
             if (threads <= 1) {
                 for (size_t k = 0; k < cands.size(); ++k) runOne(k);
             } else {
@@ -3062,7 +3009,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         }
     }
 
-    /* ===== 用 ORB 结果定案 ===== */
+    /* ===== Use ORB to finalize the result ===== */
     for (const CandPair &c : cands) {
         const int a = c.a, b = c.b;
         const dedup::OrbVerifyResult &orbRes = c.orb;
@@ -3070,28 +3017,28 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         // decide duplicate if ANY criterion satisfied (pHash OR dHash OR ORB)
         const bool orb_ok = orbRes.matched;
         if (orb_ok && !c.phashOk && !c.dhashOk)
-            ++orbOnlyHits;    // 只有 ORB 能认出来的对(裁剪/加边框),用它判断预筛是否伤召回
+            ++orbOnlyHits;    // Only the pairs that ORB can recognize (crop/add borders), use it to determine whether pre-screening hurts recall
 
         if (!(c.phashOk || c.dhashOk || orb_ok))
             continue;
 
         /*
-         * 完全重复(字节相同)不建图片对:这种对没有"选哪张"的问题,
-         * 扫描完由 autoMoveExactDuplicates() 按合集方向直接移入 duplicate。
+         * Complete duplication (same bytes) does not create a picture pair: there is no "which picture to choose" problem for this kind of pair.
+         * After scanning, autoMoveExactDuplicates() directly moves it into duplicate according to the collection direction.
          *
-         * SHA256 全 0 表示"这次没算"(没勾 cache),不能当成内容相同。
+         * SHA256 All 0 means "not counted this time" (unchecked cache), which cannot be regarded as the same content.
          *
-         * 只在"立即执行"的普通/半选去重里这么做:
-         * 导入整理(Deferred)的完全重复由它自己的二进制阶段处理,
-         * 那里还需要这些对留在列表里参与计划生成。
+         * Only do this in "execute immediately" normal/semi-selected deduplication:
+         * The complete duplication of the import grooming (Deferred) is handled by its own binary stage,
+         * There is still a need for these pairs to remain in the list to participate in plan generation.
          */
         const bool immediateMode =
             (m_fileOpMode == FileOpMode::Immediate) && !m_importSessionActive;
         if (immediateMode && shaIsNonZero(m_files[a])
             && m_files[a].sameContentAs(m_files[b])) {
             /*
-             * 只有"目录方向已经确定"的完全重复才跳过建对、直接搬走。
-             * 没有合集关系时,留哪一份是用户的事 —— 正常建对进列表。
+             * Only complete duplicates of "directory direction has been determined" will be skipped and moved directly.
+             * When there is no collection relationship, it is up to the user which one to keep - build the list normally.
              */
             if (!folderKeepDirFor(a, b).isEmpty()) {
                 m_exactDupCandidates.append(qMakePair(a, b));
@@ -3103,9 +3050,9 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         pi->idxA = a;
         pi->idxB = b;
         /*
-         * clear file:A(压缩包里的那张)永远放左边。
-         * 用户在这里的固定预期是"左边是压缩包内容、右边是散图",
-         * 删的几乎总是右边;A/B 随机摆会让 remove 按错边。
+         * clear file:A (the one in the compressed package) is always placed on the left.
+         * The user's fixed expectation here is "the contents of the compressed package are on the left and the scatter image is on the right."
+         * Deletions are almost always on the right side; random placement of A/B will cause remove to press the wrong side.
          */
         if (m_zipCompareMode && m_files[pi->idxA].compareSide != 0)
             std::swap(pi->idxA, pi->idxB);
@@ -3117,10 +3064,10 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     }
 
     /*
-     * ===== 单张相似图片对的 A/B 摆位(提示词 §6)=====
-     * 只决定"这一对里谁放 A 位",不是给图片对列表排序,也不产生任何 remove。
-     *   优先合集关系(合集侧放 A);否则按
-     *   压缩质量估计 > 文件大小 > 像素数 > 路径深度 > 所属顶层目录递归图片数。
+     * ===== A/B placement of a single similar picture pair (prompt word §6)=====
+     * It only determines "who puts the A bit in this pair", it does not sort the picture pair list, and it does not generate any remove.
+     * Prioritize the collection relationship (the collection is placed on the side A); otherwise press
+     * Compression quality estimate > File size > Number of pixels > Path depth > Number of recursive images in the top-level directory it belongs to.
      */
     {
         bool folderMode = false;
@@ -3133,12 +3080,12 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
 
         if (folderMode) {
             /*
-             * ===== 目录级质量优先级(半选 cb_internal_x 的动态优先级)=====
-             * 按"重复对"给每个顶层目录累计胜负:
-             *   每对里质量高的 +1;质量相同比文件大小;再相同比像素数。
-             * 结果写进 m_dirScore,由 preferFileAsA() 统一使用 ——
-             * 摆位和"完全重复移哪一侧"必须是同一套判断,否则列表里看到 A 在左、
-             * 实际却把 A 移走了。
+             * ===== Directory-level quality priority (half-selected dynamic priority of cb_internal_x)======
+             * Press "Repeat Pair" to accumulate wins and losses for each top-level directory:
+             * +1 for each pair with higher quality; same quality vs. file size; same vs. pixel count.
+             * The result is written into m_dirScore and used uniformly by preferFileAsA() ——
+             * The positioning and "which side to completely repeat" must be the same set of judgments, otherwise A will be seen in the list on the left and
+             * In fact, A was removed.
              */
             m_dirScore.clear();
             for (const auto &pi : std::as_const(m_pairs)) {
@@ -3170,7 +3117,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                 QStringList parts;
                 for (auto it = m_dirScore.constBegin(); it != m_dirScore.constEnd(); ++it)
                     parts << QStringLiteral("%1=%2").arg(QFileInfo(it.key()).fileName()).arg(it.value());
-                logLine(QStringLiteral("[%1] 目录质量评分(按重复对): %2")
+                logLine(QStringLiteral("[%1] Directory quality score (by duplicate pairs): %2")
                             .arg(nowStr(), parts.join(QStringLiteral(", "))));
             }
 
@@ -3197,21 +3144,21 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                 }
             }
             if (swapped)
-                logLine(QStringLiteral("[%1] 图片对摆位: %2 对按质量/合集方向调整 A/B")
+                logLine(QStringLiteral("[%1] Image pair placement: %2 Pair adjustment according to quality/collection direction A/B")
                             .arg(nowStr()).arg(swapped));
         }
     }
 
     /*
-     * 扫描阶段的初始排序(第二次排序在 pix diff 算完之后,见 sortPairsFromIndex)。
+     * Initial sorting in the scanning phase (the second sorting is after pix diff is calculated, see sortPairsFromIndex).
      *
-     * 半选 internal:第一键是"目录对",让同一对目录之间的相似图连成一片;
-     *               此时 pix diff 还没算,组内只能按 pHash/dHash/ORB 这类已有指标排。
-     * 普通模式    :按 A 侧文件下标(= 扫描顺序 ≈ 路径序),目的是让 pix diff
-     *               的缓存命中率更高(相邻 pair 复用同一批已解码文件)。
+     * Half-select internal: The first button is "directory pair", which allows similar pictures between the same pair of directories to be connected together;
+     * At this time, pix diff has not been counted yet. The group can only be ranked according to existing indicators such as pHash/dHash/ORB.
+     * Normal mode: press A side file subscript (= scan order ≈ path order), the purpose is to make pix diff
+     * The cache hit rate is higher (adjacent pair reuses the same batch of decoded files).
      */
     const bool folderModeForSort = isFolderCompareMode();
-    /* 半选模式:组间顺序按"子集侧被解释的充分程度"打分(见 foldergroup.h) */
+    /* Semi-selected mode: The order between groups is scored according to the "adequacy of the explanation of the subset side" (see foldergroup.h) */
     QHash<QString, qint64> groupRankForSort;
     if (folderModeForSort) {
         const auto stats = folderGroupStats();
@@ -3224,9 +3171,9 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                         const std::shared_ptr<PairInfo>& pb) -> bool
     {
         /*
-         * clear file:A 侧的解压根目录是第一键(同一次解压出来的图连成一片),
-         * 组内按 pHash / ORB / dHash 排(pix 还没算)。
-         * 此时 folderModeForSort 一定是 false —— 两种模式互斥。
+         * The decompression root directory on the clear file:A side is the first key (the pictures decompressed at the same time are connected together),
+         * The group is arranged according to pHash / ORB / dHash (pix has not been counted yet).
+         * At this time, folderModeForSort must be false - the two modes are mutually exclusive.
          */
         if (m_zipCompareMode) {
             auto rootOf = [this](const std::shared_ptr<PairInfo> &p) -> QString {
@@ -3258,8 +3205,8 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                 return ka < kb;
             }
 
-            // 组内按已有指标排序:pHah(小=更像) -> ORB(大=更像) -> dHash(小=更像)
-            // 注意:pix diff 此刻还没算,不要在这里读它(全都是默认值 1.0,没有意义)。
+            // Sort by existing indicators within the group: pHah (small = more like) -> ORB (large = more like) -> dHash (small = more like)
+            // Note: pix diff doesn't count at the moment, don't read it here (all default values are 1.0, meaningless).
             if (pa->pHashDistance != pb->pHashDistance)
                 return pa->pHashDistance < pb->pHashDistance;
             if (pa->orbMatchRatio != pb->orbMatchRatio)
@@ -3277,11 +3224,11 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
         int idxbB = pb->idxB;
         if (idxaB != idxbB)
             return idxaB < idxbB;
-        return false;   // 完全等价:必须给返回值,否则 std::sort 的比较器是 UB
+        return false;   // Exactly equivalent: the return value must be given, otherwise the comparator of std::sort is UB
     };
     std::sort(m_pairs.begin(), m_pairs.end(), cmpFilePath);
     if (folderModeForSort)
-        logLine(QStringLiteral("[%1] 图片对排序: 按目录对分组(%2 组)")
+        logLine(QStringLiteral("[%1] Picture pair sorting: Group by directory pair (%2 group)")
                     .arg(nowStr())
                     .arg([this]() {
                         QSet<QString> keys;
@@ -3292,28 +3239,18 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                         return keys.size();
                     }()));
     /*
-     * 建对阶段的工作量:卡顿时不用再猜。
-     * orb 精比次数 × 平均耗时就是"扫完之后卡住"的大头;
-     * "几何预筛跳过"和"ORB 独占命中"用来判断这道预筛有没有伤召回
-     * (独占命中 = pHash/dHash 都不接近、只有 ORB 判出来的对)。
+     * Workload during the alignment phase: no more guessing when things get stuck.
+     * orb The number of precise ratios × the average time consuming is the big part of "getting stuck after scanning";
+     * "Geometric pre-screening skip" and "ORB exclusive hit" are used to determine whether this pre-screening has any damage recall
+     * (Exclusive hits = pHash/dHash are not close, only ORB is right).
      */
-    logLine(QStringLiteral("[%1] 建对: %2 个文件 -> %3 对相似图片(完全重复候选 %4 对);"
-                           "候选对 %5 个,ORB 精比 %6 次 + 复用 %7 次(阶段耗时 %8ms,并行),"
-                           "几何预筛跳过 %9 次,ORB 独占命中 %10 对")
+    logLine(QStringLiteral("[%1] Create pairs: %2 files -> %3 pairs of similar pictures (completely duplicate candidate %4 pairs);"
+                           "Candidate pairs %5, ORB is more accurate than %6 times + multiplexed %7 times (stage time consumption %8ms, parallel),"
+                           "Geometric prescreen skipped %9 times, ORB exclusively hit %10 pair")
                 .arg(nowStr()).arg(nFiles).arg(m_pairs.size()).arg(m_exactDupCandidates.size())
                 .arg(candTotal).arg(orbCompareCount).arg(orbCacheReuse).arg(orbCompareMs)
                 .arg(orbSkippedByGeometry).arg(orbOnlyHits));
 
-    qDebug() << "void ImageDeduplicateWindow::buildPairsFromFiles: pairs按照文件索引顺序排序完毕,接下来计算pixdiff时缓存命中率提高,当前epoch:" << epoch;
-    qDebug()<<"Print All Pairs State:";
-    qDebug()<<"m_currentIndex:"<<m_currentIndex;
-
-    for(int i =0;i<m_pairs.size();++i){
-        shared_ptr<PairInfo> pair = m_pairs[i];
-        qDebug()<<QStringLiteral("Pairs %1{idxA:%2,idxB:%3} :").arg(i).arg(pair->idxA).arg(pair->idxB);
-    }
-    // sortPairsFromIndex(0,epoch);
-    // qDebug()<<"已完成像素计算前排序";
 }
 
 bool ImageDeduplicateWindow::ensureMatCached(int fileIdx, int mode, int excludeA, int excludeB,
@@ -3323,13 +3260,13 @@ bool ImageDeduplicateWindow::ensureMatCached(int fileIdx, int mode, int excludeA
 
     FileEntry &fe = m_files[fileIdx];
 
-    // ---- 1) 查表(极短临界区):两个缓存都不认、或认得且矩阵确实在,都可以直接定论 ----
+    // ---- 1) Table lookup (very short critical section): If both caches are not recognized, or if both caches are recognized and the matrix is indeed there, the conclusion can be made directly ----
     {
         std::lock_guard<std::mutex> lk_c(cacheMutex);
         if (findInCache(fileIdx)) {
             std::lock_guard<std::mutex> lkMat(fe.matMutex);
             if (fe.isMatLoaded) {
-                // 顺手把句柄取出来(和淘汰互斥,见声明处的说明)
+                // Take out the handle easily (mutually exclusive with elimination, see the explanation at the declaration)
                 if (outMat) *outMat = fe.m_mat;
                 return true;
             }
@@ -3337,14 +3274,12 @@ bool ImageDeduplicateWindow::ensureMatCached(int fileIdx, int mode, int excludeA
     }
 
     /*
-     * 2) 走到这里说明:两个缓存表都没有它,或者表里记着但矩阵已经被释放过(状态不一致)。
-     * 不一致时必须把这个下标从表里摘干净,否则下面登记时 put 会以为"已经在缓存里"而跳过,
-     * 新的矩阵就永远登记不上(下次还要重新解码)。
+     * 2) Coming here means: neither cache table has it, or it is recorded in the table but the matrix has been released (state inconsistent).
+     * When inconsistent, the subscript must be removed from the table, otherwise put will be skipped as "already in the cache" when registering next.
+     * The new matrix will never be registered (it will have to be decoded again next time).
      *
-     * 【只摘这一个下标】以前这里调的是 releaseAllPixComputeCache() —— 一次不一致
-     * 就把整个 pix LRU(16 槽位)全部清空并释放矩阵,后面每一对都要重新解码
-     * (大图一张接近 1 秒)。批量阶段里这种不一致很常见(预取/搬迁/释放交替),
-     * 结果是"越跑越慢,进度条卡在 99%"。
+     * Just pick this subscript: If you clear the entire pix LRU (16 slots) and release the matrix, each subsequent pair must
+     * Re-decoding (approximately 1 second for a large image), the batch phase will run slower and slower.
      */
     {
         std::lock_guard<std::mutex> lk_c(cacheMutex);
@@ -3352,20 +3287,18 @@ bool ImageDeduplicateWindow::ensureMatCached(int fileIdx, int mode, int excludeA
             cachedFileIndices.erase(fileIdx);
             cachedFileIndices_forPixCompute.erase(fileIdx);
             trackedPixCacheIndices.erase(fileIdx);
-            qDebug() << QStringLiteral("[ImageDeduplicateWindow]:缓存状态不一致,只重载 %1").arg(fileIdx);
         }
     }
 
     /*
-     * 3) 解码。
+     * 3) Decoding.
      *
-     * 【性能】这里【只】持有这个文件自己的 matMutex,不再持有 cacheMutex。
-     * 原来整个解码都在 cacheMutex 里做 —— 一张 32MP(4626x7016) 实测要 ~1 秒,
-     * 于是预取、像素计算、预加载三类任务全部排在同一个锁上,4 个线程等价于 1 个线程,
-     * 预取永远追不上用户按键的速度。拆开之后不同文件的解码可以真正并行。
+     * Only the file's own matMutex is held here, and cacheMutex is not held. Whole image decoding (32MP approx.
+     * 1 second) If they are all in cacheMutex, prefetching, pixel calculation, and preloading will all be serialized. After disassembling
+     * Decoding of different files can be done in parallel.
      *
-     * 同一个文件被两个线程同时要求加载也没关系:matMutex 保证只有第一个真的解码,
-     * 第二个进来看到 isMatLoaded 直接跳过。
+     * It doesn’t matter if the same file is requested to be loaded by two threads at the same time: matMutex ensures that only the first one is actually decoded.
+     * The second one comes in and sees isMatLoaded and skips it directly.
      */
     {
         std::lock_guard<std::mutex> lkMat(fe.matMutex);
@@ -3375,13 +3308,13 @@ bool ImageDeduplicateWindow::ensureMatCached(int fileIdx, int mode, int excludeA
     }
 
     /*
-     * 4) 登记 + 取句柄,同一个临界区。
+     * 4) Register + get handle, the same critical section.
      *
-     * 取句柄必须和"登记"在同一个锁里:如果分两步(先 ensure 返回,调用方再去读 m_mat),
-     * 中间就存在一个窗口 —— 别的线程此刻往 LRU 里塞新文件,可能刚好把这个下标
-     * 淘汰掉并 releaseMat,调用方读到的就是空矩阵。
-     * 那个空矩阵会让 pixel diff 落到"计算失败"分支、被永久记成 ratio=1,
-     * 显示图预取也会直接放弃这一对(表现为图一直不上屏)。
+     * Fetching the handle must be in the same lock as "registration": if it is done in two steps (first ensure returns, then the caller reads m_mat),
+     * There is a window in the middle - other threads are inserting new files into LRU at this moment, and may just subscript this
+     * Eliminate releaseMat, and the caller will read an empty matrix.
+     * That empty matrix will cause pixel diff to fall into the "calculation failure" branch and be permanently recorded as ratio=1,
+     * Display image prefetching will also directly abandon this pair (showing that the image never appears on the screen).
      */
     {
         std::lock_guard<std::mutex> lk_c(cacheMutex);
@@ -3392,7 +3325,7 @@ bool ImageDeduplicateWindow::ensureMatCached(int fileIdx, int mode, int excludeA
         }
 
         std::lock_guard<std::mutex> lkMat(fe.matMutex);
-        if (fe.m_mat.empty()) return false;   // 理论上到不了,防御:没矩阵就别登记成"已缓存"
+        if (fe.m_mat.empty()) return false;   // Theoretically, it can't be reached. Defense: If you don't have a matrix, don't register it as "cached"
         if (outMat) *outMat = fe.m_mat;
     }
     return true;
@@ -3403,26 +3336,22 @@ void ImageDeduplicateWindow::putPixComputeCache(int fileIdx, int excludeA, int e
     std::optional<int> back = cachedFileIndices_forPixCompute.put(fileIdx, fileIdx);
     trackedPixCacheIndices.insert(fileIdx);
 
-    // 处理被LRU淘汰出来的下标:只有它确实不在预加载缓存里、也不是正在使用的A/B时才能释放
+    // Process the subscript eliminated by LRU: it can only be released when it is indeed not in the preload cache and is not the A/B in use
     if (back.has_value()) {
         const int victim = back.value();
         trackedPixCacheIndices.erase(victim);
         /*
-         * 越界保护:LRU 是按"文件下标"存的,数据换代(重扫)后旧下标可能已经超出
-         * m_files 范围。这里的 m_files[victim] 在 Debug STL 下会直接断言 abort,
-         * 所以先拦一道 —— 淘汰只是缓存优化,放弃这一次完全无害。
+         * Cross-border protection: LRU is saved according to "file subscript". After data replacement (rescan), the old subscript may have exceeded
+         * m_files range. Here m_files[victim] will directly assert abort under Debug STL,
+         * So let’s stop it first – elimination is just cache optimization, giving up this time is completely harmless.
          */
         if (victim < 0 || victim >= (int)m_files.size())
             return;
         if (victim != excludeA && victim != excludeB &&
             cachedFileIndices.find(victim) == cachedFileIndices.end()) {
             std::lock_guard<std::mutex> lkVictim(m_files[victim].matMutex);
-            if (m_files[victim].isMatLoaded) {
+            if (m_files[victim].isMatLoaded)
                 m_files[victim].releaseMat();
-                qDebug() << QStringLiteral("[ImageDeduplicateWindow]:LRU淘汰并释放 %1").arg(victim);
-            }
-        } else {
-            qDebug() << QStringLiteral("[ImageDeduplicateWindow]:LRU淘汰 %1,但它在预加载缓存/正在使用,跳过释放").arg(victim);
         }
     }
 }
@@ -3432,42 +3361,37 @@ void ImageDeduplicateWindow::fileLoadMat(int fileIdx,int epoch){
         std::shared_lock<std::shared_mutex>lk(m_mutex);
         if (epoch != m_dataEpoch.load(std::memory_order_relaxed))
             return;
-        // 注意:不要在这里持 cacheMutex —— ensureMatCached 自己管理锁,
-        // 解码那段只持该文件的 matMutex,多个文件的预加载才能真正并行。
-        if (ensureMatCached(fileIdx, 0))
-            qDebug()<<"预加载"<<fileIdx<<"的图片矩阵";
+        // Note: Do not hold cacheMutex here - ensureMatCached manage the lock yourself,
+        // The decoding section only holds the matMutex of the file, so that the preloading of multiple files can be truly parallel.
+        ensureMatCached(fileIdx, 0);
     }));
 }
 void ImageDeduplicateWindow::fileUnloadMat(int fileIdx,int epoch){
     m_pixelThreadPool->start(new FunctionRunnable([fileIdx,this,epoch](){
         std::shared_lock<std::shared_mutex>lk(m_mutex);
-        if (int currentEpoch = m_dataEpoch.load(std::memory_order_relaxed);epoch != m_dataEpoch.load(std::memory_order_relaxed)){
-            qDebug()<<QStringLiteral("epoch不匹配,线程%1,当前%2").arg(currentEpoch);
+        if (epoch != m_dataEpoch.load(std::memory_order_relaxed))
             return;
-        }
-        // 越界保护:重扫后旧下标可能已经失效,别让 m_files[fileIdx] 在 Debug STL 下断言
+        // Cross-border protection: the old subscript may have expired after rescanning, do not let m_files[fileIdx] assert under Debug STL
         if (fileIdx < 0 || fileIdx >= (int)m_files.size())
             return;
         lock_guard<std::mutex>lk_c(cacheMutex);
         if (cachedFileIndices.find(fileIdx) == cachedFileIndices.end())
-            return;   // 不在预加载缓存里,不归这里释放
+            return;   // It is not in the preload cache and will not be released here.
 
         lock_guard<std::mutex>lk_m(m_files[fileIdx].matMutex);
-        // 如果它还在pix计算的LRU里,保留(那边还要用)
+        // If it is still in LRU calculated by pix, keep it (it will still be used there)
         if (cachedFileIndices_forPixCompute.hasKey(fileIdx)) {
             cachedFileIndices.erase(fileIdx);
             return;
         }
-        if(m_files[fileIdx].releaseMat()){
+        if(m_files[fileIdx].releaseMat())
             cachedFileIndices.erase(fileIdx);
-            qDebug()<<"释放"<<fileIdx<<"的预加载图片矩阵";
-        }
     }));
 }
 
 void ImageDeduplicateWindow::syncFileCacheForWindowLocked(const std::unordered_set<int> &neededFileIndices, int epoch)
 {
-    // 调用方必须已持有 cacheMutex(见声明处注释)
+    // The caller must already hold cacheMutex (see the note in the declaration)
     std::vector<int> toLoad;
     std::vector<int> toUnload;
 
@@ -3483,7 +3407,7 @@ void ImageDeduplicateWindow::syncFileCacheForWindowLocked(const std::unordered_s
         }
     }
 
-    // fileLoadMat/fileUnloadMat 只是往线程池派活(不在本线程解码),所以在锁里调用没问题
+    // fileLoadMat/fileUnloadMat only dispatches work to the thread pool (not decoded in this thread), so there is no problem in calling it in the lock.
     for (int fileIdx : toLoad) {
         fileLoadMat(fileIdx, epoch);
     }
@@ -3495,15 +3419,15 @@ void ImageDeduplicateWindow::syncFileCacheForWindowLocked(const std::unordered_s
 QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex) const
 {
     /*
-     * 预取窗口(调用方必须已持有 m_mutex 的共享锁)。
+     * Prefetch window (the caller must already hold the shared lock of m_mutex).
      *
-     * 去重是“顺序向后处理 Pending 图片对”,偶尔点 previous 回看上一个被处理过的对,
-     * 所以两个方向要非对称:
-     *   向前:只收 Pending(即将要处理的)—— 用下标+1去收没用,因为中间夹着一堆
-     *         已经被处理掉的Invalid对,那就永远命不中真正下一组要处理的;
-     *   向后:收“非Invalid”的(可能已经被处理成 Removed Skipped,点previous要能秒开)。
+     * Deduplication is "processing the Pending picture pair sequentially backwards". Occasionally, click previous to look back at the last processed pair.
+     * So the two directions must be asymmetric:
+     * Forward: Only collect Pending (which will be processed soon) - using subscript +1 to collect is useless, because there are a bunch of them in the middle
+     * The Invalid pair that has been processed will never hit the real next group to be processed;
+     * Backward: Collect "non-Invalid" (may have been processed into Removed Skipped, click previous to open it in seconds).
      *
-     * 两端的文件都必须还在磁盘上(inDuplicate的已经搬到duplicate目录了,没法显示)。
+     * The files at both ends must still be on the disk (inDuplicate has been moved to the duplicate directory and cannot be displayed).
      */
     QVector<int> result;
     const int n = static_cast<int>(m_pairs.size());
@@ -3512,21 +3436,21 @@ QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex)
 
     result.reserve(m_prefetchWindow * 2 + 1);
 
-    // 文件是否还在、能不能读出来显示
+    // Is the file still there and can it be read and displayed?
     auto fileUsable = [this](int fileIdx) -> bool {
         if (fileIdx < 0 || fileIdx >= (int)m_files.size()) return false;
         const FileEntry &fe = m_files[fileIdx];
         if (fe.currentPath.isEmpty()) return false;
         /*
-         * 注意:不能因为 inDuplicate 就认为不可用!
-         * 被移除的文件是搬到 <原目录>/duplicate/ 下的,currentPath 已经指向新位置,
-         * 文件依然存在、依然能读出来显示 —— 这正是“点 previous 回看刚处理过的
-         * Remove B 那一对”能秒开的前提。
-         * 之前这里写了 if (fe.inDuplicate) return false,导致回看时永远命不中缓存,
-         * 只能一路往前找更早的 Pending 对。
+         * Note: Just because inDuplicate does not mean it is unavailable!
+         * The removed files were moved to <original directory>/duplicate/, and currentPath already points to the new location.
+         * The file still exists and can still be read and displayed - this is exactly what "Click previous" looks back on what was just processed
+         * Remove B That pair can be opened instantly.
+         * Previously, if (fe.inDuplicate) return false was written here, which caused the cache to never be hit during playback.
+         * We can only go all the way to find the earlier Pending pair.
          *
-         * 有在途移动操作时也一样:文件正在被搬,磁盘上这一瞬间可能两边都不在,
-         * 但"应该认为它可用" —— 让预取照常试一次,搬完就能读出来了。
+         * The same is true when there is a move operation in progress: the file is being moved, and both sides may not be on the disk at this moment.
+         * But "it should be considered available" - let the prefetch try once as usual, and it can be read after the move.
          */
         if (hasPendingFileOp(fileIdx)) return true;
         return QFile::exists(fe.currentPath);
@@ -3538,11 +3462,11 @@ QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex)
     };
 
     /*
-     * 一对图只要还有一侧能读出来就值得预取:
-     *   - Pending 的对当然两侧都在;
-     *   - 已经处理过的对(RemovedA/B)一侧已经搬到 duplicate/ 里了,
-     *     但 displayPair 依然能显示(另一侧正常,搬走那侧读 duplicate 里的原文件)。
-     * 所以这里用 || 而不是 &&,否则点 previous 回到刚处理过的对时永远命不中缓存。
+     * A pair of images is worth prefetching as long as one side is readable:
+     * - Pending is of course on both sides;
+     * - The processed pair (RemovedA/B) has been moved to duplicate/,
+     * But displayPair can still be displayed (the other side is normal, and the original file in duplicate can be read on the other side).
+     * So use || instead of &&, otherwise the cache will never be hit when clicking previous to return to the just processed pair.
      */
     auto usablePair = [&](int pairIdx) -> bool {
         if (pairIdx < 0 || pairIdx >= n) return false;
@@ -3551,23 +3475,20 @@ QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex)
     };
 
     /*
-     * 中心pair自己排在最前面。
+     * Centerpair ranks itself at the front.
      *
-     * 这一步很关键:窗口原来只收"前后邻居",不含centerIndex本身。
-     * 于是每次跳到一对新图,它自己的显示图都不在缓存里 ——
-     * displayPair 只能在 UI 线程上现场解码+原始分辨率对齐,大图就是几百毫秒到几秒的卡死。
-     * 把它自己也算进窗口之后,缓存预热和邻居是同一批任务,下一次回到这一对(previous/
-     * 列表点选)就能直接命中。
-     * 放在最前还有第二个好处:prefetchDisplayWindow 会先把中心pair派出去,
-     * 中心pair的场景总是最急需的。
+     * The window must contain centerIndex itself, otherwise its own display image will not be there every time it jumps to a new image.
+     * In the cache, displayPair can only be decoded synchronously in the UI thread + aligned with the original resolution, and the large image will be stuck for several hundred
+     * milliseconds to seconds. Put the center pair first, prefetchDisplayWindow will distribute it first, next time
+     * When you return to this pair, you can directly hit the cache.
      */
     if (usablePair(centerIndex))
         result.push_back(centerIndex);
 
     /*
-     * 筛选模式:窗口按**筛选列表的顺序**取邻居,而不是按下标。
-     * 筛选集合里的对在 m_pairs 里是散开的,按下标取会把不相干的预取进来、
-     * 真正下一个要处理的那一对反而没预热 —— 表现就是每切一页都"Loading pair N"。
+     * Filter mode: The window takes neighbors in the order of the filtered list, rather than by subscript.
+     * The pairs in the filtered set are scattered in m_pairs, and pressing fetch will prefetch irrelevant ones.
+     * The next pair to be processed is not warmed up - the performance is "Loading pair N" on every page cut.
      */
     if (m_filter.active) {
         const int centerPos = filterMemberPos(centerIndex);
@@ -3588,7 +3509,7 @@ QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex)
         return result;
     }
 
-    // 向前:找最近的 m_prefetchWindow 个 Pending 对
+    // Forward: Find the nearest m_prefetchWindow Pending pair
     int foundForward = 0;
     for (int i = centerIndex + 1; i < n && foundForward < m_prefetchWindow; ++i) {
         if (!usablePair(i)) continue;
@@ -3597,13 +3518,13 @@ QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex)
         ++foundForward;
     }
 
-    // 向后:找最近的 m_prefetchWindow 个非Invalid对(含已被处理过的)
+    // Backward: Find the nearest m_prefetchWindow non-Invalid pairs (including those that have been processed)
     int foundBackward = 0;
     for (int i = centerIndex - 1; i >= 0 && foundBackward < m_prefetchWindow; --i) {
         if (!usablePair(i)) continue;
         /*
-         * 失效判定用 pairLooksInvalid:被 jump 掉但对里有一侧已被别的对移走的对
-         * (Skipped + InvalidB)同样不该进预取窗口 —— 它的图画不出来。
+         * Failure determination is used for pairs where pairLooksInvalid: is removed by jump but one side of the pair has been removed by another pair.
+         * (Skipped + InvalidB) You should also not enter the prefetch window - its image will not appear.
          */
         {
             const auto &pf = m_pairs[i];
@@ -3620,7 +3541,7 @@ QVector<int> ImageDeduplicateWindow::collectPrefetchWindowPairs(int centerIndex)
 
 std::vector<int> ImageDeduplicateWindow::collectPrefetchPairIndices(int centerIndex)
 {
-    // 现在和显示图预取共用同一个窗口规则,保持两边行为一致
+    // Now shares the same window rule with display graph prefetching, keeping the behavior consistent on both sides
     const QVector<int> windowPairs = collectPrefetchWindowPairs(centerIndex);
     std::vector<int> result;
     result.reserve(windowPairs.size());
@@ -3631,14 +3552,14 @@ std::vector<int> ImageDeduplicateWindow::collectPrefetchPairIndices(int centerIn
 void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
                                                 DuplicatePairListView::ScrollMode listScrollMode)
 {
-    // 调用方可能已经持有 m_mutex(例如 onWorkerScanFinished),这里按需加锁,避免自锁
+    // The caller may already hold m_mutex (for example, onWorkerScanFinished), which is locked on demand to avoid self-locking.
     IWD_WITH_MMUTEX_SHARED();
 
     /*
-     * 切图耗时埋点。
-     * 切图变慢的原因散在好几段(显示图是否命中缓存、列表重建/滚动、后台预取派发),
-     * 光看"[displayPair] 直接命中缓存"是判断不出来到底卡在哪一段的。
-     * 这里分段计时,只在总耗时超过阈值时打一行,正常情况完全静默、零干扰。
+     * Cutting pictures is time-consuming and burying points.
+     * The reasons for slow graph cutting are scattered in several sections (displaying whether the graph hits the cache, list reconstruction/scrolling, background prefetching and dispatching),
+     * Just by looking at "[displayPair] directly hits the cache", you can't tell which section it is stuck in.
+     * Here is segmented timing, and only a line is printed when the total time exceeds the threshold. Under normal circumstances, it is completely silent and has zero interference.
      */
     QElapsedTimer switchTimer;
     switchTimer.start();
@@ -3654,18 +3575,15 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
     }
 
     /*
-     * ============ 显示图没就绪时,不切 currentIndex ============
+     * ============ When the display image is not ready, do not cut currentIndex ============
      *
-     * 以前是"先把 currentIndex 切过去,图没命中就交给后台,屏幕上留上一对"。
-     * 大图解码要几百毫秒到 1 秒,用户连按 next 之后再按 remove B,删的已经是
-     * 新 pair 的 B,而眼睛里还是上一对的图 —— 直接删错文件。
+     * When the target image is not in the cache, do not cut currentIndex first, write down pending and let the background load;
+     * After the loading is completed, applyDisplayImagesFromCache calls this function again to actually switch.
+     * If you switch in advance, within a few hundred milliseconds of decoding the large image, the user will see the previous pair of images but press the new one pair
+     * operation, the wrong file may be deleted.
      *
-     * 现在:目标图不在缓存时先不切,记下 pending 并让后台加载;
-     * 加载完成后 applyDisplayImagesFromCache 会重新调用本函数真正切换。
-     * 期间 currentIndex 和屏幕上的图始终是同一对。
-     *
-     * 坏图兜底:8 秒还没加载出来就放弃这一次,把 index 记进
-     * m_displayLoadFailedIndices;用户再切到它时直接放行(显示空白),不会永久卡死。
+     * Bad pictures: I haven’t loaded them in 8 seconds, so I gave up this time and recorded index.
+     * m_displayLoadFailedIndices; When the user switches to it again, it will be released directly (the display will be blank), and it will not be permanently stuck.
      */
     {
         QImage tmpA, tmpB;
@@ -3673,47 +3591,43 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
 
         if (!ready && !m_displayLoadFailedIndices.contains(index)) {
             /*
-             * 先清掉上一对残留的"等待上屏"序号,并同步置起切换标记。
+             * First clear the last pair of remaining "waiting for screen" serial numbers, and set the switching mark simultaneously.
              *
-             * 不清的话,下面 beginPairSwitchHint 触发的角标重绘会带着【上一对】
-             * 的序号进 paintEvent,而 onDisplayImagePainted 只比对序号 ——
-             * 一次与换图无关的重绘就足以把"切换中"清掉、按钮解锁。
-             * 此时屏幕/侧栏仍是上一对、m_currentIndex 也没切,用户按下 remove
-             * 作用的就是看不见的那一对。快速连按(尤其上一对刚显示"加载中/
-             * 无法显示")时序号残留非常常见,这正是"保护没有立刻生效"的根因。
-             * 置 m_switchInfoPending 让 toggleAB 等路径的语义与"真切换"一致。
+             * If it is not clear, the corner mark redraw triggered by beginPairSwitchHint below will bring [previous pair]
+             * The serial number is entered into paintEvent, while onDisplayImagePainted only compares the serial number——
+             * A redraw unrelated to changing pictures is enough to clear "switching" and unlock the button.
+             * At this time, the screen/sidebar is still the previous pair, m_currentIndex is not cut, and the user presses remove
+             * What works is the invisible pair. Quickly double-click (especially the last pair that just showed "Loading/
+             * It is very common for the serial number to remain when "cannot be displayed"), which is the root cause of "the protection does not take effect immediately".
+             * Setting m_switchInfoPending makes the semantics of paths such as toggleAB consistent with "true switching".
              */
             m_awaitingPaintSerial = 0;
             m_switchInfoPending = true;
             m_pendingDisplayIndex = index;
             m_pendingDisplayEpoch = epoch;
-            dedup::traceShift(QStringLiteral("WIN 切到 pair %1:显示图未就绪 -> 先不切(current 仍是 %2)")
-                                  .arg(index + 1).arg(m_currentIndex + 1));
-            if (m_pairList) m_pairList->setDisplaySwitchPending(true);
 
             setWindowTitle(QStringLiteral("Loading pair %1 ...").arg(index));
 
-            // 顺手把邻近的超前预取上,减少后续切换的等待
+            // Conveniently prefetch nearby ones to reduce the wait for subsequent switching
             prefetchDisplayWindow(collectDisplayWindowPairs(index), epoch);
             prepareDisplayPairAsync(index, epoch);
 
             /*
-             * 强提示:侧栏清空 + 七个操作按钮置灰。
-             * 图还没上屏之前,屏幕上/侧栏里的一切都属于"上一对",任何操作都可能
-             * 作用在错误的图片上 —— 与其让用户去辨认,不如直接不让点。
+             * Strong tip: The sidebar is cleared + the seven operation buttons are grayed out.
+             * Before the picture is on the screen, everything on the screen/in the sidebar belongs to the "previous pair", and any operation is possible
+             * Acts on the wrong image - rather than asking the user to identify it, it is better not to click on it directly.
              */
             clearSideInfoForLoading();
             beginPairSwitchHint(index);
             setPairActionButtonsEnabled(false);
 
             /*
-             * 同一对只记一次:等待期间用户每按一次键都会重走这条路径,
-             * 以前就是一路刷屏(一次扫描能刷出几十上百条),
-             * 看起来像"程序在疯狂报错",而不是"在等一张图"。
+             * The same pair is only recorded once: during the waiting period, the user will re-take this path every time he presses a key, and no deduplication will be performed.
+             * A large number of the same "waiting" logs will be flushed continuously.
              */
             if (m_displayNotReadyLoggedIndex != index) {
                 m_displayNotReadyLoggedIndex = index;
-                logLine(QString("[%1] pair %2 的显示图还没就绪,切换暂停(避免图与操作对象不一致)")
+                logLine(QString("[%1] The display picture of pair %2 is not ready yet, and the switching is suspended (to avoid inconsistency between the picture and the operation object)")
                             .arg(nowStr()).arg(index));
             }
 
@@ -3726,26 +3640,24 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
                 m_displayLoadFailedIndices.insert(index);
 
                 /*
-                 * 8 秒还没加载出来:按"这一对图片加载失败"处理,直接切过去显示空白。
+                 * It has not been loaded for 8 seconds: press "Loading of this pair of images failed", and directly switch to it to display blank.
                  *
-                 * 以前这里是"留在上一对 + 贴侧栏 + 解锁按钮" ——
-                 * 屏幕是上一对、currentIndex 是这一对,按钮还解开了,
-                 * 用户按下 remove 删的就是看不见的那一对。现在把决定权交回给
-                 * displayPair:failed 标记会让它走 showPairImagesUnavailable(),
-                 * 显示区清空、侧栏是这一对、角标写"图片无法显示",
-                 * 三处指向同一对,不会再出现"看着 A 操作 B"。
+                 * Cannot stay in the state of "previous pair of pictures + new sidebar + unlock button": the user will face
+                 * The invisible pair presses remove. Here the decision-making power is returned to displayPair:
+                 * failed mark trigger showPairImagesUnavailable(), clear the display area,
+                 * The sidebar points to this pair and the corner mark reads "Image cannot be displayed."
                  *
-                 * 注意不要在这里手工拿锁更新侧栏:displayPairByIndex 会走完整流程
-                 * (列表选中、预取、文件缓存同步),手工抄一半反而容易漏。
+                 * Be careful not to manually pick up the lock here and update the sidebar: displayPairByIndex will go through the complete process.
+                 * (List selection, prefetching, file cache synchronization), if you copy half of it manually, it is easy to miss.
                  */
-                logLine(QString("[%1] pair %2 显示图 8 秒内没有加载出来,按加载失败处理(显示空白)\n     %3")
+                logLine(QString("[%1] pair %2 The display image is not loaded within 8 seconds. Process as loading failure (display blank) \n %3")
                             .arg(nowStr()).arg(index)
                             .arg(displayPairPathsForLog(index)), true, 3);
                 /*
-                 * 不在外面拿 currentIndexMutex:displayPairByIndex 内部会去拿 m_mutex,
-                 * 而后台排序线程是"先 m_mutex 再 currentIndexMutex" ——
-                 * 反过来拿就是锁序反转。它自己在共享 m_mutex 下写 m_currentIndex,
-                 * 已经挡住了排序线程的排他锁。
+                 * If you don’t get currentIndexMutex:displayPairByIndex outside, you will get m_mutex inside.
+                 * The background sorting thread is "m_mutex first and then currentIndexMutex" ——
+                 * Taking it the other way around is lock order reversal. It writes m_currentIndex under the share m_mutex,
+                 * The sort thread's exclusive lock has been blocked.
                  */
                 displayPairByIndex(index, epoch);
             });
@@ -3757,15 +3669,15 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
     m_pendingDisplayEpoch = -1;
 
     /*
-     * ============ 真正切换之前:先"上锁 + 清空侧栏" ============
+     * ============ Before actual switching: "Lock + clear sidebar" ============
      *
-     * 这里不再只在"显示图没命中缓存"时才清栏/锁按钮。原因:
-     *   · 命中缓存、但图很大(32MP)或用户连续高速切 pair 时,setPixmap + 下一次
-     *     paintEvent 的合成仍然要几十~几百毫秒,这段时间里屏幕上是上一对的图;
-     *   · 而 m_currentIndex 此刻已经指向新的一对 —— 用户此时按 a/d/s(或点按钮),
-     *     删的就是"看不见的那一对"。
-     * 所以只要发生切换就锁,解锁统一放在 onDisplayImagePainted(真正上屏之后),
-     * 侧栏信息也在那一刻才回填(现在就填会和旧图一起显示,反而更误导)。
+     * Regardless of whether the display image hits the cache, the column/lock button must be cleared before switching. Reason:
+     * · When the cache is hit, but the image is very large (32MP) or the user continuously switches pair at high speed, setPixmap + next time
+     * The synthesis of paintEvent still takes tens to hundreds of milliseconds. During this time, the previous pair of pictures is on the screen;
+     * · m_currentIndex now points to a new pair - the user presses a/d/s (or clicks the button) at this time,
+     * What was deleted was the "invisible pair".
+     * Therefore, as long as the switch occurs, the lock will be locked, and the unlock will be placed in onDisplayImagePainted (after the screen is actually displayed).
+     * The sidebar information was also backfilled at that moment (filling it in now would be displayed along with the old image, which would be even more misleading).
      */
     if (index != m_currentIndex) {
         m_switchInfoPending = true;
@@ -3774,19 +3686,17 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
         setPairActionButtonsEnabled(false);
     }
 
-    // 先设好当前下标,displayPair 要靠它去查显示图缓存
+    // First set the current subscript, displayPair depends on it to check the display image cache
     m_currentIndex = index;
-    dedup::traceShift(QStringLiteral("WIN current -> pair %1").arg(index + 1));
-    if (m_pairList) m_pairList->setDisplaySwitchPending(false);
-    m_displayNotReadyLoggedIndex = -1;   // 切成功一次,"还没就绪"的日志去重状态就复位
+    m_displayNotReadyLoggedIndex = -1;   // If the cut is successful once, the "not ready" log deduplication status will be reset.
 
     /*
-     * 复位移除"上一次等待上屏"的序号。
+     * Reset removes the sequence number of "last wait for screen display".
      *
-     * 3 秒兜底要靠它判断"这一次到底有没有提交过新图":
-     *   · displayPair 命中缓存 / 明确清空 -> setPixmap 返回新序号,这里非 0;
-     *   · 未命中且还在后台解码 -> 这里保持 0,说明控件里还是上一对的 pixmap。
-     * 不先清掉的话,残留的旧序号会让兜底误以为"已经提交过了",继续把上一对留在屏幕上。
+     * It takes 3 seconds to determine whether a new picture has been submitted this time:
+     * · displayPair hits the cache/clears it explicitly -> setPixmap returns the new serial number, which is not 0;
+     * · Missed and still decoding in the background -> Keep 0 here, indicating that the control still has the previous pair of pixmap.
+     * If you don't clear it first, the remaining old serial numbers will make Doudi mistakenly think that "it has been submitted" and continue to leave the previous pair on the screen.
      */
     m_awaitingPaintSerial = 0;
 
@@ -3794,42 +3704,44 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
     tDisplay = switchTimer.elapsed();
 
     /*
-     * 侧栏在这里主动刷一次。
+     * Take the initiative to refresh the sidebar here.
      *
-     * 以前只有两条路会填侧栏:"切 A/B"(toggleAB) 和 "pixdiff 算完"(notifyPixelDiffUpdated)。
-     * 所以正常切 pair 时侧栏会一直停在上一对的数字上,要再点一下图片才更新 ——
-     * 而切图本身是异步的,pixdiff 回调里还有个 "当前对是不是这一对" 的判据,
-     * 晚到的结果会被丢掉。这里在图已经切过去之后无条件重填一次,
-     * 内容是纯 FileEntry 字段,不依赖图片有没有解码完。
+     * In the past, there were only two ways to fill in the sidebar: "Cut A/B" (toggleAB) and "pixdiff Finish" (notifyPixelDiffUpdated).
+     * Therefore, when you switch to pair normally, the sidebar will always stop on the previous pair of numbers, and you have to click on the picture again to update -
+     * The picture cutting itself is asynchronous. There is also a criterion in the pixdiff callback of "whether the current pair is this pair".
+     * Late results will be discarded. Here, after the picture has been cut, refill it unconditionally.
+     * The content is a pure FileEntry field and does not depend on whether the image has been decoded.
      */
     if (m_currentIndex >= 0 && m_currentIndex < (int)m_pairs.size()) {
         updateInfoPanelForPair(m_pairs[m_currentIndex], m_showingA);
     }
 
     /*
-     * 兜底解锁:正常路径是 onDisplayImagePainted 贴侧栏 + 解锁。
-     * 但如果这一次 displayPair 没能提交任何重绘(缓存刚被 prune、后台也没补上来),
-     * paint 就永远不会来 —— 侧栏会一直空着、按钮一直灰着。
-     * 3 秒后强制收尾。
+     * Unlock fallback: the normal path is onDisplayImagePainted, which fills
+     * the sidebar and unlocks the buttons. If displayPair submitted no redraw
+     * this time (the cache was just pruned and the background task has not
+     * filled it yet), paint will never arrive and the sidebar stays empty while
+     * buttons stay disabled. Force completion after 3 seconds.
      *
-     * 收尾前必须先看 m_awaitingPaintSerial:为 0 表示控件里仍然是上一对的图,
-     * 这时只"贴数字 + 解锁"就是最危险的状态(看着旧的、操作新的)。
-     * 正确做法是把显示区清空,并标明这一对图片无法显示。
+     * Check m_awaitingPaintSerial first: 0 means the widget still shows the
+     * previous pair. In that state simply "show numbers and unlock" is the most
+     * dangerous case (looking at one pair while operating another). Clear the
+     * display area and mark this pair as "image unavailable" instead.
      */
     if (m_switchInfoPending) {
         QTimer::singleShot(3000, this, [this, index, epoch]() {
             if (epoch != m_dataEpoch) return;
-            if (m_currentIndex != index) return;        // 用户已经切到别处,交给新的一次
-            if (!m_switchInfoPending) return;           // 已经正常上屏解锁了
+            if (m_currentIndex != index) return;        // The user has switched elsewhere and handed it over to a new one.
+            if (!m_switchInfoPending) return;           // The screen has been unlocked normally
 
             if (m_awaitingPaintSerial == 0) {
                 /*
-                 * 没有任何新图被提交:屏幕上一定还是上一对。
+                 * No new images were submitted: the previous pair must still be on the screen.
                  *
-                 * 先分清"还在加载"还是"已经失败":
-                 * 线程池排队/磁盘慢的时候,超过 3 秒没上屏并不等于图坏了,
-                 * 这时标成"图片无法显示"会让人误以为该删。
-                 * 在飞的预取任务还在 -> 标"加载中";否则才是真的失败。
+                 * First distinguish between "still loading" or "failed":
+                 * When the thread pool is queued or the disk is slow, if the screen is not displayed for more than 3 seconds, it does not mean that the image is broken.
+                 * At this time, marking "picture cannot be displayed" will make people mistakenly think that it should be deleted.
+                 * The prefetch task on the fly is still -> marked "Loading"; otherwise, it will really fail.
                  */
                 bool stillLoading = false;
                 {
@@ -3841,9 +3753,9 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
 
                 showPairImagesUnavailable(index,
                     (stillLoading
-                        ? QString("[%1] pair %2 的显示图 3 秒内还没上屏,已先清空显示区(后台仍在加载)")
+                        ? QString("[%1] The display picture of pair %2 has not appeared on the screen within 3 seconds. The display area has been cleared first (the background is still loading)")
                               .arg(nowStr()).arg(index)
-                        : QString("[%1] pair %2 的显示图 3 秒内没有上屏,已清空显示区(不再显示上一对)")
+                        : QString("[%1] The display picture of pair %2 does not appear on the screen within 3 seconds, and the display area has been cleared (the previous pair is no longer displayed)")
                               .arg(nowStr()).arg(index))
                         + QStringLiteral("\n     ") + displayPairPathsForLog(index),
                     /*stillLoading=*/stillLoading);
@@ -3851,8 +3763,8 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
             }
 
             /*
-             * 已经提交过新图(pixmap 已在控件里),只是 paint 还没来
-             * (最小化/被遮挡/主线程忙)。控件内容是对的,照旧贴侧栏并解锁。
+             * A new picture has been submitted (pixmap is already in the control), but paint has not come yet
+             * (minimized/occluded/main thread busy). The content of the control is correct, and the sidebar is posted and unlocked as usual.
              */
             if (m_pendingInfoValid) {
                 applyInfoFields(m_pendingInfo);
@@ -3860,35 +3772,35 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
             }
             m_switchInfoPending = false;
             setPairActionButtonsEnabled(true);
-            logLine(QString("[%1] pair %2 的显示图 3 秒内没有绘制完成,已强制收尾(控件内已是这一对)")
+            logLine(QString("[%1] The display diagram of pair %2 has not been drawn within 3 seconds and has been forced to end (this pair is already in the control)")
                         .arg(nowStr()).arg(index), true, 1);
         });
     }
 
     /*
-     * 同步列表选中。
-     * listScrollMode = ScrollNever 用于"用户在列表里点了一下"这种场景:
-     * 他点的这一行本来就在眼前,不需要(也不应该)把滚动位置重新对到这一行。
-     * 其余程序性跳转保持 ScrollAlways,但 syncCurrentIndex 内部也只在目标行
-     * 已经滚出视野时才真正滚动。
+     * Sync list selected.
+     * listScrollMode = ScrollNever is used in the scenario where "the user clicked on the list":
+     * The line he clicked is already in front of him, and there is no need (and should not) be reset to the scroll position.
+     * The rest of the programmatic jumps remain ScrollAlways, but syncCurrentIndex internally only
+     * It doesn't really scroll until it's out of sight.
      */
     syncPairListSelectionNoLock(listScrollMode);
     tList = switchTimer.elapsed() - tDisplay;
 
     /*
-     * 为“显示图滑动窗口”里的pair在后台准备对齐后的图像。
-     * 窗口在这里(已持m_mutex)算好再传进去,prefetchDisplayWindow内部不再拿m_mutex,
-     * 避免和后台排序线程的锁序反转。
+     * Prepare the aligned image in the background for pair in the "Display Image Sliding Window".
+     * The window is here (m_mutex is already held) and then transferred in. m_mutex is no longer taken internally in prefetchDisplayWindow.
+     * Avoid lock order reversal with the background sort thread.
      */
     {
         QVector<int> displayWindow = collectDisplayWindowPairs(index);
         prefetchDisplayWindow(displayWindow, epoch);
 
         /*
-         * 兜底:当前这一对如果没有显示图缓存、也没有进入预取窗口
-         * (m_prefetchWindow<=0、或窗口规则把它排除了),单独补一次。
-         * displayPair 未命中时是异步加载,不补这一次的话屏幕上会一直停留在上一对图。
-         * prepareDisplayPairAsync 自带 in-flight 去重,重复调用不会造成重复工作。
+         * Bottom line: If the current pair does not display the image cache and does not enter the prefetch window,
+         * (m_prefetchWindow<=0, or the window rules exclude it), fill it in separately.
+         * displayPair is loaded asynchronously when it misses. If you don't make up for it this time, the screen will stay on the previous pair of pictures.
+         * prepareDisplayPairAsync comes with in-flight deduplication, and repeated calls will not cause duplication of work.
          */
         QImage tmpA, tmpB;
         if (!getDisplayCache(index, tmpA, tmpB))
@@ -3896,17 +3808,17 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
     }
     tPrefetch = switchTimer.elapsed() - tDisplay - tList;
 
-    // 智能收集：当前项前后各最多 m_prefetchWindow 个 Pending pair
+    // Intelligent collection: Up to m_prefetchWindow before and after the current item Pending pair
     std::vector<int> prefetchPairIndices = collectPrefetchPairIndices(index);
 
-    // 当前显示 pair 也要保留，避免它被误清
+    // The currently displayed pair should also be retained to avoid it being cleared by mistake.
     std::unordered_set<int> keepPairSet;
     keepPairSet.insert(index);
     for (int idx : prefetchPairIndices) {
         keepPairSet.insert(idx);
     }
 
-    // 需要保留/预加载的文件索引
+    // File index that needs to be preserved/preloaded
     std::unordered_set<int> neededFileIndices;
     {
         auto addPairFiles = [&](int pairIdx) {
@@ -3918,16 +3830,16 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
             neededFileIndices.insert(pair->idxB);
         };
 
-        // 当前 pair 一定要保留文件缓存
+        // Currently pair must keep the file cache
         addPairFiles(index);
 
-        // 邻近 Pending pair 也纳入预加载
+        // Nearby Pending pair is also included in the preload
         for (int pairIdx : prefetchPairIndices) {
             addPairFiles(pairIdx);
         }
     }
 
-    // 只对新进入窗口的 Pending pair 请求 pixel diff 计算
+    // Only the Pending pair request for the newly entered window pixel diff is calculated
     for (int pairIdx : prefetchPairIndices) {
         std::shared_ptr<PairInfo> p;
         {
@@ -3936,29 +3848,29 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
         }
         if (!p) continue;
 
-        // collectPrefetchPairIndices 已经保证它是 Pending + 文件有效
+        // collectPrefetchPairIndices has guaranteed that it is Pending + the file is valid
         requestComputePixelForPair(p,epoch);
     }
 
-    // 当前显示 pair 也可以补一次请求，保证当前 UI 有 pixel diff 结果
+    // pair is currently displayed. You can also make a request to ensure that the current UI has pixel diff results.
     if (currentPair) {
         requestComputePixelForPair(currentPair,epoch);
     }
 
     /*
-     * 同步 file cache:窗口内缺的加载,窗口外多的释放。
+     * Synchronous loading of file cache: that is missing within the window, and release that is outside the window.
      *
-     * 【性能】这里以前直接 lock_guard(cacheMutex) 把整段拿在 UI 线程上。
-     * 但 cacheMutex 会被后台的 ensureMatCached 长时间持有 —— 解码一张 32MP(4626x7016)
-     * 要几百毫秒,而且是一整段都在锁里。于是"切图"要多等几百毫秒(实测 655ms)
-     * 纯粹花在等这把锁上,这就是那一行 [切图耗时] 里"其余"的来源。
+     * [Performance] Here we used to directly use lock_guard(cacheMutex) to get the entire segment on the UI thread.
+     * But cacheMutex will be held by ensureMatCached in the background for a long time - decode a 32MP(4626x7016)
+     * It takes hundreds of milliseconds, and the entire period is locked. So "cutting" has to wait several hundred milliseconds (actual measurement 655ms)
+     * It was purely spent waiting for this lock, which is where the "rest" in that line [Time spent cutting pictures] comes from.
      *
-     * 这段做的事只是"比对两个集合,然后往线程池派活"(真正的加载/释放本来就在后台),
-     * 没有任何必须在 UI 线程完成的理由。所以:
-     *   1) 先 try_lock 走快路径(平时锁是空闲的,一次十几微秒);
-     *   2) 抢不到就整段丢到线程池里做,UI 线程绝不等待。
-     * 同时用 m_fileCacheSyncSeq 给每次切图编号:排在队列里的旧任务发现已经有更新的同步,
-     * 就直接跳过,免得用一个过期的窗口集合去卸载当前需要的文件。
+     * What this section does is just "compare two collections and then dispatch work to the thread pool" (the real loading/release is originally in the background),
+     * There is no reason why it has to be done in the UI thread. So:
+     * 1) First try_lock takes the fast path (usually the lock is idle, for more than ten microseconds at a time);
+     * 2) If it cannot be grabbed, throw the entire section into the thread pool for processing. The UI thread will never wait.
+     * At the same time, use m_fileCacheSyncSeq to number each cut: the old tasks queued in the queue are found to have updated synchronization.
+     * Just skip it directly to avoid using an expired window set to uninstall the currently needed files.
      */
     {
         const int syncSeq = ++m_fileCacheSyncSeq;
@@ -3971,9 +3883,9 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
             m_pixelThreadPool->start(new FunctionRunnable([self, neededFileIndices, epoch, syncSeq]() {
                 if (!self) return;
                 if (syncSeq != self->m_fileCacheSyncSeq.load(std::memory_order_relaxed))
-                    return;   // 已经有更新的切图同步在排队,这次过时了
+                    return;   // There is already an updated image synchronization queued up, but this time it is out of date.
                 std::lock_guard<std::mutex> lk_c(self->cacheMutex);
-                // 拿到锁期间可能又有新切图,再确认一次
+                // There may be new cuts while you get the lock, please confirm again.
                 if (syncSeq != self->m_fileCacheSyncSeq.load(std::memory_order_relaxed))
                     return;
                 self->syncFileCacheForWindowLocked(neededFileIndices, epoch);
@@ -3982,21 +3894,21 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
     }
 
     /*
-     * 切图分段耗时(只在慢的时候打一行,正常静默)。
+     * It takes time to cut the picture into segments (only type one line when it is slow, and it is silent normally).
      *
-     * 现在这几段都应该是个位数毫秒 —— 解码/对齐/写缓存全部在后台,
-     * UI 线程不等待任何锁。所以如果这一行又出现了,说明有新的瓶颈:
-     *   display 大  -> 显示图缓存查询/上屏变慢(正常应该 <5ms)
-     *   list    大  -> 列表选中/滚动/重建太慢
-     *   prefetch 大 -> 派发预取时的锁竞争
-     *   其余     大  -> 窗口清理 + 文件缓存同步(这条路已经 try_lock,不该再等锁)
-     * 另外注意:图片本身是后台加载的,加载完成的时间不在这里,而在
-     * "[displayPair] pair=N 后台加载完成,已上屏" 那一行。
+     * These segments should normally be single digit milliseconds - decoding/alignment/write caching are all in the background,
+     * UI thread is not waiting for any lock. If this line appears, it means there is a new bottleneck:
+     * display Large -> Display image cache query/screen loading slows down (normally should be <5ms)
+     * list Large -> List selection/scrolling/rebuilding too slow
+     * prefetch Large -> Lock contention when dispatching prefetch
+     * The rest is large -> window cleaning + file cache synchronization (this path is already try_lock, and you should no longer wait for the lock)
+     * Also note: the image itself is loaded in the background, and the time when the loading is completed is not here, but
+     * "[displayPair] pair=N The background loading is completed and the screen has been displayed" line.
      */
     {
         const qint64 total = switchTimer.elapsed();
         if (total > 30) {
-            qDebug() << QStringLiteral("[切图耗时] pair=%1 总%2ms | 显示%3ms 列表%4ms 预取派发%5ms 其余%6ms")
+            qDebug() << QStringLiteral("[Picture cutting time] pair=%1 Total %2ms | Display %3ms List %4ms Prefetch and distribute %5ms and the rest %6ms")
                             .arg(index).arg(total)
                             .arg(tDisplay).arg(tList).arg(tPrefetch)
                             .arg(total - tDisplay - tList - tPrefetch);
@@ -4006,9 +3918,9 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
 int ImageDeduplicateWindow::findNextPending(int fromOrderIndex)
 {
     /*
-     * 筛选模式:整体 findNextPending 会跳到筛选集合外面去,所以只在集合内找。
-     * 集合里没有可处理项时返回 m_pairs.size(),调用方按"没有更多"处理
-     * (筛选阶段不会走到 showNoMorePairs,因为退出时机由用户点 finished 决定)。
+     * Filter mode: Overall findNextPending will jump outside the filtered collection, so it will only be found within the collection.
+     * When there are no processable items in the collection, m_pairs.size() is returned, and the caller processes it as "No more"
+     * (The screening phase will not go to showNoMorePairs, because the exit time is determined by the user’s click on finished).
      */
     if (m_filter.active) {
         int pos = filterMemberPos(fromOrderIndex >= 0 ? fromOrderIndex : m_currentIndex);
@@ -4022,7 +3934,7 @@ int ImageDeduplicateWindow::findNextPending(int fromOrderIndex)
     if (fromOrderIndex < 0 || fromOrderIndex >= (int)m_pairs.size())
         fromOrderIndex = m_currentIndex;
 
-    // 1. 先向后搜索
+    // 1. Search first and backward
     for (int i = fromOrderIndex + 1; i < (int)m_pairs.size(); ++i) {
         std::lock_guard<std::mutex> lkState(m_pairs[i]->stateMutex);
         if (m_pairs[i]->state == PairState::Pending) {
@@ -4030,7 +3942,7 @@ int ImageDeduplicateWindow::findNextPending(int fromOrderIndex)
         }
     }
 
-    // 2. 向后没有找到，再向前搜索
+    // 2. If nothing is found backward, search forward again.
     for (int i = fromOrderIndex - 1; i >= 0; --i) {
         std::lock_guard<std::mutex> lkState(m_pairs[i]->stateMutex);
         if (m_pairs[i]->state == PairState::Pending) {
@@ -4038,12 +3950,12 @@ int ImageDeduplicateWindow::findNextPending(int fromOrderIndex)
         }
     }
 
-    // 3. 前后都没有Pending，返回 m_pairs.size()（越界位置）
+    // 3. There is no Pending before and after, return m_pairs.size() (out-of-bounds position)
     return (int)m_pairs.size();
 }
 
 /* ==================================================================
- *        单对动作的"等落盘再前进"(见 holdAdvanceUntilFileOpsSettle)
+ * Single pair action "wait for the plate to drop before moving forward" (see holdAdvanceUntilFileOpsSettle)
  * ================================================================== */
 
 int ImageDeduplicateWindow::pairIndexOf(const std::shared_ptr<PairInfo> &pair) const
@@ -4058,8 +3970,8 @@ int ImageDeduplicateWindow::pairIndexOf(const std::shared_ptr<PairInfo> &pair) c
 bool ImageDeduplicateWindow::holdAdvanceUntilFileOpsSettle(const std::shared_ptr<PairInfo> &pair)
 {
     /*
-     * 这一对确实往队列里放了 rename(计数在 enqueueFileOp 里加)。
-     * 有 -> 挂起前进,等 handleFileOpResult 收尾;没有 -> 调用方照旧立刻前进。
+     * This pair indeed puts rename into the queue (the count is added to enqueueFileOp).
+     * Yes -> Suspend progress and wait for handleFileOpResult to finish; No -> The caller still advances immediately.
      */
     if (!pair) return false;
     if (m_pairFileOpsInFlight.value(pair.get(), 0) <= 0) return false;
@@ -4070,14 +3982,14 @@ bool ImageDeduplicateWindow::holdAdvanceUntilFileOpsSettle(const std::shared_ptr
 void ImageDeduplicateWindow::advanceToNextPendingIfOn(const std::shared_ptr<PairInfo> &pair)
 {
     /*
-     * 落盘成功了,现在才允许往前走。
+     * The placement was successful, and now you are allowed to move forward.
      *
-     * 这里再确认一次"用户还停在这一对":等待期间他可能已经点了列表里别的行,
-     * 或者按了 previous。那种情况下不应该用一次成功把他拽到下一个 Pending ——
-     * 只把挂起标记清掉(调用方已清),什么都不做。
+     * Here is another confirmation that "the user is still stuck on this pair": while waiting, he may have clicked on other lines in the list.
+     * Or press previous. In that case, you shouldn't use one success to drag him to the next Pending——
+     * It only clears the pending flag (the caller has cleared it) and does nothing.
      *
-     * 调用方(handleFileOpResult)没有持锁,这里按标准锁序自己拿:
-     * m_mutex(共享) -> currentIndexMutex。
+     * The caller (handleFileOpResult) does not hold the lock, so here you can get it yourself according to the standard lock sequence:
+     * m_mutex (shared) -> currentIndexMutex.
      */
     if (!pair) return;
 
@@ -4091,14 +4003,14 @@ void ImageDeduplicateWindow::advanceToNextPendingIfOn(const std::shared_ptr<Pair
     const int nextIndex = findNextPending();
     if (nextIndex >= 0 && nextIndex < (int)m_pairs.size()) {
         displayPairByIndex(nextIndex, m_dataEpoch);
-        logLine(QString("[%1] 落盘成功,前进到 pair %2").arg(nowStr()).arg(nextIndex));
+        logLine(QString("[%1] Successful placement, advance to pair %2").arg(nowStr()).arg(nextIndex));
     } else {
         showNoMorePairs();
     }
 }
 
 /* ==================================================================
- *                            进度条(两层)
+ * Progress bar (two layers)
  * ================================================================== */
 
 void ImageDeduplicateWindow::applyProgressValue(const QString &state, int done, int total)
@@ -4106,10 +4018,10 @@ void ImageDeduplicateWindow::applyProgressValue(const QString &state, int done, 
     if (!ui.progressBar) return;
 
     /*
-     * 这里只改范围和值,不做 unpolish/polish。
-     * 每次 setValue 都 unpolish+polish 会触发整流样式重算,一张图一次会把事件循环拖住,
-     * 结果就是“进度条好像只在扫完整个文件夹时才跳一下”。
-     * 配色只在阶段切换时(见 setProgressPhaseScanning / setProgressPhasePixelDiff)刷一次。
+     * Only the range and value are changed here, not unpolish/polish.
+     * Each time setValue and unpolish+polish will trigger the rectification style recalculation, one picture at a time will drag the event loop.
+     * The result is that "the progress bar only seems to jump when the entire folder is scanned."
+     * The color matching is only brushed once when switching stages (see setProgressPhaseScanning / setProgressPhasePixelDiff).
      */
     if (total > 0) {
         if (ui.progressBar->maximum() != total)
@@ -4127,7 +4039,7 @@ void ImageDeduplicateWindow::setProgressPhaseScanning()
 {
     m_pixDiffDoneCount.store(0);
     m_pixDiffExpectedCount.store(0);
-    // 防御:上一轮如果因为异常在"冻结/批量"状态下中断,新的一轮必须从可计账状态开始
+    // Defense: If the previous round was interrupted in the "frozen/batch" state due to an exception, the new round must start from the billable state.
     m_pixDiffProgressFrozen.store(false);
     m_pixDiffBulkPhase.store(false);
     m_pixDiffPhaseStarted = false;
@@ -4135,7 +4047,7 @@ void ImageDeduplicateWindow::setProgressPhaseScanning()
     if (!ui.progressBar) return;
     m_progressState.store(0);
 
-    // 去掉pix_diff属性 -> QSS恢复第一层配色(绿chunk + 透明背景)
+    // Remove the attributes of pix_diff -> QSS restore the first layer of color (green chunk + transparent background)
     ui.progressBar->setProperty("state", QVariant());
     ui.progressBar->setRange(0, 100);
     ui.progressBar->setValue(0);
@@ -4149,8 +4061,8 @@ void ImageDeduplicateWindow::setProgressPhasePixelDiff()
     if (!ui.progressBar) return;
     m_progressState.store(1);
 
-    // 打上 pix_diff_caculating 属性:背景变绿,chunk变黄绿(第二层)
-    // 分母从0开始会随“受理任务数”增长(applyProgressValue 里会同步更新range)
+    // Mark the pix_diff_caculating attribute: the background turns green, chunk turns yellow-green (second layer)
+    // The denominator starts from 0 and will grow with the "number of accepted tasks" (range will be updated simultaneously in applyProgressValue)
     const int total = std::max(1, m_pixDiffExpectedCount.load());
     ui.progressBar->setProperty("state", "pix_diff_caculating");
     ui.progressBar->setRange(0, total);
@@ -4164,7 +4076,7 @@ void ImageDeduplicateWindow::requestProgressRefresh(bool scanning, int done, int
 {
     const int newState = scanning ? 0 : 1;
 
-    // 阶段切换:立刻做一次完整的样式刷新
+    // Stage switching: do a complete style refresh immediately
     if (m_progressState.load() != newState) {
         if (QThread::currentThread() != this->thread()) {
             QMetaObject::invokeMethod(this, [this, scanning, done, total]() {
@@ -4182,9 +4094,9 @@ void ImageDeduplicateWindow::requestProgressRefresh(bool scanning, int done, int
 
     if (QThread::currentThread() != this->thread()) {
         /*
-         * 后台线程高频上报:只记录“最新的进度值”,并且最多投递一个刷新事件。
-         * 这样事件队列不会被几千个刷新事件塞满,UI线程也不会忙着处理积压 ——
-         * 进度条就能真正一张一张地跟着走。
+         * Background thread reports frequently: only records the "latest progress value" and delivers at most one refresh event.
+         * In this way, the event queue will not be filled with thousands of refresh events, and the UI thread will not be busy processing the backlog -
+         * The progress bar can really follow you one by one.
          */
         m_progressDone.store(done, std::memory_order_relaxed);
         m_progressTotal.store(total, std::memory_order_relaxed);
@@ -4206,10 +4118,10 @@ void ImageDeduplicateWindow::requestProgressRefresh(bool scanning, int done, int
 }
 
 /* ==================================================================
- *                        DuplicatePairListView 支持
+ * DuplicatePairListView support
  * ================================================================== */
 
-/* 把PairInfo + 两端文件信息打包成列表要显示的一条快照 */
+/* Pack PairInfo + file information at both ends into a snapshot to be displayed in the list */
 static DuplicatePairItem buildPairListItem(int pairIndex,
                                            const std::shared_ptr<PairInfo> &p,
                                            const std::vector<FileEntry> &files)
@@ -4238,21 +4150,17 @@ static DuplicatePairItem buildPairListItem(int pairIndex,
         item.formatA = a.format;
         item.qualityA = a.quality;
         /*
-         * 列表行用纯 DQT 分。视觉指标是整解码才有的,几千行逐行算是不可接受的;
-         * 要看精确对比,点开那一对,pair info 会用现算的 det 重算一次。
+         * List rows are divided using pure DQT. Visual indicators are only available through integer decoding, and thousands of lines line by line are unacceptable;
+         * To see the exact comparison, click on that pair, pair info will be recalculated using the current det.
          */
         item.qualityRankA = qualityRank(a);
         item.inDuplicateA = a.inDuplicate;
         /*
-         * 缩略图直接从 FileEntry 带过来。
+         * Thumbnails are brought directly from FileEntry.
          *
-         * 【关键】这里以前是空的,于是每次 rebuildPairList(任何一次状态变化、
-         * 每次单键处理都要整表重建)都会把所有已经加载好的缩略图全部抹掉:
-         * 列表上刚显示出来的预览图瞬间变回"文件名占位",必须等视图重新
-         * paint 登记懒加载 -> 60ms 定时器 -> 再请求一轮才回来。
-         * 表现出来就是"预览图经常不显示,要手动滚一下才出来,而且一出来就是一大片"。
-         *
-         * QImage 拷贝是引用计数,几乎零成本,所以这里直接带上不会拖慢重建。
+         * The loaded thumbnail must be retained: each rebuildPairList (status change, single-click processing
+         * The entire table will be rebuilt) If you clear the thumbnail, the preview will return the file name placeholder, and you need to wait for the view to be re-registered.
+         * Lazy loading and another round of requests before recovery. QImage copies are reference counted and cost almost zero.
          */
         item.thumbA = a.thumbnail;
     }
@@ -4278,9 +4186,9 @@ void ImageDeduplicateWindow::rebuildPairList()
     QVector<DuplicatePairItem> items;
 
     /*
-     * 筛选模式:列表只显示筛选集合里的那几对。
-     * 行 -> pairIndex 是模型里的哈希映射(runForPairIndex),所以这里塞的是
-     * 真实的 m_pairs 下标,updatePairRow/refreshPairListRow 都不用改。
+     * Filter mode: The list only displays those pairs in the filtered collection.
+     * Row -> pairIndex is the hash map (runForPairIndex) in the model, so what is stuffed here is
+     * There is no need to change the real m_pairs subscript or updatePairRow/refreshPairListRow.
      */
     if (m_filter.active && !m_filter.members.empty()) {
         items.reserve((int)m_filter.members.size());
@@ -4301,10 +4209,10 @@ void ImageDeduplicateWindow::rebuildPairList()
         const std::shared_ptr<PairInfo> &p = m_pairs[i];
         if (!p) {
             /*
-             * 理论到不了这里(buildPairsFromFiles 只 push 有效 pair)。
-             * 真遇到也不能跳过 —— 跳过会让 items 的行号与 m_pairs 下标错位,
-             * 之后所有 updatePairRow(pairIndex) 都会刷到别的行上。
-             * 塞一个空占位,行号保持一一对应。
+             * The theory doesn't get here (buildPairsFromFiles is only valid for push and pair).
+             * You cannot skip it even if you encounter it - skipping will cause the line number of items to be misaligned with the subscript of m_pairs.
+             * After that, all updatePairRow(pairIndex) will be flushed to other lines.
+             * Stuff an empty placeholder, and keep the line numbers corresponding one-to-one.
              */
             DuplicatePairItem placeholder;
             placeholder.pairIndex = i;
@@ -4339,22 +4247,22 @@ void ImageDeduplicateWindow::syncPairListSelection(DuplicatePairListView::Scroll
 void ImageDeduplicateWindow::finalizePairStateChange(DuplicatePairListView::ScrollMode scrollMode)
 {
     /*
-     * 一次状态变化后的统一收尾(调用方已持有 m_mutex 与 currentIndexMutex)。
+     * Unified ending after a state change (the caller already holds m_mutex and currentIndexMutex).
      *
-     * 必须整表重建,不能只刷新被操作的那一行:
-     *   移除A/B会把引用了同一个文件的**其它pair**连带改成 InvalidA/InvalidB,
-     *   还会写 invalidCauseForA/B(点击Invalid项要跳到"肇事"的那一对)。
-     *   只刷一行的话这些行在模型里还是 Pending,表现就是:
-     *     - 状态依旧显示 Pending;
-     *     - 点击它不会触发 invalidPairActivated(视图是按模型里的state决定发哪个信号的);
-     *     - previous 回看时那一对看起来也是 Pending。
-     * pair数量在千级,整表重建开销可以忽略,换来的是一致性。
+     * The entire table must be rebuilt, not just the row being operated on:
+     * Removing A/B will change other pair that reference the same file to InvalidA/InvalidB.
+     * It will also write invalidCauseForA/B (click on the Invalid item to jump to the "trouble" pair).
+     * If you only brush one row, these rows will still be Pending in the model, and the performance will be:
+     * - The status still shows Pending;
+     * - Clicking it will not trigger invalidPairActivated (the view determines which signal to send based on state in the model);
+     * - previous That pair also looks like Pending in retrospect.
+     * The number of pair is in the thousands, and the cost of rebuilding the entire table can be ignored, in exchange for consistency.
      */
     rebuildPairList();
-    // rebuildPairList -> setPairs 会把选中重置到第0行,这里必须把选中同步回真实的
-    // m_currentIndex,否则批量操作后列表会"跳回当前显示的pair对"。
+    // rebuildPairList -> setPairs will reset the selection to row 0, where the selection must be synchronized back to the real
+    // m_currentIndex, otherwise the list will "jump back to the currently displayed pair pair" after batch operation.
     syncPairListSelectionNoLock(scrollMode);
-    // 模型reset之后再显式让整个列表重绘一次,避免已经画好的行不刷新
+    // After the model reset, explicitly redraw the entire list to prevent the already drawn rows from not being refreshed.
     if (m_pairList && m_pairList->viewport())
         m_pairList->viewport()->update();
 }
@@ -4363,12 +4271,12 @@ void ImageDeduplicateWindow::finalizePairStateChangeRows(const QVector<int> &row
                                                          DuplicatePairListView::ScrollMode scrollMode)
 {
     /*
-     * 行级收尾:只刷新"这次动作真正改到的行"。
+     * Row-level closing: only refresh "the rows actually changed by this action".
      *
-     * 和 finalizePairStateChange() 的区别只在刷新范围 —— 语义上的收尾(同步选中、
-     * 重绘视图)完全一样。单键操作走这条路,因为一次 remove A/B 通常只影响
-     * "这一对 + 引用同一个文件的少数几对";35000 对的会话里整表重建是 O(N),
-     * 每点一次都要重排一遍模型、丢掉所有已加载缩略图,这不该发生在点一个按钮上。
+     * The difference from finalizePairStateChange() is only in the refresh range - the semantic ending (synchronized selection,
+     * Redraw the view) exactly the same. Single-key operations go this route, since remove and A/B usually only affect
+     * "This pair + the few pairs that reference the same file"; the entire table reconstruction in the session of 35000 pairs is O (N),
+     * Each click requires rearranging the model and discarding all loaded thumbnails, which shouldn't happen when clicking a button.
      */
     QVector<int> uniq = rows;
     std::sort(uniq.begin(), uniq.end());
@@ -4385,15 +4293,15 @@ void ImageDeduplicateWindow::finalizePairStateChangeRows(const QVector<int> &row
 void ImageDeduplicateWindow::advanceToNextPendingAfterBatch()
 {
     /*
-     * 批量操作(右键批量 / 一键自动去重)之后调用。
+     * Called after batch operation (right-click batch/one-click automatic deduplication).
      *
-     * 在此之前的状态是:批量可能把 m_currentIndex 指向的这对也一并处理掉了
-     * (它自己就在选中范围内,或者它的 A/B 被别的 pair 移除而连带成了 Invalid)。
-     * 老代码只做 finalizePairStateChange(),列表会把这一对重新选中/显示出来,
-     * 用户看到的还是一对已经处理完的图 —— 必须再手动点一次(甚至点那个已经无效的
-     * 操作)才能前进到下一对,体验很糟。
+     * The previous state was: the pair pointed to by m_currentIndex may have been processed in batches as well.
+     * (It itself is within the selected range, or its A/B was removed by other pair and became Invalid).
+     * The old code only does finalizePairStateChange(), and the list will re-select/display this pair.
+     * What the user sees is still a pair of images that have been processed - they must manually click again (even the one that is no longer valid)
+     * Operation) to advance to the next pair, the experience is terrible.
      *
-     * 这里统一判断一次:当前这对如果已经不是 Pending,就直接跳到下一个 Pending。
+     * Here is a unified judgment: if the current pair is no longer Pending, jump directly to the next Pending.
      */
     const int pairCount = static_cast<int>(m_pairs.size());
 
@@ -4404,7 +4312,7 @@ void ImageDeduplicateWindow::advanceToNextPendingAfterBatch()
     }
 
     if (currentStillPending) {
-        // 当前这对还没被处理:保持不动,只把选中/滚动同步到位
+        // The current pair has not been processed yet: keep it still, just synchronize the selection/scroll in place
         syncPairListSelectionNoLock(DuplicatePairListView::ScrollAlways);
         return;
     }
@@ -4420,8 +4328,8 @@ void ImageDeduplicateWindow::advanceToNextPendingAfterBatch()
 void ImageDeduplicateWindow::refreshPairListRow(int pairIndex)
 {
     /*
-     * 只刷新一行(按钮/快捷键处理完单个pair后调用)。
-     * 调用方可能已经持有 m_mutex,所以走带守卫的按需加锁。
+     * Only refresh one row (called after the button/shortcut key has processed a single pair).
+     * The caller may already hold m_mutex, so the transport guard is locked on demand.
      */
     if (!m_pairList) return;
     if (pairIndex < 0 || pairIndex >= (int)m_pairs.size()) return;
@@ -4450,7 +4358,7 @@ int ImageDeduplicateWindow::findInvalidCausePair(int pairIndex, bool preferA)
     if (pairIndex < 0 || pairIndex >= (int)m_pairs.size()) return -1;
 
     std::lock_guard<std::mutex> lkState(m_pairs[pairIndex]->stateMutex);
-    const int causeA = m_pairs[pairIndex]->invalidCauseForA - 1;   // 存的是index+1
+    const int causeA = m_pairs[pairIndex]->invalidCauseForA - 1;   // What is saved is index+1
     const int causeB = m_pairs[pairIndex]->invalidCauseForB - 1;
 
     auto valid = [this](int idx) {
@@ -4472,19 +4380,19 @@ void ImageDeduplicateWindow::loadPairListThumbnails(const QVector<int> &pairIndi
     if (!m_pairList || pairIndices.isEmpty()) return;
 
     /*
-     * 缩略图统一放在 FileEntry::thumbnail 里(唯一来源),不在PairInfo里另存一份。
-     * 判断顺序:
-     *   1) FileEntry里已经有合法缩略图 -> 直接推给列表,不读盘;
-     *   2) 没有 -> 读盘生成,并写回 FileEntry(别的pair引用同一张图时下次直接命中)。
+     * The thumbnails are uniformly placed in FileEntry::thumbnail (the only source), and do not save another copy in PairInfo.
+     * Judgment order:
+     * 1) There is already a legal thumbnail in FileEntry -> push it directly to the list without reading the disk;
+     * 2) None -> Read disk to generate, and write back to FileEntry (when other pair references the same picture, it will hit directly next time).
      */
-    QVector<int> pairIdxList;   // 要填的pair
-    QVector<int> fileIdxA;      // -1表示用FileEntry里已有的缩略图,不用读盘
+    QVector<int> pairIdxList;   // pair to be filled in
+    QVector<int> fileIdxA;      // -1 means using the existing thumbnails in FileEntry without reading the disk.
     QVector<int> fileIdxB;
     /*
-     * 同时记下请求时这一对到底是哪两张图。
-     * 缩略图是异步生成的,期间可能发生重排(像素差异算完会sort),
-     * 那时 pairIndex 指向的已经是另一对了 —— 不校验就会把A的缩略图贴到B那一行,
-     * 表现出来就是“预览图和点开后的图片对完全不是同一对”。
+     * At the same time, note which two pictures are in the pair when requesting.
+     * Thumbnails are generated asynchronously and may be rearranged during this period (the pixel difference will be sort after calculation).
+     * At that time, pairIndex already points to another pair - without verification, the thumbnail of A will be pasted to the row of B.
+     * What it shows is that "the preview image and the image pair after clicking are completely different from the same pair."
      */
     QVector<int> expectIdxA;
     QVector<int> expectIdxB;
@@ -4506,7 +4414,7 @@ void ImageDeduplicateWindow::loadPairListThumbnails(const QVector<int> &pairIndi
                 const bool hasThumb = !fe.thumbnail.isNull() &&
                                       fe.thumbnail.width()  <= dedup::kThumbnailMaxSize &&
                                       fe.thumbnail.height() <= dedup::kThumbnailMaxSize;
-                return hasThumb ? -1 : fileIdx;   // -1 = 已有缩略图,不用读
+                return hasThumb ? -1 : fileIdx;   // -1 = Thumbnail already exists, no need to read it
             };
 
             pairIdxList.push_back(pairIndex);
@@ -4519,12 +4427,12 @@ void ImageDeduplicateWindow::loadPairListThumbnails(const QVector<int> &pairIndi
 
     if (pairIdxList.isEmpty()) return;
 
-    // ===== 1) 已经有缩略图的直接推给列表,不等异步 =====
+    // ===== 1) Thumbnails that already have thumbnails are pushed directly to the list without waiting for asynchronous =====
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         for (int i = 0; i < pairIdxList.size(); ++i) {
             const int pairIndex = pairIdxList[i];
-            // 校验这一对的组成没变(重排过就丢弃)
+            // Verify that the composition of this pair has not changed (discard it after rearrangement)
             {
                 if (pairIndex < 0 || pairIndex >= (int)m_pairs.size()) continue;
                 std::lock_guard<std::mutex> lkState(m_pairs[pairIndex]->stateMutex);
@@ -4545,7 +4453,7 @@ void ImageDeduplicateWindow::loadPairListThumbnails(const QVector<int> &pairIndi
         }
     }
 
-    // ===== 2) 剩下的读盘生成 =====
+    // ===== 2) Remaining disk reading and generation =====
     QStringList pathsA, pathsB;
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
@@ -4581,9 +4489,9 @@ void ImageDeduplicateWindow::loadPairListThumbnails(const QVector<int> &pairIndi
                 const int pairIndex = pairIdxList[i];
 
                 /*
-                 * 关键:投递前校验这一对还是当初那一对。
-                 * 期间可能发生过重排(像素差异算完会重新排序),那时 pairIndex
-                 * 已经指向别的图片对了,再贴上去就是"预览图错位"。
+                 * Key: Verify that this pair is still the original pair before delivery.
+                 * Rearrangement may have occurred during this period (pixel differences will be reordered after calculation), then pairIndex
+                 * I have already pointed to another picture, but when I paste it again, the "preview image is misplaced".
                  */
                 {
                     if (pairIndex < 0 || pairIndex >= (int)self->m_pairs.size()) {
@@ -4596,7 +4504,7 @@ void ImageDeduplicateWindow::loadPairListThumbnails(const QVector<int> &pairIndi
                         self->m_pairs[pairIndex]->idxB != expectIdxB[i]) {
                         if (fileIdxA[i] >= 0) ++ai;
                         if (fileIdxB[i] >= 0) ++bi;
-                        continue;   // 已经换人了,丢弃这两张缩略图
+                        continue;   // Already replaced, discard these two thumbnails
                     }
                 }
 
@@ -4633,32 +4541,30 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
     std::lock_guard<std::mutex> lkState(pairptr->stateMutex);
 
     /*
-     * "恢复为 Pending"分两件事:
-     *   1) 撤销【本对】自己做过的删除(ownRemovalBits:有效对看 state,失效对看 removedMask);
-     *   2) 没有本对删过的图时,只把 Skipped 这个标记抹掉(见下面 own == 0 的分支)。
+     * "Restore to Pending" consists of two things:
+     * 1) Undo the deletion made by [this pair] (ownRemovalBits: for valid pair state, invalid pair for removedMask);
+     * 2) If there is no deleted picture of this pair, just erase the mark Skipped (see the branch with own == 0 below).
      *
-     * 第 1 条不能替别的对做主:纯失效对在这里恢复等于把肇事那一对的 remove
-     * 一起撤销(文件回原位、兄弟对重新变 Pending),而那一对仍写着 RemovedA/B。
+     * Article 1 cannot make decisions for other pairs: restoring a purely failed pair here is equivalent to restoring the remove of the offending pair.
+     * Undo both (the file is returned to its original position, the brother pair is changed to Pending again), but that pair still reads RemovedA/B.
      *
-     * 复合态(RemovedA + InvalidB)恢复后只能回到 InvalidB:
-     * A 是本对删的,搬回来; B 是别的对删的,一动不动,只是本对不再"删过 A"。
-     * 旧实现整对拒绝,于是这种对的 A 再也拿不回来。
+     * The composite state (RemovedA + InvalidB) returns to InvalidB: after recovery
+     * A was deleted by this pair and moved back; B was deleted by another pair and remains unchanged, but this pair no longer "deletes A".
      */
     const quint8 own = ownRemovalBits(pairptr->state, pairptr->removedMask);
     if (own == 0) {
         /*
-         * 没有本对删过的图 —— 但这里必须分成三种情况。
+         * There are no deleted pictures from this pair - but here we have to break them down into three situations.
          *
-         * 以前一律拒绝,于是 Skipped 的对再也改不回 Pending(用户报的:
-         * "skipped pair 无法恢复为 pending"):跳过的对从来没删过任何文件,
-         * 它需要的是"把 Skipped 这个标记抹掉",一行磁盘操作都不用做。
+         * The skipped pair has never deleted any files, and only needs to erase the Skipped mark when restoring, no disk operations are required;
+         * If the entire category is rejected, the pair of Skipped can no longer be changed back to Pending.
          *
-         *   1) Pending:本来就是待处理,无事可做,算成功(批量里别计成失败);
-         *   2) Skipped:撤销跳过标记 -> invalidMask 为 0 就是 Pending,
-         *      否则是"某一侧确实被别的对移走了",收尾成对应的 Invalid*(别装成 Pending);
-         *   3) Invalid*(且本对一只都没删):这是被别的对牵连失效的,
-         *      在这里恢复等于替肇事那一对做主(文件会搬回、兄弟对重变 Pending,
-         *      而肇事对还写着 Removed*),继续拒绝并指路。
+         * 1) Pending: is originally to be processed and has nothing to do, so it is counted as a success (do not count it as a failure in the batch);
+         * 2) Skipped: cancels the skip mark -> invalidMask is 0, which is Pending,
+         * Otherwise, it is "one side was indeed removed by another pair" and ends up as the corresponding Invalid* (don't pretend to be Pending);
+         * 3) Invalid* (and none of the pairs were deleted): This was caused by other pairs and became invalid.
+         * Restoring here is equivalent to taking the decision for the pair that caused the accident (the files will be moved back, and the brother pair will be reset to Pending,
+         * The person who caused the accident also wrote Removed*), continuing to refuse and give directions.
          */
         if (pairptr->state == PairState::Pending)
             return true;
@@ -4666,7 +4572,7 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
         if (pairptr->state == PairState::Skipped) {
             pairptr->state = invalidStateFromMask(pairptr->invalidMask);
             pairptr->removedMask = 0;
-            logLine(QStringLiteral("[%1] 跳过的一对已恢复(收尾状态 %2;没有文件需要搬回)")
+            logLine(QStringLiteral("[%1] The skipped pair has been restored (ending status %2; no files need to be moved back)")
                         .arg(nowStr(), QString::fromUtf8(pairStateName(pairptr->state))), true);
             return true;
         }
@@ -4674,20 +4580,20 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
         const int causeA = pairptr->invalidCauseForA - 1;
         const int causeB = pairptr->invalidCauseForB - 1;
         const int cause = (causeA >= 0) ? causeA : causeB;
-        logLine(QStringLiteral("[%1] 拒绝把失效对恢复为 Pending(它没有本对删过的图,"
-                               "是被别的对牵连失效的);请到 pair %2 上修改")
+        logLine(QStringLiteral("[%1] Refuse to restore the invalid pair to Pending (it does not have the deleted pictures of this pair,"
+                               "It failed due to being implicated by other pairs); please go to pair %2 to modify it.")
                     .arg(nowStr()).arg(cause >= 0 ? QString::number(cause)
-                                                  : QStringLiteral("(未知)")), true);
+                                                  : QStringLiteral("(unknown)")), true);
         return false;
     }
 
     /*
-     * 只恢复本对删过的那一侧。
+     * Only the deleted side of the pair is restored.
      *
-     * optimisticState 传 -1:一次恢复失败时【不】回滚这一对的状态 ——
-     * 一对的两个文件可能只有一个恢复失败,回滚成"已处理"反而更不贴合实际;
-     * 保持原样让用户能看到它、再决定怎么处理。
-     * 失败的文件级回滚和"其它pair的Invalid标记"由 handleFileOpResult 负责。
+     * optimisticState passes -1: [Do not] roll back the status of this pair when a recovery fails -
+     * Only one of the two files in a pair may fail to be restored, and rolling back to "processed" is even less practical;
+     * Leave it as is so users can see it and decide what to do with it.
+     * Failed file-level rollbacks and "Invalid flags for other pair" are responsible for handleFileOpResult.
      */
     if (hasA && (own & SideBitA)) {
         const int idx = pairptr->idxA;
@@ -4701,10 +4607,10 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
     }
 
     /*
-     * 收尾状态由"还有哪一侧是别的对删掉的"决定,和 invalidMask 对齐:
-     *   invalidMask == 0 -> 真的回到 Pending;
-     *   否则            -> 仍然 Invalid*(B 还是不在,这一对依然不能操作)。
-     * invalidCause 保留着,点它还能跳回肇事那一对。
+     * The final state is determined by "which side is the other deleted pair", aligned with invalidMask:
+     * invalidMask == 0 -> really return to Pending;
+     * Otherwise -> Still Invalid* (B is still not there, this pair is still inoperable).
+     * invalidCause is retained. Click it to jump back to the pair that caused the accident.
      */
     pairptr->removedMask = 0;
     pairptr->state = invalidStateFromMask(pairptr->invalidMask);
@@ -4714,12 +4620,12 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
 void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                                               ActionRecord::Type type)
 {
-    if (blockedByFolderDecision(QStringLiteral("批量操作")))
+    if (blockedByFolderDecision(QStringLiteral("Batch operations")))
         return;
     if (m_filter.active) {
-        // 批量会跨到筛选列表以外,和"只收拾这几对"的语义冲突
-        createFloatingLabel(this, QStringLiteral("筛选状态下不能用批量操作"));
-        logLine(QStringLiteral("[%1] 筛选状态下忽略批量操作").arg(nowStr()));
+        // The batch will extend beyond the filter list, conflicting with the semantics of "only sort these pairs"
+        createFloatingLabel(this, QStringLiteral("Batch operations cannot be used in filtering state"));
+        logLine(QStringLiteral("[%1] Ignore batch operations in filtering state").arg(nowStr()));
         return;
     }
 
@@ -4739,16 +4645,16 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
         }
         if (!p) continue;
 
-        // 注意:前面的处理可能已经把这个pair变成Invalid(或变回Pending),
-        // 所以每一个都要在应用前重新判断一次,依次处理。
+        // Note: The previous processing may have changed this pair into Invalid (or back to Pending).
+        // Therefore, each one must be re-judged before application and processed in sequence.
         bool invalid = false;
-        bool sideAlive = false;   // 失效对:这次要删的那一侧还在不在
-        bool removable = false;   // 这一轮到底要不要下"只删一侧"的动作
+        bool sideAlive = false;   // Invalid pair: Is the side to be deleted this time still there?
+        bool removable = false;   // Should we perform the "only delete one side" action this round?
         {
             std::lock_guard<std::mutex> lkState(p->stateMutex);
             /*
-             * 用 pairLooksInvalid 而不是 isInvalidPairState:
-             * Skipped / Removed* 也可能"某一侧已经被别的对移走"(invalidMask)。
+             * Use pairLooksInvalid instead of isInvalidPairState:
+             * Skipped / Removed* It is also possible that "one side has been removed by another pair" (invalidMask).
              */
             invalid = pairLooksInvalid(p->state, p->invalidMask);
 
@@ -4763,12 +4669,12 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
 
         if (invalid) {
             /*
-             * 失效对不等于"什么都不能做"。
-             *   · remove A/B:删掉【还活着的那一侧】是独立决定,记成复合态
-             *     (InvalidB + RemovedA)。要删的那一侧已经没了才算跳过。
-             *   · 恢复为 Pending:只撤销本对删过的图,由 restorePairToPending 自己判断;
-             *     本对一只都没删 -> 它会返回 false,计入 skipped。
-             *   · remove both / jump:拒绝(会碰上已经被别人处理掉的那一侧)。
+             * Failure does not mean "can't do anything".
+             * · remove A/B: Deleting [the side that is still alive] is an independent decision and is recorded as a composite state
+             * (InvalidB + RemovedA). The side to be deleted is not skipped until it is gone.
+             * · Restoring to Pending: will only undo the deleted pictures, and it is up to restorePairToPending to make its own judgment;
+             * None of this pair has been deleted -> it will return false, included in skipped.
+             * · remove both / jump: rejected (will encounter the side that has been processed by others).
              */
             if (removable) {
                 bool ok = false;
@@ -4780,14 +4686,14 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                     const quint8 targetBit = targetA ? SideBitA : SideBitB;
 
                     /*
-                     * 批量改判成单侧删除时，先把"本对删过、但这次要保留的那一侧"
-                     * 搬回原位。否则经典的批量链会卡出僵尸复合态：
-                     *   A-B 与 A-C 共用 A；先在两对上 remove B，
-                     *   再批量 remove A -> B-C 变成 RemovedB + InvalidA，
-                     *   到它时 A 已经不在，旧逻辑直接 skip，B 就永远留在 duplicate。
+                     * When changing the batch to unilateral deletion, first delete "the side of the pair that has been deleted but is to be retained this time"
+                     * Move back into place. Otherwise, the classic batch chain will get stuck in the zombie complex state:
+                     * A-B and A-C share A; first on the two pairs remove B,
+                     * Then batch remove A -> B-C becomes RemovedB + InvalidA,
+                     * By that time A is no longer there, the old logic is directly skip, and B will always stay in duplicate.
                      *
-                     * 只搬"本对自己删过"的那一侧；invalidMask 里那一侧是别的对
-                     * 删的，不能替别的对做主。
+                     * Only move the side of "this pair I deleted"; that side of invalidMask is other pairs
+                     * Those who delete cannot make decisions for other pairs.
                      */
                     bool restoredKeep = false;
                     if (keepIdx >= 0 && keepIdx < (int)m_files.size()
@@ -4798,12 +4704,12 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                             restoredKeep = true;
 
                             /*
-                             * 状态收口:
-                             *   · Invalid 状态/Skipped 的 own removal 在 removedMask 里,
-                             *     只清掉保留侧的位(Invalid 显示状态按剩余
-                             *     invalidMask 收敛,Skipped 本身保留);
-                             *   · Removed 状态的 own removal 在 state 里,按剩余位收敛;
-                             *     剩 0 时按 invalidMask 落回对应的 Invalid 状态。
+                             * Status closing:
+                             * · Invalid status/own of Skipped removal in removedMask,
+                             * Only clear the bits on the reserved side (Invalid Display status by pressing the remaining
+                             * invalidMask converges, Skipped itself remains);
+                             * · Removed state own removal in state, converge according to the remaining bits;
+                             * When 0 is left, press invalidMask to return to the corresponding Invalid state.
                              */
                             p->invalidMask = quint8(p->invalidMask & ~keepBit);
                             if (targetA) p->invalidCauseForB = 0;
@@ -4832,7 +4738,7 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                                 p->removedMask = 0;
                             }
 
-                            logLine(QStringLiteral("[%1] 批量改判:先恢复保留侧 %2 (pair %3)")
+                            logLine(QStringLiteral("[%1] Batch modification: restore the reserved side first %2 (pair %3)")
                                         .arg(nowStr(),
                                              QDir::toNativeSeparators(
                                                  m_files[keepIdx].currentPath),
@@ -4845,9 +4751,9 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                         ok = removeSideOfPair(p, targetA);
                     } else if (restoredKeep) {
                         /*
-                         * 目标侧本来就不在(常见:它刚被同一批前面的 pair 弄失效),
-                         * 但保留侧已经按本次意图搬回来了 —— 这一步就是成功,
-                         * 不能再按旧逻辑 skip 成"什么都没做"。
+                         * The target side is not there to begin with (common: it has just been disabled by the previous pair in the same batch),
+                         * But the reserved side has been moved back according to this intention - this step is success.
+                         * We can no longer follow the old logic of skip into "doing nothing".
                          */
                         ok = true;
                     }
@@ -4875,44 +4781,44 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
         ++applied;
     }
 
-    // 前面pair的状态变化会影响后面pair的Invalid状态,整体刷一遍。
-    // 批量操作时用 ScrollNever:滚动位置交给下面的 advanceToNextPendingAfterBatch 决定,
-    // 免得整表重建+同步选中把用户滚了半天的列表又拽回原来那一对。
+    // The status change of pair in the front will affect the Invalid status of pair in the back. Refresh it as a whole.
+    // During batch operations, use ScrollNever: to determine the scroll position to advanceToNextPendingAfterBatch below,
+    // This prevents the whole table reconstruction + synchronization selection from dragging the list that the user has been scrolling for a long time back to the original pair.
     /*
-     * 批量操作的提示音(bubble pop):和单对的 pop 明显不同,
-     * 用户一听就知道"刚才那一下是按选区处理的、不是只动了屏幕上这一对"。
-     * 一对都没处理成(全被跳过)就不响 —— 那说明想法没落地,不该给"成功"的反馈。
+     * The prompt tone for batch operation (bubble pop): is obviously different from the single pair pop.
+     * As soon as the user hears it, he will know that "the click just now was done according to the selection, not just the pair on the screen."
+     * If a pair is not processed (all are skipped) and the sound does not sound - that means the idea has not been implemented, and "success" feedback should not be given.
      */
     if (applied > 0)
         dedupenv::playSound(DedupSound::BatchAction);
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         /*
-         * 登记"本线程已持有 m_mutex":下面 finalizePairStateChange /
+         * Register "This thread already holds m_mutex": below finalizePairStateChange /
          * advanceToNextPendingAfterBatch -> displayPairByIndex -> displayPair
-         * 内部都会走 IWD_WITH_MMUTEX_SHARED()。不登记的话它们会以为自己没持锁,
-         * 在已经持共享锁的情况下再拿一次 —— SRWLock 上共享锁重入虽然通常可行,
-         * 但一旦某条路径改成排他就会直接死锁,所以统一用深度标记挡住。
+         * Internally, IWD_WITH_MMUTEX_SHARED() will be used. If you don't register, they will think they don't hold the lock.
+         * Obtain the shared lock again when the shared lock is already held - although reentrancy of the shared lock on SRWLock is usually feasible,
+         * But once a certain path is changed to exclusive, it will directly deadlock, so it is blocked with depth markers.
          */
         MMutexScope mScope(g_iwdMMutexDepth);
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
-        // 当前显示的这对如果也被批量处理掉了,直接前进到下一个 Pending,
-        // 而不是把一对已经处理完的图留在屏幕上让用户"再点一次才能走"。
+        // If the currently displayed pair is also processed in batches, go directly to the next Pending,
+        // Instead of leaving a pair of processed images on the screen for the user to "click again to leave".
         advanceToNextPendingAfterBatch();
     }
 
-    logLine(QString("[%1] 批量操作完成,共处理 %2 / %3 个pair")
+    logLine(QString("[%1] Batch operation completed, a total of %2 / %3 pair processed")
                 .arg(nowStr()).arg(applied).arg(ordered.size()), true);
     if (skippedInvalid > 0) {
-        logLine(QStringLiteral("[%1] 批量操作跳过 %2 个对(要删的那一侧已经不在,"
-                               "或失效对里没有本对删过的图可撤销)")
+        logLine(QStringLiteral("[%1] Batch operation skips %2 pairs (the side to be deleted is no longer there,"
+                               "Or if there is no deleted image in the invalid pair, it can be undone)")
                     .arg(nowStr()).arg(skippedInvalid), true);
     }
 }
 
 /* ==================================================================
- *                      显示图缓存(滑动窗口)
+ * Display image cache (sliding window)
  * ================================================================== */
 
 bool ImageDeduplicateWindow::getDisplayCache(int pairIndex, QImage &outA, QImage &outB)
@@ -4925,7 +4831,7 @@ bool ImageDeduplicateWindow::getDisplayCache(int pairIndex, QImage &outA, QImage
             return false;
     }
 
-    // 显示图就存在 PairInfo 里,直接取 displayPairA / displayPairB
+    // The display image exists in PairInfo, directly get displayPairA / displayPairB
     if (pairIndex < 0 || pairIndex >= (int)m_pairs.size()) return false;
     const auto &p = m_pairs[pairIndex];
     if (!p) return false;
@@ -4965,23 +4871,23 @@ bool ImageDeduplicateWindow::markDisplayPrefetchInFlight(int pairIndex)
     if (pairIndex < 0) return false;
     std::lock_guard<std::mutex> lk(m_displayCacheMutex);
 
-    // 单调时钟:系统时间被改也不影响"在飞多久"的判断
+    // Monotonic clock: Even if the system time is changed, it will not affect the judgment of "how long you have been flying"
     const qint64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now().time_since_epoch()).count();
     auto it = m_displayPrefetchInFlight.find(pairIndex);
     if (it != m_displayPrefetchInFlight.end()) {
         /*
-         * 20 秒还没结束的"在飞"标记,按陈旧标记处理。
+         * "Flying" marks that have not expired within 20 seconds will be treated as stale marks.
          *
-         * 正常一对图(哪怕 56MP)也就 2 秒左右;超过 20 秒只可能是:
-         *   · 任务所在线程出了意外,guard 没跑到;
-         *   · 下标被重排过,任务按旧下标清了标记,新下标留在这里。
-         * 这两种情况如果继续信任标记,这一对就永远不再派发、永远不上屏。
-         * 宁可多解码一次,也不能把图卡死。
+         * A normal pair of pictures (even 56MP) only takes about 2 seconds; more than 20 seconds can only be:
+         * · An accident occurred in the thread where the task is located, and guard did not run;
+         * · The subscript has been rearranged, the task is marked according to the old subscript, and the new subscript remains here.
+         * If you continue to trust the mark in these two situations, this pair will never be distributed and never appear on the screen.
+         * I would rather decode it one more time than freeze the picture.
          */
         if (now - it.value() < kDisplayPrefetchStaleMs)
-            return false;   // 真的还有人在做
-        qDebug() << QStringLiteral("[prefetchDisplay] pair=%1 的 in-flight 标记已存在 %2ms,视为陈旧并重新派发")
+            return false;   // There are really people doing it
+        qDebug() << QStringLiteral("[prefetchDisplay] in-flight tag of pair=%1 already exists %2ms, it is regarded as stale and redistributed")
                         .arg(pairIndex).arg(now - it.value());
     }
 
@@ -4997,7 +4903,7 @@ void ImageDeduplicateWindow::clearDisplayPrefetchInFlight(int pairIndex)
 
 void ImageDeduplicateWindow::pruneDisplayCache(const QSet<int> &keepPairs)
 {
-    // 先收集要淘汰的下标(只持自己的锁),再去清 PairInfo 里的图
+    // First collect the subscripts to be eliminated (only hold your own lock), and then clear the pictures in PairInfo
     QVector<int> evicted;
     {
         std::lock_guard<std::mutex> lk(m_displayCacheMutex);
@@ -5019,7 +4925,7 @@ void ImageDeduplicateWindow::pruneDisplayCache(const QSet<int> &keepPairs)
         const auto &p = m_pairs[pairIndex];
         if (!p) continue;
         std::lock_guard<std::mutex> lkState(p->stateMutex);
-        p->displayPairA = QImage();   // 引用清零 -> 像素立刻释放
+        p->displayPairA = QImage();   // Reference is cleared -> pixel is released immediately
         p->displayPairB = QImage();
         p->displayPairReady = false;
     }
@@ -5028,15 +4934,15 @@ void ImageDeduplicateWindow::pruneDisplayCache(const QSet<int> &keepPairs)
 void ImageDeduplicateWindow::clearDisplayPairImagesLocked()
 {
     /*
-     * 只动 PairInfo 里的显示图,不碰 m_mutex ——
-     * 调用方必须已经持有 m_mutex(共享或排他都可以)。
-     * 之所以拆出这个函数:clearState() 是在 load() 已经持有 m_mutex 排他锁的情况下被调用的,
-     * 如果里面再去拿一次 m_mutex 就会自锁。
+     * Only move the display image in PairInfo, do not touch m_mutex ——
+     * The caller must already hold m_mutex (either shared or exclusive).
+     * The reason why this function is removed: clearState() is called when load() already holds the m_mutex exclusive lock.
+     * If you go inside to get m_mutex again, it will lock itself.
      */
     for (auto &p : m_pairs) {
         if (!p) continue;
         std::lock_guard<std::mutex> lkState(p->stateMutex);
-        p->displayPairA = QImage();   // 引用清零 -> 像素立刻释放
+        p->displayPairA = QImage();   // Reference is cleared -> pixel is released immediately
         p->displayPairB = QImage();
         p->displayPairReady = false;
     }
@@ -5050,30 +4956,30 @@ void ImageDeduplicateWindow::clearDisplayCache()
     std::lock_guard<std::mutex> lkCache(m_displayCacheMutex);
     m_displayCacheIndex.clear();
     /*
-     * 注意:这里【不】清 m_displayPrefetchInFlight。
-     * 那些标记由各自的后台任务在结束时(RAII guard)自己摘掉;
-     * 强行清掉会让"同一对重复派发"的保护失效。
-     * 数据换了代(epoch)时后台任务本来就会自行放弃并摘标记。
+     * Note: [Do not] clear m_displayPrefetchInFlight here.
+     * Those marks are removed by their respective background tasks at the end (RAII guard);
+     * Forcibly clearing them will invalidate the protection of "repeated distribution of the same pair".
+     * When the data generation is changed (epoch), the background task will give up and remove the mark on its own.
      */
 }
 
 QVector<int> ImageDeduplicateWindow::collectDisplayWindowPairs(int centerIndex) const
 {
-    // 显示图缓存和 pixel diff 预取共用同一套窗口规则(向前Pending / 向后非Invalid)
+    // The display cache and pixel diff prefetch share the same set of window rules (forward Pending / backward non-Invalid)
     return collectPrefetchWindowPairs(centerIndex);
 }
 
 void ImageDeduplicateWindow::prefetchDisplayWindow(const QVector<int> &windowPairs, int epoch)
 {
     /*
-     * 注意:本函数不获取 m_mutex,也不获取 currentIndexMutex。
-     * (调用方可能正持有 currentIndexMutex,而且后台排序线程会持 m_mutex 等 currentIndexMutex,
-     *  在这里去拿 m_mutex 就是锁序反转 -> 死锁。)
+     * Note: This function does not obtain m_mutex, nor does it obtain currentIndexMutex.
+     * (The caller may be holding currentIndexMutex, and the background sort thread will be holding m_mutex, etc. currentIndexMutex,
+     * Getting m_mutex here is lock order reversal -> deadlock. )
      *
-     * 1) 先按窗口裁剪缓存,窗口外的立刻释放;
-     * 2) 窗口内已缓存的跳过;
-     * 3) 剩余的交给后台线程:读原图 -> 原始分辨率对齐 -> 转QImage -> 塞进缓存。
-     *    后台任务里自己会拿 m_mutex 做快照/校验,锁序是 m_mutex -> cacheMutex,和别处一致。
+     * 1) First crop the cache according to the window, and release the ones outside the window immediately;
+     * 2) Skip cached data within the window;
+     * 3) The rest is handed over to the background thread: read the original image -> align the original resolution -> transfer to QImage -> stuff into the cache.
+     * In the background task, I will take m_mutex for snapshot/verification, and the lock sequence is m_mutex -> cacheMutex, which is consistent with other places.
      */
     QSet<int> keep;
     keep.reserve(windowPairs.size());
@@ -5081,7 +4987,7 @@ void ImageDeduplicateWindow::prefetchDisplayWindow(const QVector<int> &windowPai
         keep.insert(idx);
     pruneDisplayCache(keep);
 
-    // 找出还没缓存的
+    // Find the ones that haven’t been cached yet
     QVector<int> need;
     for (int idx : std::as_const(windowPairs)) {
         QImage a, b;
@@ -5091,12 +4997,12 @@ void ImageDeduplicateWindow::prefetchDisplayWindow(const QVector<int> &windowPai
     if (need.isEmpty()) return;
 
     /*
-     * 每个 pair 一个任务丢进全局池,让多核同时干 —— 原来是一个串行 for 循环,
-     * 窗口里 5 对就依次解码+对齐 5 张大图,串起来就是"切过去还得等好几秒"。
-     * 解码/对齐都是只读各自 FileEntry 的 m_mat,互不干扰,cv::Mat 引用计数是线程安全的。
-     * 写缓存由 putDisplayCache 自己的锁保护,顺序无所谓。
+     * Each pair task is thrown into the global pool, allowing multiple cores to work at the same time - it turns out to be a serial for loop,
+     * If there are 5 pairs in the window, the 5 large pictures will be decoded and aligned in sequence, which together means "it will take several seconds to cut through".
+     * Decoding/alignment are all read-only m_mat of respective FileEntry and do not interfere with each other. cv::Mat reference counting is thread-safe.
+     * The write cache is protected by putDisplayCache's own lock, the order does not matter.
      *
-     * 每个pair用 in-flight 标记登记:同一对不会重复派发(prefetch 可能被反复触发)。
+     * Each pair is registered with the in-flight tag: the same pair will not be distributed repeatedly (prefetch may be triggered repeatedly).
      */
     for (int pairIndex : std::as_const(need)) {
         prepareDisplayPairAsync(pairIndex, epoch);
@@ -5105,25 +5011,25 @@ void ImageDeduplicateWindow::prefetchDisplayWindow(const QVector<int> &windowPai
 
 void ImageDeduplicateWindow::prepareDisplayPairAsync(int pairIndex, int epoch)
 {
-    // 窗口正在析构:别再往池里丢任务(见析构里的 m_tearingDown 说明)
+    // The window is being destroyed: don't throw any more tasks into the pool (see the description of m_tearingDown in destruction)
     if (m_tearingDown.load()) return;
 
     QPointer<ImageDeduplicateWindow> self(this);
 
-    // 已经在预取队列里了:后台完成时会自己回 UI 换图,不用重复派发
+    // Already in the prefetch queue: when the background is completed, it will return to UI to change the image without having to send it repeatedly.
     if (!markDisplayPrefetchInFlight(pairIndex))
         return;
 
     /*
-     * 派发到窗口自己的 m_prefetchPool(不是全局池):析构时 waitForDone 才管得住它。
-     * 池是 this 的子对象,生命周期覆盖整个窗口;任务体里仍然只认 QPointer,
-     * 万一窗口先没了也不会去解引用。
+     * Distributed to the window's own m_prefetchPool (not the global pool): waitForDone can only take care of it during destruction.
+     * The pool is a sub-object of this, and its life cycle covers the entire window; only QPointer is still recognized in the task body.
+     * If the window disappears first, it will not be dereferenced.
      */
     QtConcurrent::run(m_prefetchPool, [self, pairIndex, epoch]() {
         QElapsedTimer taskTimer;
         taskTimer.start();
 
-        // 无论走哪条 return,离开时都要清掉 in-flight 标记
+        // No matter which road you take return, clear the in-flight mark when you leave.
         struct InFlightGuard {
             QPointer<ImageDeduplicateWindow> w;
             int idx;
@@ -5141,7 +5047,7 @@ void ImageDeduplicateWindow::prepareDisplayPairAsync(int pairIndex, int epoch)
             if (!p) return;
             idxA = p->idxA;
             idxB = p->idxB;
-            // 路径只用于失败日志(定位"到底是哪张图打不开"),在锁内拷一份
+            // The path is only used for failure logs (locating "which picture cannot be opened"), make a copy in the lock
             if (idxA >= 0 && idxA < (int)self->m_files.size())
                 pathA = self->m_files[idxA].currentPath;
             if (idxB >= 0 && idxB < (int)self->m_files.size())
@@ -5150,16 +5056,16 @@ void ImageDeduplicateWindow::prepareDisplayPairAsync(int pairIndex, int epoch)
         if (idxA < 0 || idxB < 0) return;
 
         /*
-         * 失败上报。
+         * Report failure.
          *
-         * 以前这里所有失败分支都是静默 return:界面上只能看到"图一直不上屏",
-         * 然后等 8 秒超时去猜。现在把原因(哪一侧、路径、文件在不在、解码/对齐/
-         * 转换哪一步失败)带回 UI 线程,由 onDisplayPairLoadFailed 统一收尾 ——
-         * 该清空显示区就清空,该记日志就记日志。
+         * In the past, all failed branches here were silent. On the return: interface, you could only see "The picture never appears on the screen."
+         * Then wait for the 8 second timeout to guess. Now put the reasons (which side, path, file exists, decoding/alignment/
+         * Which step of the conversion failed) brings back the UI thread, and ends it uniformly with onDisplayPairLoadFailed ——
+         * When the display area needs to be cleared, the display area is cleared, and when the log needs to be recorded, the log is recorded.
          */
         auto reportFailure = [self, pairIndex, epoch, &taskTimer](const QString &why) {
             if (!self) return;
-            qDebug().noquote() << QStringLiteral("[prefetchDisplay] pair=%1 失败(耗时 %2ms): %3")
+            qDebug().noquote() << QStringLiteral("[prefetchDisplay] pair=%1 failed (time consuming %2ms): %3")
                                       .arg(pairIndex).arg(taskTimer.elapsed()).arg(why);
             QMetaObject::invokeMethod(self, [self, pairIndex, epoch, why]() {
                 if (!self) return;
@@ -5169,59 +5075,59 @@ void ImageDeduplicateWindow::prepareDisplayPairAsync(int pairIndex, int epoch)
 
         auto describeFile = [](int idx, const QString &path) -> QString {
             if (path.isEmpty())
-                return QStringLiteral("idx=%1(路径为空)").arg(idx);
+                return QStringLiteral("idx=%1 (path is empty)").arg(idx);
             return QStringLiteral("%1(idx=%2, %3)")
                 .arg(path).arg(idx)
-                .arg(QFile::exists(path) ? QStringLiteral("存在") : QStringLiteral("文件不存在"));
+                .arg(QFile::exists(path) ? QStringLiteral("exist") : QStringLiteral("File does not exist"));
         };
 
         cv::Mat a, b, aAl, bAl;
         try {
             {
                 /*
-                 * 只持 m_mutex(m_files 的容器稳定性需要它),【不】持 cacheMutex:
-                 * ensureMatCached 自己管理锁,解码那段只占该文件的 matMutex ——
-                 * 这一对的解码和其它 pair 的解码可以真正并行,不再互相排队。
+                 * Only hold m_mutex (required for container stability of m_files), [do not] hold cacheMutex:
+                 * ensureMatCached manages the lock by itself and decodes the section that only occupies the file matMutex ——
+                 * The decoding of this pair and the decoding of other pair can be truly parallel, no longer queuing each other.
                  *
-                 * 句柄必须由 ensureMatCached 在锁内交出来(outMat),不能 ensure 完再去读
-                 * m_files[].m_mat —— 那中间有窗口:别的线程可能刚好把这个下标从 LRU 淘汰并
-                 * releaseMat,这里就会拿到空矩阵然后直接放弃,表现为"图一直不上屏"。
+                 * The handle must be handed over by ensureMatCached in the lock (outMat), and cannot be read again after ensure
+                 * m_files[].m_mat - There is a window in the middle: other threads may just eliminate this subscript from LRU and replace it
+                 * releaseMat, here you will get an empty matrix and then give up directly, which means "the picture never appears on the screen".
                  */
                 std::shared_lock<std::shared_mutex> lk(self->m_mutex);
                 const bool okA = self->ensureMatCached(idxA, 1, idxA, idxB, &a);
                 const bool okB = self->ensureMatCached(idxB, 1, idxA, idxB, &b);
                 if (!okA || !okB) {
                     /*
-                     * 文件正在搬运(auto remove / restore 是异步的)时读不到属正常,
-                     * 不是"坏图":搬完 handleFileOpResult 会给 pending/当前对补派一次。
-                     * 这里绝不能上报失败 —— 否则界面会立刻把这一对标成"图片无法显示",
-                     * 而它 200ms 后其实就能正常打开了。
+                     * It is normal that the file cannot be read while it is being moved (auto remove / restore is asynchronous).
+                     * It is not a "bad picture": after moving handleFileOpResult, pending/ will be sent to the current pair once.
+                     * Failure must not be reported here - otherwise the interface will immediately mark this pair as "The picture cannot be displayed",
+                     * And it can actually be opened normally after 200ms.
                      */
                     if (self->hasPendingFileOp(idxA) || self->hasPendingFileOp(idxB)) {
-                        qDebug() << QStringLiteral("[prefetchDisplay] pair=%1 有文件正在搬运,等搬完再重试")
+                        qDebug() << QStringLiteral("[prefetchDisplay] pair=%1 There are files being moved. Please try again after the move is completed.")
                                         .arg(pairIndex);
                         return;
                     }
-                    reportFailure(QStringLiteral("pair %1 图片解码失败: A=%2 [%3], B=%4 [%5]")
+                    reportFailure(QStringLiteral("pair %1 Picture decoding failed: A=%2 [%3], B=%4 [%5]")
                                       .arg(pairIndex)
                                       .arg(describeFile(idxA, pathA),
-                                           okA ? QStringLiteral("ok") : QStringLiteral("解码失败"))
+                                           okA ? QStringLiteral("ok") : QStringLiteral("Decoding failed"))
                                       .arg(describeFile(idxB, pathB),
-                                           okB ? QStringLiteral("ok") : QStringLiteral("解码失败")));
+                                           okB ? QStringLiteral("ok") : QStringLiteral("Decoding failed")));
                     return;
                 }
             }
             if (a.empty() || b.empty()) {
-                reportFailure(QStringLiteral("pair %1 图片矩阵为空(缓存竞态): A %2x%3, B %4x%5")
+                reportFailure(QStringLiteral("pair %1 The image matrix is empty (cache race condition): A %2x%3, B %4x%5")
                                   .arg(pairIndex).arg(a.cols).arg(a.rows)
                                   .arg(b.cols).arg(b.rows));
                 return;
             }
 
-            // 原始分辨率对齐:小的放大到大的尺寸,不降采样
+            // Native resolution alignment: small upscaling to large size, no downsampling
             self->makeAlignedPair(a, b, aAl, bAl);
             if (aAl.empty() || bAl.empty()) {
-                reportFailure(QStringLiteral("pair %1 对齐失败: A %2x%3 ch=%4 -> %5x%6, "
+                reportFailure(QStringLiteral("pair %1 Alignment failed: A %2x%3 ch=%4 -> %5x%6,"
                                              "B %7x%8 ch=%9 -> %10x%11")
                                   .arg(pairIndex)
                                   .arg(a.cols).arg(a.rows).arg(a.channels())
@@ -5232,16 +5138,16 @@ void ImageDeduplicateWindow::prepareDisplayPairAsync(int pairIndex, int epoch)
             }
 
             /*
-             * 转成显示用的 QImage。
-             * 不透明的图会走 Format_RGB32 —— 实测 12.6MP 下 QPixmap::fromImage
-             * 从 24~29ms 降到 0ms(无需格式转换),绘制时也不再走棋盘格。
-             * 真的带透明像素的图仍然保留 RGBA,观感不变。
-             * 这遍转换在后台线程,不占 UI。
+             * Convert to QImage for display.
+             * Opaque pictures will move Format_RGB32 - Actual measurement 12.6MP Next QPixmap::fromImage
+             * From 24~29ms to 0ms (no format conversion required), the checkerboard pattern is no longer used when drawing.
+             * Real pictures with transparent pixels still retain RGBA, and the look and feel remains unchanged.
+             * This conversion is in the background thread and does not occupy UI.
              */
             QImage imgA = cvMatToDisplayQImage(aAl);
             QImage imgB = cvMatToDisplayQImage(bAl);
             if (imgA.isNull() || imgB.isNull()) {
-                reportFailure(QStringLiteral("pair %1 显示转换失败: A %2x%3 ch=%4 depth=%5 -> %6, "
+                reportFailure(QStringLiteral("pair %1 Display conversion failed: A %2x%3 ch=%4 depth=%5 -> %6,"
                                              "B %7x%8 ch=%9 depth=%10 -> %11")
                                   .arg(pairIndex)
                                   .arg(aAl.cols).arg(aAl.rows).arg(aAl.channels()).arg(aAl.depth())
@@ -5253,38 +5159,38 @@ void ImageDeduplicateWindow::prepareDisplayPairAsync(int pairIndex, int epoch)
 
             if (!self) return;
 
-            // 写缓存前再确认一次:期间可能发生过排序,下标对应的pair已经变了
+            // Confirm again before writing to the cache: sorting may have occurred during the period, and the pair corresponding to the subscript has changed.
             {
                 std::shared_lock<std::shared_mutex> lk(self->m_mutex);
                 if (epoch != self->m_dataEpoch) return;
                 if (pairIndex < 0 || pairIndex >= (int)self->m_pairs.size()) return;
                 const auto &p = self->m_pairs[pairIndex];
-                if (!p || p->idxA != idxA || p->idxB != idxB) return;  // 已经换人了,丢弃
+                if (!p || p->idxA != idxA || p->idxB != idxB) return;  // Already replaced, discarded
             }
             self->putDisplayCache(pairIndex, imgA, imgB);
-            qDebug() << QStringLiteral("[prefetchDisplay] pair=%1 完成,耗时 %2ms (A:%3x%4 B:%5x%6)")
+            qDebug() << QStringLiteral("[prefetchDisplay] pair=%1 Completed, time consuming %2ms (A:%3x%4 B:%5x%6)")
                             .arg(pairIndex).arg(taskTimer.elapsed())
                             .arg(imgA.width()).arg(imgA.height())
                             .arg(imgB.width()).arg(imgB.height());
 
             /*
-             * 回 UI 线程换图。
+             * Return to UI thread to change the picture.
              *
-             * 这一步是"未命中也能不卡"的关键:displayPair 在未命中时直接返回、
-             * 屏幕上先留着上一对图,由这里在准备好之后把新图换上去。
-             * 通过队列投递到 UI 线程执行,所以绘制的线程亲和性没有问题。
-             * pairIndex 已经不对应当前显示项时,applyDisplayImagesFromCache 会自己丢弃。
+             * This step is the key to "not getting stuck even if you miss": displayPair returns directly when it misses,
+             * The previous pair of pictures will remain on the screen, and the new pictures will be replaced from here when ready.
+             * It is delivered to the UI thread for execution through the queue, so there is no problem with the thread affinity of drawing.
+             * When pairIndex no longer corresponds to the current display item, applyDisplayImagesFromCache will be discarded by itself.
              */
             QMetaObject::invokeMethod(self, [self, pairIndex, epoch]() {
                 if (!self) return;
                 self->applyDisplayImagesFromCache(pairIndex, epoch);
             }, Qt::QueuedConnection);
         } catch (const std::exception &e) {
-            // 单张失败不影响其它prefetch,但必须让界面知道(否则就是"图一直不上屏")
-            reportFailure(QStringLiteral("pair %1 显示图预处理异常: %2")
+            // The failure of a single image does not affect other prefetch, but the interface must be informed (otherwise it will be "the picture never appears on the screen")
+            reportFailure(QStringLiteral("pair %1 Display image preprocessing exception: %2")
                               .arg(pairIndex).arg(QString::fromUtf8(e.what())));
         } catch (...) {
-            reportFailure(QStringLiteral("pair %1 显示图预处理异常(未知类型)").arg(pairIndex));
+            reportFailure(QStringLiteral("pair %1 Display image preprocessing exception (unknown type)").arg(pairIndex));
         }
     });
 }
@@ -5294,8 +5200,8 @@ void ImageDeduplicateWindow::applyDisplayImagesFromCache(int pairIndex, int epoc
     if (epoch != m_dataEpoch) return;
 
     /*
-     * 之前被"显示图未就绪"拦下的切换,现在可以真正完成了。
-     * displayPairByIndex 会去拿 m_mutex 共享锁,所以必须在 currentIndexMutex 之外调用。
+     * Switching that was previously blocked by "Display image not ready" can now be truly completed.
+     * displayPairByIndex will get the m_mutex shared lock, so it must be called outside currentIndexMutex.
      */
     if (m_pendingDisplayIndex >= 0
         && pairIndex == m_pendingDisplayIndex
@@ -5308,7 +5214,7 @@ void ImageDeduplicateWindow::applyDisplayImagesFromCache(int pairIndex, int epoc
     }
 
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
-    if (pairIndex != m_currentIndex) return;   // 用户已经切走了,别把旧图盖上去
+    if (pairIndex != m_currentIndex) return;   // The user has already cut it, don't cover the old picture
 
     QImage imgA, imgB;
     if (!getDisplayCache(pairIndex, imgA, imgB)) return;
@@ -5318,14 +5224,14 @@ void ImageDeduplicateWindow::applyDisplayImagesFromCache(int pairIndex, int epoc
     m_pixB = QPixmap::fromImage(imgB);
 
     m_showingA = true;
-    m_currentPairImageUnavailable = false;   // 后台补图成功:恢复正常角标
+    m_currentPairImageUnavailable = false;   // The background image was added successfully: the normal corner mark was restored
     m_currentPairImageLoading = false;
-    m_displayLoadFailedIndices.remove(pairIndex);   // 之前失败过也不再算"坏图"
+    m_displayLoadFailedIndices.remove(pairIndex);   // Even if you have failed before, it is no longer considered a "bad picture"
     m_awaitingPaintSerial = m_display->setPixmap(m_pixA);
     m_display->fitToWidget(true);
     m_display->clearLargeZoomedFlag();
 
-    qDebug() << QStringLiteral("[displayPair] pair=%1 后台加载完成,已上屏 (A:%2x%3 B:%4x%5)")
+    qDebug() << QStringLiteral("[displayPair] pair=%1 The background loading is completed and the screen is on (A:%2x%3 B:%4x%5)")
                     .arg(pairIndex)
                     .arg(imgA.width()).arg(imgA.height())
                     .arg(imgB.width()).arg(imgB.height());
@@ -5335,17 +5241,17 @@ void ImageDeduplicateWindow::showPairImagesUnavailable(int pairIndex, const QStr
                                                       bool stillLoading)
 {
     /*
-     * 图片拿不到时的唯一显示收尾。
+     * The only show ending when pictures are not available.
      *
-     * 【为什么必须清空而不是留着上一对】
-     * 侧栏/角标/currentIndex 都已经指向这一对,只有画面还是上一对 ——
-     * 用户没有任何办法知道自己看的不是当前对。按下 remove 时,
-     * 删掉的是"看不见的那一对"里的文件,而且无法撤销。
-     * 空白 + 明确角标是唯一不会骗人的状态。
+     * [Why must we clear it instead of keeping the previous pair]
+     * The sidebar/corner mark/currentIndex already points to this pair, only the picture is still the previous pair——
+     * There is no way for the user to know that what he is looking at is not the current pair. When pressing remove,
+     * The files in the "invisible pair" are deleted and cannot be undone.
+     * Blank + clear subtitles are the only states that are not deceptive.
      *
-     * 清空是"控件内容"层面的:setPixmap(QPixmap()) 会把 m_pix 置空,
-     * 下一次 paint 画底色 + 角标。这里不等 paint ——
-     * 等 paint 再改状态会让 3 秒兜底/失败回调互相等待。
+     * Clearing is at the "control content" level: setPixmap(QPixmap()) will leave m_pix empty.
+     * Next time paint paint background color + corner mark. No waiting here paint ——
+     * Waiting for paint to change the status will cause the 3-second bottom-up/failure callbacks to wait for each other.
      */
     m_currentPairImageUnavailable = !stillLoading;
     m_currentPairImageLoading = stillLoading;
@@ -5362,9 +5268,9 @@ void ImageDeduplicateWindow::showPairImagesUnavailable(int pairIndex, const QStr
     }
 
     /*
-     * 侧栏立刻贴这一对的信息 + 状态。
-     * 屏幕是空白的,不存在"旧图配新数字"的问题;
-     * 反而必须贴出来 —— 用户要靠路径/大小判断这一对要不要处理。
+     * The sidebar immediately posts the information + status of this pair.
+     * The screen is blank and there is no problem of "old pictures with new numbers";
+     * Instead, it must be posted - the user has to rely on the path/size to determine whether the pair should be processed.
      */
     if (m_pendingInfoValid) {
         applyInfoFields(m_pendingInfo);
@@ -5373,8 +5279,8 @@ void ImageDeduplicateWindow::showPairImagesUnavailable(int pairIndex, const QStr
     m_switchInfoPending = false;
 
     m_displayPairNumber = pairIndex + 1;
-    const QString stateText = stillLoading ? QStringLiteral("加载中")
-                                            : QStringLiteral("图片无法显示");
+    const QString stateText = stillLoading ? QStringLiteral("Loading")
+                                            : QStringLiteral("Picture cannot be displayed");
     setPairLoadingHint(QStringLiteral("%1: pair %2").arg(stateText).arg(m_displayPairNumber));
     if (m_display && m_displayPairTotal > 0) {
         m_display->setStatusBadge(QStringLiteral("%1 · pair %2 / %3 · %4")
@@ -5385,8 +5291,8 @@ void ImageDeduplicateWindow::showPairImagesUnavailable(int pairIndex, const QStr
     }
 
     /*
-     * 解锁:这一对已经"定案"了(空白 + 明示),用户需要能继续 next/previous
-     * 或按侧栏信息处理它。再锁着就变成"卡死"。
+     * Unlock: This pair has been "finalized" (blank + express), the user needs to be able to continue next/previous
+     * Or process it by pressing the sidebar information. If it is locked again, it will become "stuck".
      */
     setPairActionButtonsEnabled(true);
 
@@ -5397,32 +5303,32 @@ void ImageDeduplicateWindow::showPairImagesUnavailable(int pairIndex, const QStr
 QString ImageDeduplicateWindow::displayPairPathsForLog(int pairIndex)
 {
     /*
-     * 只给"超时/失败"这种低频日志用。
-     * 下一轮如果再遇到"某一对打不开",这一行就能直接告诉我们是哪两张图,
-     * 不用再去猜 pair 下标对应哪两个文件。
+     * Only used for low-frequency logs such as "timeout/failure".
+     * If we encounter "a certain pair cannot be opened" in the next round, this line can directly tell us which two pictures it is.
+     * No need to guess which two files the pair subscript corresponds to.
      */
     QString pathA, pathB;
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         if (pairIndex < 0 || pairIndex >= (int)m_pairs.size())
-            return QStringLiteral("pair %1: 下标越界").arg(pairIndex);
+            return QStringLiteral("pair %1: subscript out of bounds").arg(pairIndex);
         const auto &p = m_pairs[pairIndex];
-        if (!p) return QStringLiteral("pair %1: 空指针").arg(pairIndex);
+        if (!p) return QStringLiteral("pair %1: Null pointer").arg(pairIndex);
 
         auto pathOf = [this](int idx) -> QString {
             if (idx < 0 || idx >= (int)m_files.size())
-                return QStringLiteral("<idx %1 越界>").arg(idx);
+                return QStringLiteral("<idx %1 out of range>").arg(idx);
             return m_files[idx].currentPath;
         };
         pathA = pathOf(p->idxA);
         pathB = pathOf(p->idxB);
     }
 
-    // 文件存在性检查放在锁外:网络盘/慢盘上 QFile::exists 可能卡住
+    // The file existence check is placed outside the lock: on the network disk/slow disk. QFile::exists may be stuck.
     auto decorate = [](const QString &path) -> QString {
-        if (path.isEmpty()) return QStringLiteral("<空路径>");
-        if (path.startsWith(QLatin1Char('<'))) return path;   // 越界占位
-        return path + (QFile::exists(path) ? QString() : QStringLiteral(" [文件不存在]"));
+        if (path.isEmpty()) return QStringLiteral("<empty path>");
+        if (path.startsWith(QLatin1Char('<'))) return path;   // Cross-border occupation
+        return path + (QFile::exists(path) ? QString() : QStringLiteral("[File does not exist]"));
     };
     return QStringLiteral("A=%1 | B=%2").arg(decorate(pathA), decorate(pathB));
 }
@@ -5431,11 +5337,11 @@ void ImageDeduplicateWindow::onDisplayPairLoadFailed(int pairIndex, int epoch,
                                                      const QString &detail)
 {
     /*
-     * 后台预取发现这一对解不出来。
+     * Background prefetch found that this pair could not be solved.
      *
-     * 关键:不管是"用户正等着切过去"(pending)还是"这一对已经在屏幕上但图还没到",
-     * 都必须把显示区清空 —— 否则上一对的图会继续冒充这一对。
-     * 预取窗口里其它对的失败不打扰当前界面,只在第一次记一行日志。
+     * Key: Whether it is "the user is waiting to switch to it" (pending) or "the pair is already on the screen but the image has not arrived yet",
+     * The display area must be cleared - otherwise the image of the previous pair will continue to pretend to be this pair.
+     * Failures of other pairs in the prefetch window do not disturb the current interface, and only record a line of logs for the first time.
      */
     if (epoch != m_dataEpoch) return;
 
@@ -5444,14 +5350,14 @@ void ImageDeduplicateWindow::onDisplayPairLoadFailed(int pairIndex, int epoch,
         m_displayLoadFailedIndices.insert(pairIndex);
 
     /*
-     * 这里【不】拿 currentIndexMutex:
-     * displayPairByIndex 要去拿 m_mutex,而后台排序线程是
-     * "先 m_mutex 再 currentIndexMutex";反过来拿就是锁序反转(见文件顶部)。
-     * 本函数和 m_pendingDisplayIndex/m_currentIndex 都只在 UI 线程读写,
-     * 而 displayPairByIndex 自己会在共享 m_mutex 下写 m_currentIndex。
+     * Here [not] take currentIndexMutex:
+     * displayPairByIndex is going to get m_mutex, and the background sorting thread is
+     * "First m_mutex and then currentIndexMutex"; the other way around is lock order reversal (see the top of the document).
+     * This function and m_pendingDisplayIndex/m_currentIndex are only read and written in the UI thread.
+     * And displayPairByIndex itself will write m_currentIndex under the shared m_mutex.
      */
 
-    // 用户正停在"等这一对上屏"的状态:直接完成切换(displayPair 会清空显示区)
+    // The user is stuck in the state of "waiting for this pair to appear on the screen": the switch is completed directly (displayPair will clear the display area)
     if (m_pendingDisplayIndex == pairIndex && m_pendingDisplayEpoch == epoch) {
         m_pendingDisplayIndex = -1;
         m_pendingDisplayEpoch = -1;
@@ -5460,7 +5366,7 @@ void ImageDeduplicateWindow::onDisplayPairLoadFailed(int pairIndex, int epoch,
         return;
     }
 
-    // 这一对就是当前显示的:把残留的上一对图清掉(可能用户还没察觉)
+    // This pair is currently displayed: clear the remaining previous pair of images (maybe the user hasn’t noticed yet)
     if (m_currentIndex == pairIndex) {
         if (firstFailure) logLine(detail, true, 3);
         if (!m_currentPairImageUnavailable)
@@ -5468,9 +5374,9 @@ void ImageDeduplicateWindow::onDisplayPairLoadFailed(int pairIndex, int epoch,
         return;
     }
 
-    // 预取窗口里的邻居失败:不影响屏幕,第一次记一行就够,别刷屏
+    // Neighbors in the prefetch window failed: it does not affect the screen, just record one line for the first time, do not refresh the screen
     if (firstFailure) {
-        logLine(QString("[%1] pair %2 预取失败(当前显示不受影响): %3")
+        logLine(QString("[%1] pair %2 Prefetch failed (current display is not affected): %3")
                     .arg(nowStr()).arg(pairIndex).arg(detail), false, 1);
     }
 }
@@ -5478,10 +5384,10 @@ void ImageDeduplicateWindow::onDisplayPairLoadFailed(int pairIndex, int epoch,
 void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
 {
     /*
-     * 本函数只读 m_pairs/m_files,这里按需加共享锁。
-     * 调用方(displayPairByIndex)已经确保 m_mutex 处于“共享持有”状态,
-     * 所以这里不会再重复加锁;若将来有人从排他锁上下文调用它,
-     * 深度标记同样能拦住重复加锁(见文件顶部的说明)。
+     * This function only reads m_pairs/m_files, and a shared lock is added here as needed.
+     * The caller (displayPairByIndex) has ensured that m_mutex is in the "shared holding" state,
+     * So the lock will not be repeated here; if someone calls it from the exclusive lock context in the future,
+     * Depth markers also prevent double locking (see instructions at the top of the document).
      */
     IWD_WITH_MMUTEX_SHARED();
 
@@ -5489,34 +5395,34 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
         int pairIndex = -1;
         {
             if (!PairPtr) return;
-            pairIndex = m_currentIndex;   // 调用方(displayPairByIndex)已设好
+            pairIndex = m_currentIndex;   // The caller (displayPairByIndex) has been set
         }
 
         /*
-         * 进入本函数 = 正在把这一对放到屏幕上,先撤销上一对留下的"图片不可用"标记。
-         * 后面命中缓存 / 后台补图成功会保持 false;
-         * 明确失败的分支会再把它置回 true(见 showPairImagesUnavailable)。
+         * Entering this function = This pair is being placed on the screen. First cancel the "image unavailable" mark left by the previous pair.
+         * Successful subsequent cache/background image replenishment will keep false;
+         * Explicitly failing the branch will reset it back to true (see showPairImagesUnavailable).
          */
         m_currentPairImageUnavailable = false;
         m_currentPairImageLoading = false;
 
         /*
-         * 侧栏文字先算好(此刻还在共享锁里),等图真正上屏时再贴。
+         * The side column text is calculated first (it is still in the shared lock at the moment), and then posted when the picture is actually on the screen.
          *
-         * 必须放在 setPixmap 【之前】:一旦提交了重绘,理论上就有可能在
-         * 这里和下一条语句之间跑到 paint,那时文字还没准备好就会贴出一片空白。
-         * 计算本身是纯字符串拼装(几十微秒),放到前面没有任何代价。
+         * Must be placed in setPixmap [Before]: Once a redraw is submitted, it is theoretically possible to
+         * It goes to paint between here and the next statement. At that time, a blank will be posted before the text is ready.
+         * The calculation itself is pure string assembly (tens of microseconds), and there is no cost in putting it in front.
          */
         m_pendingInfo = makeInfoFields(PairPtr, true);
         m_pendingInfoValid = !m_pendingInfo.isEmpty();
         m_switchInfoPending = true;
         if (!m_pendingInfoValid) {
             /*
-             * 算不出来(下标越界/pair 无效)—— 侧栏会保持清空状态。
-             * 正常流程到不了这里,记一条日志:
-             * 下次再出现"信息框黑掉",先看这条,而不是从界面猜。
+             * Cannot be calculated (subscript out of bounds/pair is invalid) - the sidebar will remain empty.
+             * The normal process cannot reach this point, so keep a log:
+             * Next time "information box blacked out" appears, read this first instead of guessing from the interface.
              */
-            logLine(QString("[%1] pair %2 的侧栏信息算不出来(idxA=%3 idxB=%4 files=%5)")
+            logLine(QString("[%1] The sidebar information of pair %2 cannot be calculated (idxA=%3 idxB=%4 files=%5)")
                         .arg(nowStr()).arg(pairIndex)
                         .arg(PairPtr ? PairPtr->idxA : -1)
                         .arg(PairPtr ? PairPtr->idxB : -1)
@@ -5524,12 +5430,12 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
         }
 
         /*
-         * 显示图缓存策略:预取窗口(中心pair + 向前最近的Pending对 + 向后最近的非Invalid对,
-         * 数量由 m_prefetchWindow 决定)。
-         *   1) 命中 -> 直接上屏(零解码零对齐);
-         *   2) 未命中 -> 交给后台预取(见下面 if (!cacheHit) 的注释),UI 线程绝不阻塞。
-         * 整个缓存只覆盖窗口内的pair,窗口滑动时外面的一律立刻释放。
-         * 对齐一律原始分辨率:小的放大到大的尺寸,不降采样。
+         * Display graph cache strategy: prefetch window (center pair + forward nearest Pending pair + backward nearest non-Invalid pair,
+         * Quantity determined by m_prefetchWindow).
+         * 1) Hit -> directly on the screen (zero decoding, zero alignment);
+         * 2) Miss -> handed over to background prefetching (see the comments of if (!cacheHit) below), the UI thread will never block.
+         * The entire cache only covers the pair within the window, and the ones outside will be released immediately when the window slides.
+         * Alignment is always native resolution: small upscaled to large size, no downsampling.
          */
         QImage Aimg, Bimg;
         bool cacheHit = false;
@@ -5538,26 +5444,23 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
 
         qDebug() << QStringLiteral("[displayPair] pair=%1 displayPairA/B %2  (A:%3x%4 B:%5x%6)")
                         .arg(pairIndex)
-                        .arg(cacheHit ? QStringLiteral("直接命中缓存,无需解码/对齐")
-                                      : QStringLiteral("未命中,转后台加载"))
+                        .arg(cacheHit ? QStringLiteral("Direct cache hit, no decoding/alignment required")
+                                      : QStringLiteral("Missed, transfer to background loading"))
                         .arg(Aimg.width()).arg(Aimg.height())
                         .arg(Bimg.width()).arg(Bimg.height());
 
         if (!cacheHit) {
             /*
-             * 【性能】未命中时绝不在 UI 线程上解码 + 对齐。
+             * [Performance] Never decode + align on UI thread on miss.
              *
-             * 这里原来是:拿着 cacheMutex 同步 ensureMatCached(A/B) 再 makeAlignedPair。
-             * 对 32MP(4626x7016)的图,两次整图解码就要一秒多(实测[切图耗时] 显示 1473ms),
-             * 而且 cacheMutex 是全局的 —— 这段时间把后台预取、像素计算全部串住。
-             * 更糟的是如果解码失败,还会把这一对的两张空图写进显示缓存。
-             *
-             * 现在改成完全异步:
-             *   - 这一对会被紧随其后的 prefetchDisplayWindow 收进窗口(中心 pair 排最前),
-             *     在后台并行地解码 + 对齐 + 转 QImage(见 prepareDisplayPairAsync);
-             *   - 后台完成后回 UI 线程调 applyDisplayImagesFromCache 把图换上去;
-             *   - 这期间屏幕上保持上一对图,但按钮锁着("切换中"角标),
-             *     任何 remove/jump 都进不来(见 applyActionToCurrentPair 的锁检查)。
+             * Completely asynchronous on miss, not synchronized with UI thread ensureMatCached + makeAlignedPair:
+             * 32MP It takes more than one second to decode the entire image twice, and holding the global cacheMutex will strangle the background
+             * Prefetching and pixel calculation; when decoding fails, an empty image may be written into the display cache. Asynchronous process:
+             * - This pair will be included in the window by the following prefetchDisplayWindow (the center pair is ranked first),
+             * Decode + align + convert QImage in parallel in the background (see prepareDisplayPairAsync);
+             * - After the background is completed, return to UI thread and call applyDisplayImagesFromCache to replace the picture;
+             * - During this period, the previous pair of pictures remains on the screen, but the buttons are locked ("Switching" corner mark),
+             * No remove/jump can get in (see lock check for applyActionToCurrentPair).
              */
             m_showingA = true;
 
@@ -5565,31 +5468,31 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
                 if (fIdx < 0 || fIdx >= (int)m_files.size()) return false;
                 const FileEntry &fe = m_files[fIdx];
                 if (fe.currentPath.isEmpty()) return false;
-                if (hasPendingFileOp(fIdx)) return true;   // 正在搬,搬完就能读
+                if (hasPendingFileOp(fIdx)) return true;   // I'm moving, I can read it after I move.
                 return QFile::exists(fe.currentPath);
             };
             const bool aReadable = fileReadable(PairPtr->idxA);
             const bool bReadable = fileReadable(PairPtr->idxB);
 
             /*
-             * 两种"肯定显示不出来"的情况,必须立刻清空显示区:
-             *   1) 两侧文件都不存在(后台也解不出任何东西);
-             *   2) 这一对已经被确认加载失败过(8 秒超时 / 后台解码失败)。
+             * In two cases of "definitely not being displayed", the display area must be cleared immediately:
+             * 1) The files on both sides do not exist (the background cannot extract anything);
+             * 2) This pair has been confirmed to have failed to load (8 seconds timeout/background decoding failure).
              *
-             * 以前这里只处理第 1 种,第 2 种会把上一对的图留在屏幕上,
-             * 只把侧栏/currentIndex 换成这一对 —— 用户看着上一对的图按 remove,
-             * 删掉的是另一对的文件。现在:没有图就显示空白,并用角标明确写出来。
+             * In both cases, the display area must be cleared, otherwise the previous pair of images will remain on the screen, leaving only the sidebar
+             * If replaced with currentIndex, users will delete the wrong files when looking at the old pictures. Show if there is no picture
+             * Leave it blank and clearly indicate it with brackets.
              */
             if (!aReadable && !bReadable) {
                 showPairImagesUnavailable(pairIndex,
-                    QString("[%1] pair %2 两侧文件都不存在,显示区已清空")
+                    QString("[%1] pair %2 The files on both sides do not exist, and the display area has been cleared.")
                         .arg(nowStr()).arg(pairIndex));
             } else if (m_displayLoadFailedIndices.contains(pairIndex)) {
                 showPairImagesUnavailable(pairIndex,
-                    QString("[%1] pair %2 的图片无法加载,显示区已清空(不再显示上一对)")
+                    QString("[%1] The picture of pair %2 cannot be loaded, the display area has been cleared (the previous pair is no longer displayed)")
                         .arg(nowStr()).arg(pairIndex));
             } else {
-                logLine(QString("[%1] pair %2 显示图未命中缓存,已转后台加载")
+                logLine(QString("[%1] pair %2 The display image misses the cache and has been transferred to background loading")
                             .arg(nowStr()).arg(pairIndex));
             }
         } else {
@@ -5599,17 +5502,17 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
             m_showingA = true;
             m_currentPairImageUnavailable = false;
             m_currentPairImageLoading = false;
-            m_displayLoadFailedIndices.remove(pairIndex);   // 能命中缓存 = 上次失败已恢复
+            m_displayLoadFailedIndices.remove(pairIndex);   // Can hit cache = last failure has been recovered
             m_awaitingPaintSerial = m_display->setPixmap(m_pixA);
-            //显示新图片组后清除右键放大/缩小标记
+            // Clear right-click zoom in/out mark after displaying new picture group
             m_display->fitToWidget(true);
             m_display->clearLargeZoomedFlag();
         }
 
         /*
-         * 侧栏信息在这里【不贴】,只在前面算好:
-         * setPixmap 只是提交了一次重绘,真正上屏要等下一次 paintEvent,
-         * 那之前屏幕上还是上一对的图,先贴数字就是"旧图 + 新数字"。
+         * The side column information is here [not posted], only calculated at the front:
+         * setPixmap only submitted a redraw, and the actual screen will have to wait until the next time paintEvent,
+         * Before that, there was still the previous pair of pictures on the screen. Pasting the numbers first was "old picture + new number".
          */
         requestComputePixelForPair(PairPtr,epoch);
     }catch(std::exception&ex){
@@ -5622,11 +5525,11 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
 void ImageDeduplicateWindow::makeAlignedPair(const cv::Mat &A, const cv::Mat &B, cv::Mat &outA, cv::Mat &outB) const
 {
     /*
-     * 具体实现搬到了 dedup::makeAlignedPair(deduputils),原因:
-     *   - 它是纯图像处理,和查重/显示没有耦合,放一起才符合本文件的分工;
-     *   - 更重要的:长宽比失真这种问题必须能【单独测】—— 现在
-     *     build/import_test/align_test.cpp 可以直接拿它跑断言,
-     *     不用去猜界面里那两张图到底被拉成什么样。
+     * The specific implementation was moved to dedup::makeAlignedPair (deduputils) for the following reasons:
+     * - It is pure image processing, not coupled with duplication checking/display, and it is in line with the division of labor in this document when put together;
+     * - More importantly: Aspect ratio distortion must be [measured separately] - Now
+     * build/import_test/align_test.cpp can be used to run assertions directly.
+     * There is no need to guess what the two pictures in the interface will look like.
      */
     dedup::alignPairToCommonSize(A, B, outA, outB);
 }
@@ -5647,7 +5550,7 @@ void ImageDeduplicateWindow::computePixelForPair(std::shared_ptr<PairInfo> pairp
         m_pixelQueued.insert(pairptr);
     }
 
-    // 批量阶段的分母已经在开工前一次性设好(见 m_pixDiffBulkPhase),这里不能再 +1
+    // The denominator of the batch phase has been set once before starting work (see m_pixDiffBulkPhase), and no more +1 can be added here
     if (!m_pixDiffBulkPhase.load(std::memory_order_relaxed)
         && !m_pixDiffProgressFrozen.load(std::memory_order_relaxed))
         m_pixDiffExpectedCount.fetch_add(1);
@@ -5669,7 +5572,7 @@ void ImageDeduplicateWindow::requestComputePixelForPair(std::shared_ptr<PairInfo
         m_pixelQueued.insert(pairptr);
     }
 
-    // 批量阶段的分母已经一次性设好;只有"阶段外"的单对请求才需要自己占一格
+    // The denominator of the batch phase has been set once; only single pairs of requests "outside the phase" need to occupy their own space.
     if (!m_pixDiffBulkPhase.load(std::memory_order_relaxed)
         && !m_pixDiffProgressFrozen.load(std::memory_order_relaxed))
         m_pixDiffExpectedCount.fetch_add(1);
@@ -5679,7 +5582,7 @@ void ImageDeduplicateWindow::requestComputePixelForPair(std::shared_ptr<PairInfo
     };
 
     if (m_pixelThreadPool) {
-        // 你原来已经有 FunctionRunnable 的话，直接继续用即可，不需要新增类
+        // If you already have FunctionRunnable, you can continue to use it without adding a new class.
         m_pixelThreadPool->start(new FunctionRunnable(task));
     } else {
         task();
@@ -5688,7 +5591,7 @@ void ImageDeduplicateWindow::requestComputePixelForPair(std::shared_ptr<PairInfo
 
 void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> pairptr,int epoch)
 {
-    // 确保在任何退出路径都移除 queued 标记
+    // Make sure to remove the queued flag on any exit paths
     struct AutoUnqueue {
         ImageDeduplicateWindow *wnd;
         std::shared_ptr<PairInfo> ptr;
@@ -5700,17 +5603,17 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
         }
     } au(this, pairptr);
 
-    // 结束一个pair的pixel diff计算(含提前返回的失败情况、异常情况)都要推进度条。
-    // 注意:它必须在 try 之前定义,这样 catch 分支里也能用 ——
-    // 以前异常路径不推进度,进度条会永远差那几条算不完。
+    // To end a pixel diff calculation of pair (including early return failure and abnormal situations), the progress bar must be advanced.
+    // Note: It must be defined before try, so that it can also be used in the catch branch——
+    // In the past, if the abnormal path did not advance the progress, the progress bar would never be completed.
     auto tickPixelDiffProgress = [this]() {
         /*
-         * 冻结期间(收尾补算)不推进度:
-         * 主阶段已经让 done/expected 相等(=100%),补算是修复,不该把进度条拽回去。
+         * During the freezing period (final calculation), the progress will not be advanced:
+         * The main stage has made done/expected equal (=100%). The supplementary calculation is a repair. The progress bar should not be dragged back.
          */
         if (m_pixDiffProgressFrozen.load(std::memory_order_relaxed)) return;
         const int done = m_pixDiffDoneCount.fetch_add(1) + 1;
-        // 分母用“实际受理的任务数”,不是 m_pairs.size()
+        // The denominator uses "the number of tasks actually accepted", not m_pairs.size()
         const int total = std::max(done, m_pixDiffExpectedCount.load());
         requestProgressRefresh(/*scanning=*/false, done, total);
     };
@@ -5759,16 +5662,15 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
                 }
             } catch (const std::exception &e) {
                 /*
-                 * 原来这里是 catch(...) 直接 m = cv::Mat() —— 失败被彻底吞掉,
-                 * 上层只能看到"矩阵空了",于是把这一对记成 pix diff = 1 却不知道为什么。
-                 * 这里至少把异常原因写进日志面板(Mostly 是内存不足)。
+                 * Record the reason for failure (commonly insufficient memory), instead of just leaving the matrix blank and letting the upper layer record it as
+                 * pix diff = 1 but there is no way to check.
                  */
                 m = cv::Mat();
-                logLine(QString("[%1] 像素比较:转换为 BGR 失败: %2")
+                logLine(QString("[%1] Pixel comparison: Conversion to BGR failed: %2")
                             .arg(nowStr()).arg(QString::fromUtf8(e.what())), false, 3);
             } catch (...) {
                 m = cv::Mat();
-                logLine(QString("[%1] 像素比较:转换为 BGR 失败(未知异常,多半是内存不足)").arg(nowStr()), false, 3);
+                logLine(QString("[%1] Pixel comparison: conversion to BGR failed (unknown exception, probably insufficient memory)").arg(nowStr()), false, 3);
             }
         };
 
@@ -5812,74 +5714,64 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
             }
 
             /*
-             * 命中任一缓存都直接复用;未命中才加载并放进pix计算的LRU。
-             * 注意:A/B正在被使用,LRU淘汰时要避开它们,而且不能碰预加载缓存里的下标
-             * (以前的写法会无条件 releaseMat 被淘汰的下标,可能把 displayPair
-             * 以为还在的预加载矩阵提前释放掉,导致缓存状态和实际不一致)。
+             * If any cache is hit, it will be reused directly; if it is not hit, it will be loaded and put into LRU calculated by pix.
+             * Note: A/B is being used. When LRU is eliminated, avoid them and do not touch the subscripts in the preload cache.
+             * (The previous writing method would unconditionally replace releaseMat with the eliminated subscript, which may be displayPair
+             * The preload matrix that was thought to be still there is released in advance, causing the cache status to be inconsistent with the actual situation).
              *
-             * 这里【不】持 cacheMutex:ensureMatCached 自己管理锁,解码只占该文件的
-             * matMutex —— 否则 32MP 一张 1 秒的解码会把所有后台图像任务串成一条线。
+             * Here [does not] hold cacheMutex:ensureMatCached to manage the lock by itself, and decoding only occupies the file's
+             * matMutex - Otherwise a 1 second decode of 32MP would string all background image tasks into one line.
              *
-             * 【必须用 outMat 拿句柄】不要 ensure 完再自己去读 m_files[].m_mat:
-             * 那两步之间存在窗口,别的线程此时往 LRU 里塞新文件可能刚好把这一对淘汰掉,
-             * 读到的就是空矩阵 —— 于是这一对会掉进下面的"计算失败"分支,
-             * 被永久记成 pixelDiffRatio=1(实测 bug:两张完全一致的图显示 pix diff=1,
-             * 事后重扫又变成 0)。
+             * [Must use outMat to get the handle] Don’t read ensure yourself before reading m_files[].m_mat:
+             * There is a window between those two steps. Other threads inserting new files into LRU at this time may just eliminate this pair.
+             * What is read is an empty matrix - so this pair will fall into the "computation failure" branch below,
+             * It is permanently recorded as pixelDiffRatio=1 (the actual measurement of bug: shows that the two identical pictures pix diff=1,
+             * After rescanning, it becomes 0).
              */
             cv::Mat A, B;
             const bool okA = ensureMatCached(idxA, 1, idxA, idxB, &A);
             const bool okB = ensureMatCached(idxB, 1, idxA, idxB, &B);
-            if (!okA || !okB) {
-                qDebug() << QStringLiteral("[pixelDiff] pair 矩阵不可用: idxA=%1(%2) idxB=%3(%4)")
-                                .arg(idxA).arg(okA ? "ok" : "fail")
-                                .arg(idxB).arg(okB ? "ok" : "fail");
-            }
-
             normalizeToBGR(A);
             normalizeToBGR(B);
 
             if (A.empty() || B.empty()) {
                 /*
-                 * 会话已经结束(关窗/换数据集把 epoch 推走了):
-                 * 这时候读不到矩阵是**预期**的 —— clear file 会马上把这一对里
-                 * 判定为重复的图片移进回收站,而我们在它之后才跑到这里。
-                 * 直接放弃,不要记成"像素比较失败"(那会把日志刷满"矩阵不可用")。
+                 * The session has ended (closing the window/changing the data set pushed epoch away):
+                 * It is **expected** that the matrix cannot be read at this time - clear file will immediately put this pair in
+                 * The image determined to be a duplicate is moved to the Recycle Bin, and we come here after it.
+                 * Just give up and don't record it as "pixel comparison failed" (that will fill the log with "matrix unavailable").
                  */
                 if (epoch != m_dataEpoch.load(std::memory_order_relaxed))
                     return;
 
                 /*
-                 * 计算失败。
+                 * Calculation failed.
                  *
-                 * 这个 ratio=1 是"算不了"的哨兵值,不是真的像素差异 ——
-                 * 而这里以前是直接落 computed=true + ratio=1,于是:
-                 *   1) 界面上永远显示 "pix diff = 1"(用户看到的就是这个);
-                 *   2) 因为 computed 已经是 true,这一对再也不会重算,
-                 *      只有整批重扫才会变回正确值。
+                 * This ratio=1 is an "insignificant" sentinel value, not a real pixel difference.
+                 * Record a failure but do not lock it first (leave it for retry). The continuous failure will not fall to 1 until the upper limit is reached.
+                 * And write the reason into the log panel. If you directly enter computed=true + ratio=1, the interface will
+                 * pix diff=1 will always be displayed, and this pair will never be recalculated again.
                  *
-                 * 现在:记一次失败,**先不锁死**(留给重试),连续失败到上限才落 1,
-                 * 并且把原因写进日志面板(以前只写 qDebug,界面上根本看不到)。
-                 *
-                 * 最常见的失败原因是内存不够:单任务瞬时峰值几百 MB,
-                 * 批量扫描并发多个就是 GB 级 —— 分配异常会被 normalizeToBGR
-                 * 的 catch(...) 静默吞掉,矩阵就空了。见 kPixelDiffMemoryBudgetMB。
+                 * The most common reason for failure is insufficient memory: the instantaneous peak value of a single task is several hundred MB,
+                 * Batch scanning multiple concurrently is GB level - allocation exception will be normalizeToBGR
+                 * The catch(...) is swallowed silently, and the matrix is empty. See kPixelDiffMemoryBudgetMB.
                  */
                 handlePixelDiffFailure(pairptr,
-                    QStringLiteral("矩阵不可用 idx(%1,%2) A=%3 B=%4 (okA=%5 okB=%6) A路径=%7(%8) B路径=%9(%10)")
+                    QStringLiteral("Matrix is not available idx(%1,%2) A=%3 B=%4 (okA=%5 okB=%6) A path=%7(%8) B path=%9(%10)")
                         .arg(idxA).arg(idxB)
-                        .arg(A.empty() ? QStringLiteral("空") : QStringLiteral("非空"))
-                        .arg(B.empty() ? QStringLiteral("空") : QStringLiteral("非空"))
+                        .arg(A.empty() ? QStringLiteral("empty") : QStringLiteral("Not empty"))
+                        .arg(B.empty() ? QStringLiteral("empty") : QStringLiteral("Not empty"))
                         .arg(okA ? 1 : 0).arg(okB ? 1 : 0)
                         .arg(idxA >= 0 && idxA < (int)m_files.size() ? m_files[idxA].currentPath
                                                                     : QStringLiteral("?"))
                         .arg(idxA >= 0 && idxA < (int)m_files.size()
                                  && QFile::exists(m_files[idxA].currentPath)
-                                 ? QStringLiteral("在") : QStringLiteral("不在"))
+                                 ? QStringLiteral("in") : QStringLiteral("Not here"))
                         .arg(idxB >= 0 && idxB < (int)m_files.size() ? m_files[idxB].currentPath
                                                                     : QStringLiteral("?"))
                         .arg(idxB >= 0 && idxB < (int)m_files.size()
                                  && QFile::exists(m_files[idxB].currentPath)
-                                 ? QStringLiteral("在") : QStringLiteral("不在")));
+                                 ? QStringLiteral("in") : QStringLiteral("Not here")));
                 notifyPixelDiffUpdated(pairptr, epoch);
                 tickPixelDiffProgress();
                 return;
@@ -5888,10 +5780,10 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
             makeAlignedPair(A, B, aAl, bAl);
 
             /*
-             * A/B 到这里已经没用了(后面只用 aAl/bAl)。
-             * 主动释放掉:它们是 normalizeToBGR 新开的 3 通道副本,
-             * 32MP 一对就是 186MB —— 不释放的话,computePixelDiff 里
-             * 再分配 absdiff/灰度时峰值会叠上去(实测峰值 714MB 里这部分占 186MB)。
+             * A/B is no longer useful here (only aAl/bAl will be used later).
+             * Actively released: they are newly opened 3-channel copies of normalizeToBGR,
+             * 32MP is a pair of 186MB - if not released, computePixelDiff
+             * When the absdiff/ grayscale is redistributed, the peak values will overlap (this part accounts for 186MB of the measured peak value 714MB).
              */
             A.release();
             B.release();
@@ -5924,10 +5816,10 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
 
         if (aAl.empty() || bAl.empty() || aAl.size() != bAl.size() || aAl.channels() != bAl.channels()) {
             if (epoch != m_dataEpoch.load(std::memory_order_relaxed))
-                return;   // 同上:会话已结束,不是真的失败
+                return;   // Same as above: the session has ended, not really a failure
             const int fA = pairptr->idxA, fB = pairptr->idxB;
             handlePixelDiffFailure(pairptr,
-                QStringLiteral("尺寸/类型不匹配 A(%1x%2 ch=%3 t=%4) B(%5x%6 ch=%7 t=%8) A=%9 B=%10")
+                QStringLiteral("Size/type mismatch A(%1x%2 ch=%3 t=%4) B(%5x%6 ch=%7 t=%8) A=%9 B=%10")
                     .arg(aAl.cols).arg(aAl.rows).arg(aAl.channels()).arg(aAl.type())
                     .arg(bAl.cols).arg(bAl.rows).arg(bAl.channels()).arg(bAl.type())
                     .arg(fA >= 0 && fA < (int)m_files.size() ? m_files[fA].currentPath : QStringLiteral("?"))
@@ -5957,14 +5849,13 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
         }
 
         /*
-         * 诊断:差异几乎 100% 但两侧尺寸【完全相同】。
+         * Diagnosis: The difference is almost 100% but the dimensions on both sides are [identical].
          *
-         * 只讨论真正可疑的那一类:哈希说"这两张几乎一样"(pHash/dHash 都很近),
-         * 像素却报 99.9% 不同 —— 那才可能是对齐/取图出错。
+         * Only the really suspicious ones are discussed: hash says "these two are almost the same" (pHash/dHash are both very close),
+         * The pixels are reported to be 99.9% different - that may be an alignment/photography error.
          *
-         * 以前这里不带哈希条件,于是"相似但内容确实不同"的普通对(漫画相邻页、
-         * 同一构图不同上色)也会被写成"结果异常",一次扫描刷出几百条,
-         * 把真正的问题淹掉了。普通对降到 qDebug。
+         * Only suspicious pairs with similar hashes (pHash/dHash are both very close) but pixel differences close to 100%
+         * "Abnormal result"; only output qDebug for pairs with different general content to avoid flooding the screen with real problems.
          */
         if (pixDiffRatio > 0.999 && aAl.size() == bAl.size()) {
             int pHashD = INT_MAX, dHashD = INT_MAX;
@@ -5981,24 +5872,24 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
             const QString pathB = (fB >= 0 && fB < (int)m_files.size())
                                       ? m_files[fB].currentPath : QStringLiteral("?");
             if (hashSaysSame) {
-                logLine(QString("[%1] 像素比较结果异常: 哈希一致(pHash=%2 dHash=%3)但像素 diff=%4,"
-                                "同尺寸 %5x%6  A=%7  B=%8")
+                logLine(QString("[%1] The pixel comparison result is abnormal: the hash is consistent (pHash=%2 dHash=%3) but the pixel diff=%4,"
+                                "Same size %5x%6 A=%7 B=%8")
                             .arg(nowStr()).arg(pHashD).arg(dHashD)
                             .arg(pixDiffRatio, 0, 'f', 9)
                             .arg(aAl.cols).arg(aAl.rows)
                             .arg(pathA).arg(pathB), false, 3);
             } else {
-                qDebug() << QStringLiteral("[pixelDiff] 同尺寸但差异接近 100%(哈希也不同,属正常):"
+                qDebug() << QStringLiteral("[pixelDiff] The same size but the difference is close to 100% (the hash is also different, which is normal):"
                                            " pair pHash=%1 dHash=%2 diff=%3")
                                 .arg(pHashD).arg(dHashD).arg(pixDiffRatio, 0, 'f', 6);
             }
         }
 
         /*
-         * 注意:这里绝对不要缓存 aAl/bAl 转出来的显示图!
-         * 本函数会对所有pair跑一遍,每对缓存两张全分辨率图就是GB级内存。
-         * 显示图由 displayPair 在需要显示时临时构造(只有当前这一对)。
-         * aAl/bAl/grayDiff 都是局部变量,函数返回即释放。
+         * Note: Never cache the display image transferred by aAl/bAl here!
+         * This function will run once for all pair, and each pair of cached two full-resolution images is the GB-level memory.
+         * The display image is temporarily constructed by displayPair when it needs to be displayed (only the current pair).
+         * aAl/bAl/grayDiff are all local variables and are released when the function returns.
          */
         {
             std::lock_guard<std::mutex> lk_pair(pairptr->stateMutex);
@@ -6010,10 +5901,10 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
             m_pixDiffCache.insert(pixKey, pixDiffRatio);
         }
 
-        // 第二层进度条:算完这一对pixel diff就推进一次
+        // The second level progress bar: after calculating the pair pixel diff, advance once
         tickPixelDiffProgress();
 
-        // 把结果送回 UI:刷新列表那一行 + (若是当前显示的对)信息面板
+        // Send the result back to the row of UI: refresh list + (if it is the currently displayed pair) information panel
         notifyPixelDiffUpdated(pairptr, epoch);
     }
     catch (const cv::Exception &e) {
@@ -6029,7 +5920,7 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
         tickPixelDiffProgress();
     }
     catch (...) {
-        handlePixelDiffFailure(pairptr, QStringLiteral("未知异常"));
+        handlePixelDiffFailure(pairptr, QStringLiteral("Unknown exception"));
         notifyPixelDiffUpdated(pairptr, epoch);
         tickPixelDiffProgress();
     }
@@ -6047,25 +5938,25 @@ bool ImageDeduplicateWindow::handlePixelDiffFailure(std::shared_ptr<PairInfo> pa
         fails = ++pairptr->pixelDiffFailures;
         latched = (fails >= kPixelDiffMaxFailures);
         if (latched) {
-            // 连续失败到上限:落成 1(=100% 差异)当哨兵,停止重试
+            // Continuous failures reach the upper limit: Complete 1 (=100% difference) as a sentry, stop retrying
             pairptr->pixelRatioComputed = true;
             pairptr->pixelDiffRatio = 1.0;
         } else {
-            // 先不锁死,留给后面的重试(下次切到这一对 / 单线程补算)
+            // Don’t lock it up first, and leave it to retry later (switch to this pair next time/single-threaded compensation)
             pairptr->pixelRatioComputed = false;
         }
     }
 
     /*
-     * 级别随结果走:
-     *   · 还没到重试上限 -> Detail(1):这是"稍后重试"的中间状态,不是故障;
-     *   · 已达上限       -> Warning(3):这一对永远算不出来了,用户该知道。
-     * 以前一律 Info,和"真正的故障"混在一起看不出轻重。
+     * The level goes according to the result:
+     * · The retry limit has not yet been reached -> Detail(1): This is an intermediate state of "retry later", not a fault;
+     * · The upper limit has been reached -> Warning(3): This pair will never be calculated, the user should know.
+     * In the past, it was always Info, and it was mixed with "real faults" and the severity was not clear.
      */
-    logLine(QString("[%1] 像素比较失败(第%2次): %3 —— %4")
+    logLine(QString("[%1] Pixel comparison failed (%2 time): %3 —— %4")
                 .arg(nowStr()).arg(fails).arg(reason)
-                .arg(latched ? QStringLiteral("已达重试上限,标记为已计算(=1)")
-                             : QStringLiteral("稍后会重试")),
+                .arg(latched ? QStringLiteral("Retry limit reached, marked as calculated (=1)")
+                             : QStringLiteral("Will try again later")),
             false, latched ? 3 : 1);
     return latched;
 }
@@ -6075,27 +5966,27 @@ void ImageDeduplicateWindow::notifyPixelDiffUpdated(std::shared_ptr<PairInfo> pa
     if (!pairptr) return;
 
     /*
-     * pixel diff 有了结果(算出来了 / 或者判定算不了)之后,把结果送回 UI。
-     * 通过队列投递到 UI 线程,所以可以从任意后台线程调用。
+     * pixel diff After having the result (calculated/or determined not to be calculated), send the result back to UI.
+     * Delivered to the UI thread through the queue, so it can be called from any background thread.
      *
-     * 做两件事:
-     *   1) 刷新列表里那一行 —— 以前这里完全不碰列表,列表会一直停在
-     *      "pix diff: computing...",要等下一次 rebuildPairList(切图/状态变化)
-     *      才补上,看起来就像"结果没写回来";
-     *   2) 如果这一对正在显示,刷新信息面板。
+     * Do two things:
+     * 1) Refresh that row in the list - in the past, the list was not touched at all, and the list would always stop at
+     * "pix diff: computing...", have to wait for the next time rebuildPairList (cut picture/status change)
+     * Just added it, it looks like "the results were not written back";
+     * 2) If the pair is showing, refresh the information panel.
      */
     QMetaObject::invokeMethod(this, [this, pairptr, epoch]() {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         if (epoch != m_dataEpoch) return;
         /*
-         * 登记"本线程已持有 m_mutex":下面 refreshPairListRow 里还有一道
-         * IWD_WITH_MMUTEX_SHARED,不登记的话它会在已持共享锁的情况下再拿一次。
+         * Register "This thread already holds m_mutex": There is another one below refreshPairListRow
+         * IWD_WITH_MMUTEX_SHARED, if it is not registered, it will take it again while already holding the shared lock.
          */
         MMutexScope mScope(g_iwdMMutexDepth);
 
         const int pairIdx = static_cast<int>(
             std::find(m_pairs.begin(), m_pairs.end(), pairptr) - m_pairs.begin());
-        if (pairIdx < 0 || pairIdx >= (int)m_pairs.size()) return;   // 已经不在列表里了
+        if (pairIdx < 0 || pairIdx >= (int)m_pairs.size()) return;   // No longer in the list
 
         refreshPairListRow(pairIdx);
 
@@ -6103,8 +5994,8 @@ void ImageDeduplicateWindow::notifyPixelDiffUpdated(std::shared_ptr<PairInfo> pa
         if (m_currentIndex >= 0 && m_currentIndex < (int)m_pairs.size()
             && m_pairs[m_currentIndex] == pairptr) {
             /*
-             * 只读 FileEntry 字段,不碰 pair 的 stateMutex —— 这里已经持有
-             * currentIndexMutex 和调用方的锁,再叠一把容易自己锁死自己。
+             * Read only FileEntry field, do not touch stateMutex of pair - already held here
+             * If you stack currentIndexMutex and the caller's lock, it will easily lock itself.
              */
             updateInfoPanelForPair(pairptr, m_showingA);
         }
@@ -6114,25 +6005,25 @@ void ImageDeduplicateWindow::notifyPixelDiffUpdated(std::shared_ptr<PairInfo> pa
 void ImageDeduplicateWindow::onDisplayImagePainted(quint64 serial)
 {
     /*
-     * 总是先刷新标题/背景色(它反映 A/B 谁在左,与"换没换图"无关)。
+     * Always refresh the title/background color first (it reflects who is on the left A/B, regardless of "change the image or not").
      */
     updateWindowTitleAndBackground(m_showingA);
 
     /*
-     * 只有"我换上去的那一张"真的画出来了才算切换完成。
+     * Only when "the one I replaced" is actually drawn can the switch be considered completed.
      *
-     * 不能用"paint 来了就算" —— 角标重绘、局部刷新都会走到这里,
-     * 那样会在新图还没到的时候就把按钮解锁、把"切换中"清掉,
-     * 用户正好在这个空隙里对着滞留的上一对图按下 remove。
-     * 序号对不上就直接返回:屏幕上画的还是旧图,保护继续有效。
+     * You cannot use "paint, even if it comes" - corner mark redrawing and partial refresh will all end here.
+     * That will unlock the button and clear "Switching" before the new picture arrives.
+     * The user happens to press remove in this gap facing the last pair of pictures that are stuck.
+     * If the serial number does not match, it will return directly: the old picture is still drawn on the screen, and the protection will continue to be effective.
      */
     if (m_awaitingPaintSerial == 0 || serial != m_awaitingPaintSerial)
         return;
     m_awaitingPaintSerial = 0;
 
     /*
-     * 贴侧栏:文字是 displayPair 里持锁算好的,这里只 setText,
-     * 绝不碰 m_pairs/m_files、也不拿 m_mutex(后台 pix diff/排序会长期持排他锁)。
+     * Paste the sidebar: The text is displayPair. It is good to hold the lock in it. Here it is only setText.
+     * Never touch m_pairs/m_files, nor take m_mutex (the background pix diff/ sort will hold an exclusive lock for a long time).
      */
     if (m_pendingInfoValid) {
         applyInfoFields(m_pendingInfo);
@@ -6141,30 +6032,30 @@ void ImageDeduplicateWindow::onDisplayImagePainted(quint64 serial)
     m_switchInfoPending = false;
 
     /*
-     * 状态提示收尾:侧栏那行"切换中"清掉,角标换成常驻的 pair 号。
-     * 常驻是有意的 —— 相邻两对图长得一样时,这是唯一能判断"切没切"的信号。
+     * The status prompt ends: the "Switching" line in the sidebar is cleared, and the corner mark is replaced by the permanent pair number.
+     * The persistence is intentional - when two adjacent pairs of pictures look the same, this is the only signal that can determine "cut or not".
      *
-     * 但"图片无法显示"这一行不能清:它说明的是当前这一对的状态,
-     * 不是"正在切换"的临时提示。
+     * But the line "Picture cannot be displayed" cannot be cleared: it describes the current status of the pair.
+     * Not a temporary prompt of "switching in progress".
      */
     if (!m_currentPairImageUnavailable && !m_currentPairImageLoading)
         setPairLoadingHint(QString());
     if (m_display && m_displayPairTotal > 0) {
         /*
-         * 角标里带 A/B:这张图到底是 A 还是 B,以前只能靠标题栏或侧栏去猜;
-         * 而相邻两对图长得一模一样时,标题栏的剩余数也不一定会变。
-         * 让角标自己说清楚,配合 toggleAB() 里的即时更新,一眼可辨。
+         * Whether the picture with A/B: in the corner mark is A or B could only be guessed by the title bar or sidebar in the past;
+         * And when two pairs of adjacent pictures are exactly the same, the remaining number in the title bar will not necessarily change.
+         * Let the corner mark speak for itself clearly, and with the real-time updates in toggleAB(), it can be easily recognized at a glance.
          *
-         * 图片无法显示时(空白)必须额外写出来:否则一次空白图的 paint 会把角标
-         * 刷成普通的 "A · pair N / M",看起来像"图是黑的",而不是"这一对没有图"。
+         * When the picture cannot be displayed (blank), it must be written out additionally: otherwise paint of a blank picture will change the corner mark
+         * Painted as ordinary "A · pair N / M", it looks like "the picture is black" instead of "this pair has no picture".
          */
         QString badge = QStringLiteral("%1 · pair %2 / %3")
                             .arg(m_showingA ? QStringLiteral("A") : QStringLiteral("B"))
                             .arg(m_displayPairNumber).arg(m_displayPairTotal);
         if (m_currentPairImageUnavailable)
-            badge += QStringLiteral(" · 图片无法显示");
+            badge += QStringLiteral("· Picture cannot be displayed");
         else if (m_currentPairImageLoading)
-            badge += QStringLiteral(" · 加载中");
+            badge += QStringLiteral("· Loading");
         m_display->setStatusBadge(badge,
                                   /*busy=*/m_currentPairImageUnavailable || m_currentPairImageLoading);
     }
@@ -6175,9 +6066,9 @@ void ImageDeduplicateWindow::onDisplayImagePainted(quint64 serial)
 void ImageDeduplicateWindow::updateWindowTitleAndBackground(bool showingAisLeft)
 {
     /*
-     * 筛选模式下标题归 updateFilterUi() 管(FILTER ...):
-     * 否则每画完一张图就被这里的 "A <剩余总数>" 覆盖掉,
-     * 用户就看不出自己正处在筛选里了。
+     * In filter mode, the titles belong to the updateFilterUi() tube (FILTER...):
+     * Otherwise, every time a picture is drawn, it will be overwritten by "A <remaining total>" here.
+     * Users will not be able to see that they are being filtered.
      */
     if (m_filter.active) {
         updateFilterUi();
@@ -6188,21 +6079,21 @@ void ImageDeduplicateWindow::updateWindowTitleAndBackground(bool showingAisLeft)
     }
 
     /*
-     * A/B 侧提示色走 QSS 的属性筛选器(见 .ui 里的 QWidget#ImageDeduplicateWindow[abSide="..."]）。
-     * 原来这里是 setStyleSheet("background-color: ...") —— setStyleSheet 是「整张替换」而不是追加，
-     * 一进来就把 .ui 上那份 QSS（含 QPushButton 的配色）整个冲掉，按钮于是退回系统原样，
-     * 这也是"把按钮 QSS 挪到 midWidget 上才管用"的原因。
+     * A/B side prompt color QSS attribute filter (see .ui
+     * QWidget#ImageDeduplicateWindow[abSide="..."]). Do not call directly on the control
+     * setStyleSheet("background-color:..."):setStyleSheet will replace the entire style sheet.
+     * Wash out all QSS (including QPushButton color) on .ui.
      *
-     * 动态属性变了 QSS 不会自动重算匹配，必须 unpolish/polish；
-     * 显示控件是自绘的（paintEvent 拿 palette().window() 填底），只吃挂在它自己身上的那条规则，
-     * 所以它得跟着一起 repolish。
-     * 这里每次图片画完都会被调用，属性没变就直接返回，避免反复重算（实测整轮 9.1ms -> 1.6ms）。
+     * After the dynamic attribute changes, QSS will not automatically recalculate the match. It must be unpolish/polish; the display control is
+     * Self-drawn (paintEvent takes palette().window() and fill in the bottom), only reads the data hanging on itself
+     * rules, so also repolish. This function will be called every time the picture is drawn. When the properties have not changed, it will be called directly.
+     * Return to avoid repeated recalculation.
      */
     const QString side = showingAisLeft ? QStringLiteral("A") : QStringLiteral("B");
     /*
-     * 属性挂在内容面板上:换成 LiteWindow 后,.ui 里的 QWidget#ImageDeduplicateWindow
-     * 规则选中的是内容面板(ctor 里把它的 objectName 改成了这个名字),
-     * 属性挂到窗口自己身上就匹配不上了。
+     * The attributes are hung on the content panel: after changing to LiteWindow, QWidget#ImageDeduplicateWindow in .ui
+     * The rule selects the content panel (its objectName was changed to this name in ctor),
+     * If the attributes are attached to the window itself, they will not match.
      */
     QWidget *panel = contentWidget();
     if (!panel) panel = this;
@@ -6215,9 +6106,9 @@ void ImageDeduplicateWindow::updateWindowTitleAndBackground(bool showingAisLeft)
 }
 
 /*
- * 把"这一对的侧栏文字"算出来(不发 UI 调用)。
- * 必须在持有 m_mutex 的上下文里调用 —— 它读 m_files。
- * 字段顺序固定,和 applyInfoFields 里的 label 数组一一对应。
+ * Count the "sidebar text for this pair" (without issuing the UI call).
+ * Must be called in a context holding m_mutex - it reads m_files.
+ * The field order is fixed and corresponds one-to-one to the label array in applyInfoFields.
  */
 QVector<ImageDeduplicateWindow::InfoField>
 ImageDeduplicateWindow::makeInfoFields(const std::shared_ptr<PairInfo> &p, bool showingAisLeft) const
@@ -6237,11 +6128,11 @@ ImageDeduplicateWindow::makeInfoFields(const std::shared_ptr<PairInfo> &p, bool 
         f.push_back({text, color});
     };
 
-    /* 0/1: 路径(不带颜色规则,沿用 QSS) */
+    /* 0/1: Path (without color rule, follow QSS) */
     add(fa.currentPath);
     add(fb.currentPath);
 
-    /* 2: 尺寸比较 */
+    /* 2: Size comparison */
     const long leftArea = (long)left->size.width() * left->size.height();
     const long rightArea = (long)right->size.width() * right->size.height();
     const QString sizeLeft = QString("%1x%2").arg(left->size.width()).arg(left->size.height());
@@ -6258,18 +6149,18 @@ ImageDeduplicateWindow::makeInfoFields(const std::shared_ptr<PairInfo> &p, bool 
             .arg(sizeRightDouble != 0.0 ? sizeLeftDouble / sizeRightDouble * 100 : 0.0),
         sizeColor);
 
-    /* 3: 格式/质量 */
+    /* 3: Format/Quality */
     const int frLeft  = qualityRank(*left);
     const int frRight = qualityRank(*right);
     const QString fmtColor = (frLeft > frRight) ? QStringLiteral("green")
                                                 : ((frLeft < frRight) ? QStringLiteral("red")
                                                                       : QStringLiteral("white"));
-    /* 括号里是 qualityRank:JPEG 用 DQT 估计值,无损格式固定 101,无法估计时为 -1 */
+    /* In brackets is the estimated value of qualityRank:JPEG using DQT. The lossless format is fixed at 101, and it is -1 when it cannot be estimated. */
     add(QString("Format: %1(%2) vs %3(%4)").arg(left->format).arg(frLeft)
             .arg(right->format).arg(frRight),
         fmtColor);
 
-    /* 4: 文件大小 */
+    /* 4: File size */
     add(QString("File size: %1 KB vs %2 KB (%3%)").arg(left->filesize / 1024)
             .arg(right->filesize / 1024)
             .arg(right->filesize != 0 ? 100.0 * (double)left->filesize / (double)right->filesize : 0.0),
@@ -6277,11 +6168,11 @@ ImageDeduplicateWindow::makeInfoFields(const std::shared_ptr<PairInfo> &p, bool 
                                             : (left->filesize > right->filesize ? QStringLiteral("green")
                                                                                 : QStringLiteral("red")));
 
-    /* 5/6: 哈希距离 */
+    /* 5/6: Hash distance */
     add(QString("pHash distance: %1").arg(p->pHashDistance), QStringLiteral("white"));
     add(QString("d: %1").arg(p->dHashDistance), QStringLiteral("white"));
 
-    /* 7: 像素差异 */
+    /* 7: Pixel difference */
     if (p->pixelRatioComputed) {
         add(QString("Pixel diff ratio: %1").arg(p->pixelDiffRatio, 0, 'f', 8),
             (p->pixelDiffRatio <= m_pixdiffThreshold) ? QStringLiteral("green")
@@ -6313,8 +6204,8 @@ void ImageDeduplicateWindow::applyInfoFields(const QVector<InfoField> &fields)
 void ImageDeduplicateWindow::updateInfoPanelForPair(std::shared_ptr<PairInfo> p, bool showingAisLeft)
 {
     /*
-     * 这一对的下标可能已经是旧的(排序刚把 m_pairs 换掉 / 数据换代),
-     * makeInfoFields 里做了越界检查:宁可整块不填,也不能崩。
+     * The subscripts of this pair may be old (the sorting just replaced m_pairs/data generation),
+     * There is an out-of-bounds check in makeInfoFields: I would rather not fill in the entire block than collapse.
      */
     const QVector<InfoField> fields = makeInfoFields(p, showingAisLeft);
     if (fields.isEmpty()) return;
@@ -6324,9 +6215,9 @@ void ImageDeduplicateWindow::updateInfoPanelForPair(std::shared_ptr<PairInfo> p,
 void ImageDeduplicateWindow::clearSideInfoForLoading()
 {
     /*
-     * 只清"描述这一对图片"的字段,不动 label / label_2 这种静态标题。
-     * 屏幕上此刻还是上一对的图:如果侧栏继续写着数字,用户根本没有线索
-     * 判断"现在看到的图"和"侧栏的数字"不是同一对。
+     * Only clear the field "Describe this pair of pictures" and leave static titles like label / label_2 untouched.
+     * On the screen at this moment is still the same pair of pictures: if the sidebar continues to write numbers, the user has no clue at all
+     * Determine that "the picture you are seeing now" and "the numbers in the sidebar" are not the same pair.
      */
     QLabel *labels[] = {ui.lb_path_a, ui.lb_path_b, ui.lb_phash, ui.lb_dhash,
                         ui.lb_pixel, ui.lb_fmt, ui.lb_size, ui.lb_pix_diff,
@@ -6335,9 +6226,9 @@ void ImageDeduplicateWindow::clearSideInfoForLoading()
         if (l) l->clear();
     }
     /*
-     * 同时作废"算好但还没贴"的那批文字。
-     * 不清的话,下一次 paint(可能只是窗口重绘)会把上一对/还没显示的那一对的数字
-     * 贴到刚清空的框里 —— 又变成"屏幕和侧栏不是同一对"。
+     * At the same time, the batch of text that was "calculated but not posted yet" will be invalidated.
+     * If it is not clear, the next time paint (maybe just a window redraw) will replace the previous pair/the pair of numbers that have not yet been displayed.
+     * Pasted into the newly cleared box - it becomes "Screen and sidebar are not the same pair" again.
      */
     m_pendingInfoValid = false;
     m_pendingInfo.clear();
@@ -6352,7 +6243,7 @@ void ImageDeduplicateWindow::setPairLoadingHint(const QString &text)
         ui.lb_diff_rate->setStyleSheet(QStringLiteral("color: rgb(255, 255, 255);"));
         ui.lb_diff_rate->clear();
     } else {
-        /* 高亮(琥珀色):一眼能看出"这不是数据,是状态" */
+        /* Highlight (amber): You can tell at a glance "This is not data, this is status" */
         ui.lb_diff_rate->setStyleSheet(QStringLiteral("color: rgb(255, 200, 90); font-weight: 600;"));
         ui.lb_diff_rate->setText(text);
     }
@@ -6365,9 +6256,9 @@ void ImageDeduplicateWindow::beginPairSwitchHint(int pairIndex)
     m_displayPairTotal  = (int)m_pairs.size();
 
     const QString pos = QStringLiteral("pair %1 / %2").arg(m_displayPairNumber).arg(m_displayPairTotal);
-    setPairLoadingHint(QStringLiteral("切换中: ") + pos);
+    setPairLoadingHint(QStringLiteral("Switching:") + pos);
     if (m_display)
-        m_display->setStatusBadge(QStringLiteral("%1 · 切换中 · %2")
+        m_display->setStatusBadge(QStringLiteral("%1 · Switching · %2")
                                       .arg(m_showingA ? QStringLiteral("A")
                                                       : QStringLiteral("B"), pos),
                                   /*busy=*/true);
@@ -6379,7 +6270,7 @@ void ImageDeduplicateWindow::setPairActionButtonsEnabled(bool on)
                            ui.btn_previous, ui.btn_next, ui.btn_auto_rm};
 
     if (!on) {
-        if (m_pairActionButtonsLocked) return;   // 已经锁着:别把"锁后状态"当成基线
+        if (m_pairActionButtonsLocked) return;   // Already locked: Don’t regard the “post-lock state” as the baseline
         m_pairActionButtonsLocked = true;
         m_pairActionButtonsPrev.clear();
         for (QPushButton *b : btns) {
@@ -6393,7 +6284,7 @@ void ImageDeduplicateWindow::setPairActionButtonsEnabled(bool on)
     if (!m_pairActionButtonsLocked) return;
     m_pairActionButtonsLocked = false;
     for (const auto &e : m_pairActionButtonsPrev) {
-        if (e.first) e.first->setEnabled(e.second);   // 恢复锁定前的状态(筛选态可能本来就是灰的)
+        if (e.first) e.first->setEnabled(e.second);   // Restore the state before locking (the filtered state may be gray originally)
     }
     m_pairActionButtonsPrev.clear();
 }
@@ -6403,11 +6294,11 @@ void ImageDeduplicateWindow::toggleAB()
     if (!m_display) return;
 
     /*
-     * "切换中"(新图还没上屏)期间禁止 A/B 切换:
-     * 此时屏幕上还是上一对的图,切换没有意义;更关键的是 setPixmap 会自增
-     * 控件的换图序号,而 m_awaitingPaintSerial 刻意不跟着改(见下面注释) ——
-     * 之后任何一次 paint 都匹配不上,保护要么等 3 秒兜底强行收尾,
-     * 要么一直卡到 8 秒超时。等上屏后用户再按,效果完全一样。
+     * A/B switching is prohibited during "switching" (the new picture has not yet appeared on the screen):
+     * At this time, the previous pair of pictures is still on the screen, and switching is meaningless; more importantly, setPixmap will increase automatically.
+     * The picture change serial number of the control, and m_awaitingPaintSerial deliberately does not change accordingly (see the note below) ——
+     * paint cannot be matched any time after that. The protection must wait for 3 seconds and force the end.
+     * Or it stays stuck until it times out in 8 seconds. When the user presses the button again after the screen is on, the effect is exactly the same.
      */
     if (m_pairActionButtonsLocked) return;
 
@@ -6418,34 +6309,34 @@ void ImageDeduplicateWindow::toggleAB()
     m_display->setViewport(vp);
 
     /*
-     * 左下角角标同步换成新的 A/B。
-     * 这是"同一对内部换左右",不经过 onDisplayImagePainted 那条收尾路径,
-     * 不在这里改的话角标会一直停在切换前的那一侧。
-     * busy 沿用当前状态:还在等上屏的时候不要把它降级成常驻色。
+     * The corner mark in the lower left corner is simultaneously replaced with the new A/B.
+     * This is "swapping the left and right inside the same pair", without passing through the ending path of onDisplayImagePainted.
+     * If you don't change it here, the corner mark will always stay on the side before the switch.
+     * busy Keep the current state: Don't downgrade it to a permanent color while waiting for the screen to appear.
      */
     if (m_displayPairTotal > 0) {
         QString badge = QStringLiteral("%1 · pair %2 / %3")
                             .arg(m_showingA ? QStringLiteral("A") : QStringLiteral("B"))
                             .arg(m_displayPairNumber).arg(m_displayPairTotal);
         if (m_currentPairImageUnavailable)
-            badge += QStringLiteral(" · 图片无法显示");
+            badge += QStringLiteral("· Picture cannot be displayed");
         else if (m_currentPairImageLoading)
-            badge += QStringLiteral(" · 加载中");
+            badge += QStringLiteral("· Loading");
         m_display->setStatusBadge(badge,
                                   /*busy=*/m_currentPairImageUnavailable
                                       || m_currentPairImageLoading
                                       || m_awaitingPaintSerial != 0);
     }
     /*
-     * 刻意【不】更新 m_awaitingPaintSerial:这是同一对内部换左右,
-     * 如果让它算"新图已上屏",就会把还没完成的那次切图的保护提前解掉。
+     * Deliberately [not] updated m_awaitingPaintSerial: This is the same pair with internal replacement of left and right.
+     * If it counts as "the new picture has been uploaded to the screen", the protection of the cut picture that has not yet been completed will be released in advance.
      */
     if (m_currentIndex >= 0 && m_currentIndex < m_pairs.size()) {
-        /* 同样不能在外部持 stateMutex,理由见上面那处 */
+        /* Similarly, stateMutex cannot be held externally. The reason is shown above. */
         updateInfoPanelForPair(m_pairs[m_currentIndex], m_showingA);
         /*
-         * 侧栏文字是"按哪一侧在左"算出来的。A/B 一换,之前为"等上屏"准备好的
-         * 那批文字就过期了 —— 不重算的话,接下来的 paint 会用旧的左右关系贴上去。
+         * The sidebar text is calculated by "pressing which side is on the left". A/B Replacement, previously prepared for "waiting for the screen to appear"
+         * That batch of text has expired - if it is not recalculated, the next paint will be posted using the old left-right relationship.
          */
         if (m_switchInfoPending) {
             m_pendingInfo = makeInfoFields(m_pairs[m_currentIndex], m_showingA);
@@ -6456,22 +6347,22 @@ void ImageDeduplicateWindow::toggleAB()
 
 void ImageDeduplicateWindow::onDisplayLeftClicked()
 {
-    // 如果按下 Ctrl，则进行快速删除（与按钮行为一致），否则做默认切换（toggle）
+    // If Ctrl is pressed, perform quick deletion (consistent with button behavior), otherwise perform default switching (toggle)
     if (QApplication::keyboardModifiers() & Qt::ControlModifier) {
         /*
-         * 这是一条"直接改状态/搬文件"的入口,所以必须和按钮走同一套闸:
-         *   · 显示图还没上屏(按钮锁着)-> 屏幕上还是上一对,删了就是错的;
-         *   · 目录方向未定(FolderCompare 开着)-> A/B 谁在左都没定,不能动文件;
-         *   · 筛选状态下语义不同(只删另一侧),交给 filterApplyAction。
+         * This is an entrance to "directly change status/move files", so it must go through the same set of gates as the button:
+         * · The display picture is not on the screen yet (buttons are locked) -> the previous pair is still on the screen, and if you delete it, it will be wrong;
+         * · The directory direction is undetermined (FolderCompare is on) -> A/B, whichever is on the left is undetermined, and the file cannot be moved;
+         * · The semantics are different in the filtering state (only delete the other side), leave it to filterApplyAction.
          */
         if (m_pairActionButtonsLocked) {
-            createFloatingLabel(this, QStringLiteral("图片还没上屏,等这一对显示出来再操作"));
+            createFloatingLabel(this, QStringLiteral("The picture is not on the screen yet, please wait until the pair is displayed before proceeding."));
             return;
         }
-        if (blockedByFolderDecision(QStringLiteral("Ctrl+点击")))
+        if (blockedByFolderDecision(QStringLiteral("Ctrl+ click")))
             return;
         if (m_filter.active) {
-            // 筛选里锚点永远钉在 A 位,"删另一侧"就是 RemoveB
+            // The anchor point in the filter is always nailed to A, and "delete the other side" is RemoveB
             filterApplyAction(ActionRecord::RemoveB);
             return;
         }
@@ -6481,17 +6372,17 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
         if (m_currentIndex < 0 || m_currentIndex >= (int)m_pairs.size()) return;
         shared_ptr<PairInfo> pairPtr = m_pairs[m_currentIndex];
 
-        // 和按钮/快捷键一致:上一次操作还在等落盘时不要再动同一个文件
+        // Same as the button/shortcut key: do not move the same file again while the last operation is still waiting for disk download.
         if (m_awaitFileOpPair) {
             if (m_pairFileOpsInFlight.value(m_awaitFileOpPair.get(), 0) <= 0)
                 m_awaitFileOpPair.reset();
             else if (pairPtr == m_awaitFileOpPair) {
-                createFloatingLabel(this, QStringLiteral("这一对还在等磁盘操作结果,稍等一下"));
-                logLine(QString("[%1] 忽略 Ctrl+点击:上一次操作还在等落盘").arg(nowStr()));
+                createFloatingLabel(this, QStringLiteral("This pair is still waiting for the results of the disk operation. Please wait a moment."));
+                logLine(QString("[%1] Ignore Ctrl+ click: The last operation is still waiting for placement.").arg(nowStr()));
                 return;
             }
         }
-        // 如果当前显示 A（左），则 Ctrl+点击 -> 删除 B；否则删除 A
+        // If A (left) is currently displayed, then Ctrl+ click -> delete B; otherwise delete A
         ActionRecord::Type type = m_showingA ? ActionRecord::RemoveB : ActionRecord::RemoveA;
 
         {
@@ -6499,24 +6390,24 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
             applyActionToPair(pairPtr, type);
         }
         /*
-         * Ctrl+左键也是"一次单对处理",和按钮/快捷键同一个 pop。
-         * 之前这里漏了 —— 按 a/s/d 有声音、Ctrl+点击同一件事却静音,像是没生效。
-         * (筛选分支在上面交给 filterApplyAction,它自己会播。)
+         * The left button of Ctrl+ is also "one pair processing at a time", which is the same as the button/shortcut key of pop.
+         * I missed it here before - there is sound when pressing a/s/d, but the sound is muted when clicking the same thing on Ctrl+. It seems that it does not take effect.
+         * (The filter branch is passed to filterApplyAction above, and it will broadcast by itself.)
          */
         dedupenv::playSound(DedupSound::SingleAction);
-        // 立即刷新被操作那一行,再整表重建(连带Invalid的行也要跟着变);
-        // ScrollNever:滚动交给下面的 displayPairByIndex(nextIndex)
+        // Immediately refresh the operated row, and then rebuild the table (the row of Invalid will also be changed accordingly);
+        // ScrollNever: scrolls to the following displayPairByIndex (nextIndex)
         refreshPairListRow(m_currentIndex);
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
 
         logLine(QString("[%1] Ctrl+click performed remove (%2)").arg(nowStr()).arg((type==ActionRecord::RemoveA) ? "RemoveA" : "RemoveB"));
 
         /*
-         * 和 a/s/d/按钮同一套:这一步真的入队了 rename 就先别前进。
-         * 成功 -> handleFileOpResult 里前进;失败 -> 状态回滚、留在这一对并提示重试/跳过。
+         * The same set of buttons as a/s/d/: this step is really joining the team. Don’t move forward yet. rename.
+         * Success -> advance in handleFileOpResult; failure -> status rollback, stay in this pair and prompt to retry/skip.
          */
         if (holdAdvanceUntilFileOpsSettle(pairPtr)) {
-            logLine(QString("[%1] Ctrl+click: pair %2 已提交磁盘操作,等落盘后再前进")
+            logLine(QString("[%1] Ctrl+click: pair %2 The disk operation has been submitted, wait until the disk is placed before moving forward")
                         .arg(nowStr()).arg(m_currentIndex));
             return;
         }
@@ -6526,13 +6417,13 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
         if (nextIndex >= 0 && nextIndex<m_pairs.size()) {
             displayPairByIndex(nextIndex,m_dataEpoch);
         } else {
-            // 没有更多 pending pairs
+            // No more pending pairs
             showNoMorePairs();
         }
 
     } else {
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
-        // 非 Ctrl 的左键：切换显示
+        // Non-Ctrl left button: switch display
         toggleAB();
     }
 }
@@ -6552,14 +6443,14 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
     const int idxB = pairptr->idxB;
 
     /*
-     * 越界检查:这个函数会在批量循环里被调上千次,一旦某个 pair 的 idx 因为
-     * 数据换代(stale epoch)落在 m_files 之外,下面的 m_files[idxA] 在 Debug 构建
-     * 里就是 "vector subscript out of range" -> abort()。
-     * 正常流程不会出现,但 crash 的代价远高于这里多两次比较。
+     * Out-of-bounds check: This function will be called thousands of times in the batch cycle. Once a idx of pair
+     * The data generation (stale epoch) falls outside m_files, and the following m_files[idxA] is constructed in Debug
+     * Here is "vector subscript out of range" -> abort().
+     * The normal process will not occur, but the cost of crash is much higher than two more comparisons here.
      */
     if (idxA < 0 || idxA >= (int)m_files.size()
         || idxB < 0 || idxB >= (int)m_files.size()) {
-        logLine(QString("[%1] applyActionToPair 跳过: 文件下标越界 idxA=%2 idxB=%3 files=%4")
+        logLine(QString("[%1] applyActionToPair Skip: File subscript out of bounds idxA=%2 idxB=%3 files=%4")
                     .arg(nowStr()).arg(idxA).arg(idxB).arg(m_files.size()), true, 3);
         return;
     }
@@ -6569,19 +6460,19 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
     const PairState prevState = pairptr->state;
 
     /*
-     * 打上"第几次动作"的时间戳。
-     * 导入整理在窗口关闭后统一生成文件操作计划,一个文件可能同时被两个 pair
-     * 判成互相冲突的操作(见 PairInfo::decisionSeq 的说明),到时候就靠这个序号
-     * 按用户最后的意图裁决。普通去重模式不用它,写一下也无副作用(atomic)。
+     * Put the timestamp of "how many actions".
+     * The import sorting will generate a file operation plan uniformly after the window is closed. One file may be used by two pair at the same time.
+     * If it is judged as a conflicting operation (see the description of PairInfo::decisionSeq), then this serial number will be used.
+     * The decision is based on the user’s final intention. It is not used in the normal deduplication mode, and there are no side effects if you write it (atomic).
      */
     if (type != ActionRecord::None)
         pairptr->decisionSeq = ++m_decisionSeq;
 
     /*
-     * 恢复一个文件(把之前搬到 duplicate 的搬回来)。
-     * optimisticState 传 -1:这里的 pair 状态不是由恢复决定的 ——
-     * 调用方的 switch 在之后才写最终状态,恢复失败不该回滚到某个中间态;
-     * 失败的文件级回滚 + Invalid 标记修正由 handleFileOpResult 负责。
+     * Restore a file (move it back to duplicate).
+     * optimisticState Pass -1: The pair status here is not determined by recovery——
+     * The caller's switch writes the final state later, and should not roll back to an intermediate state if recovery fails;
+     * Failed file-level rollback + Invalid flag fix is responsible for handleFileOpResult.
      */
     auto restoreIfNeeded = [&](int fileIdx, FileEntry& file) {
         if (!file.inDuplicate) return;
@@ -6590,17 +6481,17 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
     };
 
     /*
-     * 把一个文件移走。
+     * Remove a file.
      *
-     * 两类"看起来没搬但其实已经搬过"的情况由 moveToDuplicate 内部处理:
-     *   1) 文件已经在 duplicate 里了(FileEntry::inDuplicate 为真 —— 包括"已排队
-     *      要搬进去"但物理上还没搬的,因为 FileEntry 是乐观更新的);
-     *   2) currentPath 指向的位置已经没有文件了 —— 别处已经搬走,或者用户手工删了。
-     * 这两种都必须让状态成功落下去,否则会出现"点了 Remove B 但那一对还是 Pending、
-     * 而图片已经被移走"的僵死状态。
+     * Two types of situations "it seems that it has not been moved but has actually been moved" are handled internally by moveToDuplicate:
+     * 1) The file is already in duplicate (FileEntry::inDuplicate is true - including "queued"
+     * Want to move in" but have not moved physically yet, because FileEntry is optimistically updated);
+     * 2) There is no file in the location pointed to by currentPath - it has been moved elsewhere, or the user deleted it manually.
+     * Both of these must let the status fall successfully, otherwise "click Remove B" will appear, but the pair is still Pending,
+     * And the image has been removed" freeze state.
      *
-     * 物理 rename 现在是后台串行执行的,这里传下去的乐观状态/回滚状态只用于
-     * "移动真的失败"时把 pair 状态还原。
+     * Physics rename is now executed serially in the background. The optimistic state/rollback state passed here is only used for
+     * Restore the pair state when "the move really failed".
      */
     auto removeFile = [&](int fileIdx, int optimisticState) -> bool {
         return moveToDuplicate(fileIdx, pairptr, optimisticState, (int)prevState);
@@ -6608,14 +6499,14 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
 
     switch (type) {
     case ActionRecord::RemoveA: {
-        // 如果之前移除了 B，先恢复 B
+        // If B was removed before, restore B first
         if (prevState == PairState::RemovedB ||
             prevState == PairState::RemovedBoth)
         {
             restoreIfNeeded(idxB, B);
         }
 
-        // 移除 A
+        // Remove A
         if (removeFile(idxA, (int)PairState::RemovedA)) {
             pairptr->state = PairState::RemovedA;
             markRelatedPairsValidState(A, pairptr, false, changedRows);
@@ -6624,28 +6515,28 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
     }
 
     case ActionRecord::RemoveB: {
-        // 如果之前移除了 A，先恢复 A
+        // If A was removed before, restore A first
         if (prevState == PairState::RemovedA ||
             prevState == PairState::RemovedBoth)
         {
             restoreIfNeeded(idxA, A);
         }
 
-        // 移除 B
+        // Remove B
         if (removeFile(idxB, (int)PairState::RemovedB)) {
             pairptr->state = PairState::RemovedB;
-            // 检查 A 是否还在其他 pair 中被引用，如果是则标记为 InvalidA
+            // Check whether A is also referenced in other pair, if so, mark it as InvalidA
             markRelatedPairsValidState(B, pairptr, false, changedRows);
         }
         break;
     }
 
     case ActionRecord::RemoveBoth: {
-        // 移除 A
+        // Remove A
         removeFile(idxA, (int)PairState::RemovedBoth);
         markRelatedPairsValidState(A, pairptr, false, changedRows);
 
-        // 移除 B
+        // Remove B
         removeFile(idxB, (int)PairState::RemovedBoth);
         markRelatedPairsValidState(B, pairptr, false, changedRows);
 
@@ -6667,7 +6558,7 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
 
 void ImageDeduplicateWindow::markRelatedPairsValidState(const FileEntry& file,shared_ptr<PairInfo> currentPair, bool valid, QVector<int>* changedRows)
 {
-    // 找到“当前pair”的下标,用于记录Invalid的原因(点击Invalid项时可以跳过去)
+    // Find the subscript of "Current pair", which is used to record the reason for Invalid (you can skip it when you click on the Invalid item)
     int causeIndex = -1;
     for (int i = 0; i < (int)m_pairs.size(); ++i) {
         if (m_pairs[i] == currentPair) { causeIndex = i; break; }
@@ -6675,10 +6566,10 @@ void ImageDeduplicateWindow::markRelatedPairsValidState(const FileEntry& file,sh
 
     for (int i = 0; i < (int)m_pairs.size(); ++i) {
         shared_ptr<PairInfo> pair = m_pairs[i];
-        // 跳过当前 pair
+        // Skip current pair
         if (!pair || pair == currentPair) continue;
 
-        // 越界保护:见 applyActionToPair 里的同一处说明
+        // Cross-border protection: see the same description in applyActionToPair
         if (pair->idxA < 0 || pair->idxA >= (int)m_files.size()
             || pair->idxB < 0 || pair->idxB >= (int)m_files.size())
             continue;
@@ -6688,26 +6579,26 @@ void ImageDeduplicateWindow::markRelatedPairsValidState(const FileEntry& file,sh
         FileEntry& pairFileB = m_files[pair->idxB];
 
         /*
-         * 记录"这一行真的变了"。
-         * 调用方据此只刷新这几行,而不是整表重建 —— 35000 对的会话里
-         * 整表重建是每点一次按钮都要付的 O(N) 成本。
+         * Log "This line has really changed".
+         * The caller therefore only refreshes these rows, rather than rebuilding the entire table - 35,000 pairs of sessions
+         * Rebuilding the entire table costs O(N) every time you click the button.
          */
         const PairState before = pair->state;
         /*
-         * 叠加位也要比:失效这一下对 Skipped / Removed* 的对【不改 state】,
-         * 只置 invalidMask。如果这里只比 state,这些行就不会进 changedRows,
-         * 列表仍显示 "Skipped",看不出 "Skipped + InvalidB" —— 用户报的
-         * "复合状态没显示出来"就是这个。
+         * The overlay bits are also compared to: the invalid pair Skipped / Removed* [do not change state],
+         * Set only invalidMask. If there were only state, these lines would not go into changedRows,
+         * The list still shows "Skipped", but cannot see "Skipped + InvalidB" - reported by the user
+         * "Composite status is not displayed" is this.
          */
         const quint8 beforeMask = pair->invalidMask;
 
         if(!valid){
             /*
-             * 失效:记"哪一侧没了"(invalidMask,对所有 state 都记 —— 见
-             * pairstate_math.h 里的说明),Pending 同时降级成 Invalid*,
-             * 这样点击时能跳回肇事的那一对。
-             * 已经被判成 Skipped / Removed* 的对【不】改 state:
-             * 它的用户决定还在,只是"这一侧没了"这件事得另外记住。
+             * Failure: Remember "Which side is missing" (invalidMask, remember for all state - see
+             * Description in pairstate_math.h), Pending is also downgraded to Invalid*,
+             * In this way, when clicked, it will jump back to the pair that caused the accident.
+             * The pair that has been judged to be Skipped / Removed* [not] changed to state:
+             * Its user decision is still there, but "this side is gone" needs to be remembered separately.
              */
             if (&pairFileA == &file) {
                 pair->invalidMask = quint8(pair->invalidMask | SideBitA);
@@ -6718,7 +6609,7 @@ void ImageDeduplicateWindow::markRelatedPairsValidState(const FileEntry& file,sh
                     pair->state = PairState::InvalidBoth;
                 }
                 if (causeIndex >= 0)
-                    pair->invalidCauseForA = causeIndex + 1;   // 存下标+1,0表示无
+                    pair->invalidCauseForA = causeIndex + 1;   // Save subscript +1, 0 means none
             }
             else if(&pairFileB == &file){
                 pair->invalidMask = quint8(pair->invalidMask | SideBitB);
@@ -6733,7 +6624,7 @@ void ImageDeduplicateWindow::markRelatedPairsValidState(const FileEntry& file,sh
             }
         }
         else if(valid){
-            // 文件被恢复了:清掉失效位,并把Invalid状态降级/还原
+            // The file was recovered: clear the invalid bit and downgrade/restore the Invalid status
             if (&pairFileA == &file) {
                 pair->invalidMask = quint8(pair->invalidMask & ~SideBitA);
                 if (pair->state == PairState::InvalidBoth) {
@@ -6762,20 +6653,20 @@ void ImageDeduplicateWindow::markRelatedPairsValidState(const FileEntry& file,sh
 }
 
 /* ==================================================================
- *                     文件移动异步化(后台串行执行)
+ * Asynchronous file movement (background serial execution)
  * ================================================================== */
 
 namespace {
 
 /*
- * 带退避重试的 rename。
+ * rename with backoff retry.
  *
- * Windows 上这类失败绝大多数是共享冲突(ERROR_SHARING_VIOLATION=32):
- * 显示图/缩略图/预取线程正打开着这张图,而 Qt 的 QFile 打开时不带
- * FILE_SHARE_DELETE,MoveFile 就一定失败。但读图是短命的,
- * 退避几十毫秒再试通常就过了。
+ * Most of these failures on Windows are sharing conflicts (ERROR_SHARING_VIOLATION=32):
+ * The display image/thumbnail/prefetch thread is opening this image, and QFile of Qt is opened without
+ * FILE_SHARE_DELETE, MoveFile will definitely fail. But reading pictures is short-lived,
+ * It usually takes a few tens of milliseconds to back off and try again.
  *
- * 只有"被占用"这类瞬时错误才重试;路径不存在/磁盘满/无权限重试没意义。
+ * Only transient errors such as "occupied" will be retried; path does not exist/disk is full/no permission to retry is meaningless.
  */
 bool renameWithRetryOnSharing(const QString &from, const QString &to, DWORD *lastErrOut)
 {
@@ -6804,42 +6695,42 @@ bool renameWithRetryOnSharing(const QString &from, const QString &to, DWORD *las
 }
 
 /*
- * 把一次 rename 失败翻译成人能看懂的原因。
+ * Translate a rename failure into a reason that humans can understand.
  *
- * 为什么要单独做:QFile::rename 失败时 Qt 只给一个布尔值,以前这里写死
- * "移动失败: from -> to",于是"为什么失败"永远是谜(2026-11-20 用户就是
- * 拿着这条日志来问的)。这里补系统错误码,再探一次源文件能不能打开 ——
- * 打不开基本就是被别的线程占着(显示图/缩略图正在读)。
+ * Why do we need to do it separately: QFile::rename When it fails, Qt only gives a Boolean value. In the past, this was written to death.
+ * "Move failed: from -> to", so "why it failed" will always be a mystery (the user is
+ * Asking with this log in mind). Fill in the system error code here and check again whether the source file can be opened——
+ * If it cannot be opened, it is basically occupied by other threads (the display image/thumbnail is being read).
  */
 QString describeRenameFailure(const QString &from, DWORD lastErr)
 {
     QString detail;
     if (lastErr != 0) {
-        detail = QStringLiteral("系统错误 %1: %2")
+        detail = QStringLiteral("System error %1: %2")
                      .arg(lastErr)
                      .arg(qt_error_string(int(lastErr)));
     } else {
-        detail = QStringLiteral("没有拿到系统错误码");
+        detail = QStringLiteral("Didn't get system error code");
     }
 
     QFile probe(from);
     if (!probe.open(QIODevice::ReadOnly)) {
-        detail += QStringLiteral(";源文件现在打不开(%1)").arg(probe.errorString());
+        detail += QStringLiteral(";The source file cannot be opened now (%1)").arg(probe.errorString());
     } else {
         probe.close();
-        detail += QStringLiteral(";源文件现在可读(失败可能是瞬时的)");
+        detail += QStringLiteral(";The source file is now readable (failure may be transient)");
     }
     return detail;
 }
 
 /*
- * 在磁盘上真正执行一次"移到 duplicate"。
- * 只碰字符串和文件系统,不碰任何成员 —— 这样它可以在文件操作线程上安全地跑。
+ * Do a real "move to duplicate" on disk.
+ * Only touches the string and file system, not any members - so it can run safely on the file operation thread.
  */
 bool performMoveToDuplicateOnDisk(const QString &from, const QString &to, QString &err)
 {
     if (!QFile::exists(from)) {
-        err = QStringLiteral("源文件不存在(可能已被移动或删除): %1").arg(from);
+        err = QStringLiteral("Source file does not exist (may have been moved or deleted): %1").arg(from);
         return false;
     }
 
@@ -6848,18 +6739,18 @@ bool performMoveToDuplicateOnDisk(const QString &from, const QString &to, QStrin
     const QString toDir = toInfo.absolutePath();
     if (!dir.exists(toDir)) {
         if (!dir.mkpath(toDir)) {
-            err = QStringLiteral("无法创建目录: %1").arg(toDir);
+            err = QStringLiteral("Unable to create directory: %1").arg(toDir);
             return false;
         }
     }
 
     /*
-     * 重试见 renameWithRetryOnSharing:失败一次就回滚会让"点了 remove B
-     * 却没搬走"变成常态(2026-11-20 的现场)。
+     * Try again renameWithRetryOnSharing: Rolling back after failing once will cause "click remove B"
+     * But didn't move out" has become the norm.
      */
     DWORD lastErr = 0;
     if (!renameWithRetryOnSharing(from, to, &lastErr)) {
-        err = QStringLiteral("移动失败: %1 -> %2(%3)")
+        err = QStringLiteral("Move failed: %1 -> %2(%3)")
                   .arg(from, to, describeRenameFailure(from, lastErr));
         return false;
     }
@@ -6867,15 +6758,15 @@ bool performMoveToDuplicateOnDisk(const QString &from, const QString &to, QStrin
 }
 
 /*
- * 在磁盘上真正执行一次"从 duplicate 恢复"。
- * 目标位置已有文件时先给它改名让位(和原来的同步实现行为完全一致),
- * 这些改名只是日志,通过 notes 带回 UI 线程打印。
+ * Perform an actual "restore from duplicate" on the disk.
+ * When a file already exists in the target location, rename it first to make way for it (completely consistent with the original synchronization implementation behavior).
+ * These renames are just logs, printed by the UI thread brought back by notes.
  */
 bool performRestoreFromDuplicateOnDisk(const QString &from, const QString &to,
                                        QString &err, QStringList &notes)
 {
     if (!QFile::exists(from)) {
-        err = QStringLiteral("duplicate 中的文件不存在(可能已被移动或删除): %1").arg(from);
+        err = QStringLiteral("The file in duplicate does not exist (may have been moved or deleted): %1").arg(from);
         return false;
     }
 
@@ -6884,12 +6775,12 @@ bool performRestoreFromDuplicateOnDisk(const QString &from, const QString &to,
     const QString toDir = toInfo.dir().absolutePath();
     if (!dir.exists(toDir)) {
         if (!dir.mkpath(toDir)) {
-            err = QStringLiteral("无法创建目录: %1").arg(toDir);
+            err = QStringLiteral("Unable to create directory: %1").arg(toDir);
             return false;
         }
     }
 
-    // 目标位置已经有文件:先把它改成 filename_1.ext 让位
+    // There is already a file in the target location: first change it to filename_1.ext to give way
     if (QFile::exists(to)) {
         const QString baseName = toInfo.baseName();
         const QString extension = toInfo.suffix();
@@ -6902,16 +6793,16 @@ bool performRestoreFromDuplicateOnDisk(const QString &from, const QString &to,
             if (!extension.isEmpty())
                 newPath += "." + extension;
             counter++;
-        } while (QFile::exists(newPath) && counter < 16384); // 防止无限循环
+        } while (QFile::exists(newPath) && counter < 16384); // Prevent infinite loops
 
         if (counter >= 16384) {
-            err = QStringLiteral("冲突文件太多,无法恢复: %1").arg(to);
+            err = QStringLiteral("Too many conflicting files to recover: %1").arg(to);
             return false;
         }
 
         DWORD lastErr = 0;
         if (!renameWithRetryOnSharing(to, newPath, &lastErr)) {
-            err = QStringLiteral("让位改名失败: %1 -> %2(%3)")
+            err = QStringLiteral("Failed to change name: %1 -> %2(%3)")
                       .arg(to, newPath, describeRenameFailure(to, lastErr));
             return false;
         }
@@ -6920,7 +6811,7 @@ bool performRestoreFromDuplicateOnDisk(const QString &from, const QString &to,
 
     DWORD lastErr = 0;
     if (!renameWithRetryOnSharing(from, to, &lastErr)) {
-        err = QStringLiteral("恢复失败: %1 -> %2(%3)")
+        err = QStringLiteral("Recovery failed: %1 -> %2(%3)")
                   .arg(from, to, describeRenameFailure(from, lastErr));
         return false;
     }
@@ -6939,10 +6830,10 @@ bool ImageDeduplicateWindow::hasPendingFileOp(int fileIdx) const
 void ImageDeduplicateWindow::enqueueFileOp(const PendingFileOp &op)
 {
     /*
-     * 记下"这一对还有一个操作没落定"。
-     * 和队列本身分开记:队列只关心文件/路径,而"要不要前进"是按 pair 算的
-     * (remove both 会给同一对入队两次,必须两个都回来才算完)。
-     * 只在 UI 线程读写,不需要额外加锁。
+     * Make a note of "There is still one operation in this pair that has not yet been settled."
+     * Note separately from the queue itself: the queue only cares about files/paths, and "whether to move forward" is calculated according to pair
+     * (remove both will add the same pair to the team twice, and both must come back to be considered complete).
+     * Only read and write in UI thread, no additional locking is required.
      */
     if (op.pair)
         ++m_pairFileOpsInFlight[op.pair.get()];
@@ -6960,9 +6851,9 @@ void ImageDeduplicateWindow::enqueueFileOp(const PendingFileOp &op)
         }
     }
 
-    if (!needStart) return;   // 已经有一个执行线程在消耗队列了(单线程池,串行)
+    if (!needStart) return;   // There is already an execution thread consuming the queue (single thread pool, serial)
 
-    // 用 FunctionRunnable 而不是 QThreadPool::start(lambda):和文件里其它派发方式保持一致
+    // Use FunctionRunnable instead of QThreadPool::start(lambda): consistent with other distribution methods in the file
     QPointer<ImageDeduplicateWindow> self(this);
     m_fileOpPool->start(new FunctionRunnable([self]() {
         if (!self) return;
@@ -6970,8 +6861,8 @@ void ImageDeduplicateWindow::enqueueFileOp(const PendingFileOp &op)
             self->executeFileOps();
         } catch (...) {
             /*
-             * executeFileOps 内部已经包住了磁盘操作;能走到这里说明是队列段抛的。
-             * 必须把"执行者"标记复位,否则后续入队的文件操作永远没人消费。
+             * executeFileOps has internally covered disk operations; being able to get here means that the queue segment threw it.
+             * The "executor" mark must be reset, otherwise no one will ever consume subsequent file operations enqueued.
              */
             {
                 std::lock_guard<std::mutex> lk(self->m_fileOpMutex);
@@ -6990,10 +6881,10 @@ void ImageDeduplicateWindow::executeFileOps()
             std::lock_guard<std::mutex> lk(m_fileOpMutex);
             if (m_fileOpQueue.empty()) {
                 /*
-                 * 队列空了,交出"执行者"身份。
-                 * 注意这里是持锁判断+清标记的:如果刚清完就有人入队,
-                 * 那个 enqueueFileOp 看到 active==false 会再起一个执行线程,
-                 * 不会出现"有活没人干"。
+                 * The queue is empty, hand over the "executor" identity.
+                 * Note that here is the lock-holding judgment + clearing the mark: if someone joins the team just after clearing,
+                 * When enqueueFileOp sees active==false, it will start another execution thread.
+                 * There will be no "work and no one to do it".
                  */
                 m_fileOpWorkerActive = false;
                 return;
@@ -7013,10 +6904,10 @@ void ImageDeduplicateWindow::executeFileOps()
                 ok = performMoveToDuplicateOnDisk(op.from, op.to, err);
         } catch (...) {
             ok = false;
-            err = QStringLiteral("执行文件操作时发生未知异常");
+            err = QStringLiteral("An unknown exception occurred while performing a file operation");
         }
 
-        // 结果(成功与否)回投 UI 线程:回滚和日志都必须在 UI 线程做
+        // The result (successful or not) is rolled back to the UI thread: both rollback and logging must be done in the UI thread
         QPointer<ImageDeduplicateWindow> self(this);
         QMetaObject::invokeMethod(this, [self, op, ok, err, notes]() {
             if (!self) return;
@@ -7028,7 +6919,7 @@ void ImageDeduplicateWindow::executeFileOps()
 void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok,
                                                 const QString &err, const QStringList &notes)
 {
-    // 先清在途标记/目标路径预定,无论成败、无论是否过期
+    // Clear the en route mark/target route reservation first, regardless of success or failure, regardless of expiration or not
     {
         std::lock_guard<std::mutex> lk(m_fileOpMutex);
         m_fileOpInFlight.erase(op.fileIdx);
@@ -7040,10 +6931,10 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         logLine(QString("[%1] %2").arg(nowStr()).arg(n));
 
     /*
-     * ===== 这一对的操作全落定了吗 =====
+     * ===== Have the operations of this pair been finalized =====
      *
-     * remove both 会给同一对入队两个 rename,必须两个都回来才谈得上"前进",
-     * 否则会先按第一个成功前进、第二个失败却已经走远 —— 又是同一个病。
+     * remove both will add two rename to the same pair. Both of them must come back to "advance".
+     * Otherwise, you will advance based on the success of the first one, but you will have gone far after the second failure - it is the same disease again.
      */
     int leftForPair = -1;
     if (op.pair) {
@@ -7058,8 +6949,8 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         }
     }
     /*
-     * 是不是"挂着前进、等落盘"的那一对。
-     * 用 shared_ptr 比对象本身:整表重排之后下标会变,但这一对还是同一个对象。
+     * Is it the pair of "hanging forward and waiting for the market to fall"?
+     * Use shared_ptr to compare the objects themselves: the subscripts will change after the entire table is rearranged, but this pair is still the same object.
      */
     const bool isAwaitPair = (op.pair && m_awaitFileOpPair && op.pair == m_awaitFileOpPair);
     const bool awaitSettled = isAwaitPair && leftForPair == 0;
@@ -7070,10 +6961,10 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         m_awaitFileOpPair.reset();
 
     /*
-     * 失败提示。抽成 lambda 是因为有两条失败出口都要走它:
-     *   · 真的回滚了(文件还在原处);
-     *   · 没回滚(状态已经不在乐观值,或文件其实已经在目标位置)——
-     *     那条路以前在函数中段直接 return,提示会被整段跳过。
+     * Failure prompt. The reason why lambda is drawn is because there are two failure exits that need to be taken:
+     * · Really rolled back (the file is still in the same place);
+     * · No rollback (the status is no longer optimistic, or the file is actually at the target location)——
+     * That path used to be directly return in the middle of the function, and the prompt would be skipped entirely.
      */
     auto notifyAwaitFailure = [this, &op, awaitSettled, stillOnAwaitPair]() {
         if (!awaitSettled) return;
@@ -7083,20 +6974,20 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
                                                                      : QStringLiteral("A");
         if (stillOnAwaitPair) {
             /*
-             * 用户还看着这一对:错误音 + 气泡 + 日志。
-             * 强调"没有跳到下一对",否则他会以为按的那一下生效了。
+             * Users also looked at this pair: error tone + bubble + log.
+             * Emphasize "do not jump to the next pair", otherwise he will think that the click took effect.
              */
             dedupenv::playSound(DedupSound::Error);
-            createFloatingLabel(this, QStringLiteral("磁盘操作失败:没有跳到下一对,可以重试或跳过"));
-            logLine(QString("[%1] 【%2失败】pair %3 的 %4 侧没有落盘,已退回原状态;"
-                            "视图留在这一对(不跳到下一对)—— 可以再按一次重试,"
-                            "或按 Q(jump)/next 跳过")
-                        .arg(nowStr(), op.restore ? QStringLiteral("恢复") : QStringLiteral("移动"))
+            createFloatingLabel(this, QStringLiteral("Disk operation failed: did not jump to next pair, can retry or skip"));
+            logLine(QString("[%1] [%2 failed] The %4 side of pair %3 has not been placed and has returned to the original state;"
+                            "The view stays with this pair (does not jump to the next pair) - you can press again to try again,"
+                            "Or press Q(jump)/next to skip")
+                        .arg(nowStr(), op.restore ? QStringLiteral("restore") : QStringLiteral("move"))
                         .arg(idx).arg(side), true, 3);
         } else {
-            logLine(QString("[%1] 【%2失败】pair %3 的 %4 侧没有落盘;"
-                            "你已经不在那一对,它已退回待处理状态,回上面能看到")
-                        .arg(nowStr(), op.restore ? QStringLiteral("恢复") : QStringLiteral("移动"))
+            logLine(QString("[%1] [%2 failed] The %4 side of pair %3 is not placed;"
+                            "You are no longer in that pair. It has been returned to the pending state. You can see it when you go back to the top.")
+                        .arg(nowStr(), op.restore ? QStringLiteral("restore") : QStringLiteral("move"))
                         .arg(idx).arg(side), true, 3);
         }
     };
@@ -7107,25 +6998,25 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
                         .arg(nowStr()).arg(op.from).arg(op.to), true);
 
         /*
-         * 文件刚搬完,可能有两对在等它:
-         *   · 当前显示的这一对;
-         *   · 已经发出切换、但显示图还没上屏的 pending 对
-         *     (典型:remove B 之后自动前进到下一对,而下一对正好引用了刚被搬走的文件)。
+         * The file has just been moved, and there may be two pairs waiting for it:
+         * · The pair currently displayed;
+         * · pending pair that has issued a switch but the display image has not yet appeared on the screen
+         * (Typical: remove B and then automatically advance to the next pair, and the next pair happens to reference the file that was just moved).
          *
-         * 以前这里只补当前对,于是"动作之后自动跳到的那一对"会在搬运期间
-         * 读不到图、那一次预取直接放弃 —— 之后没有任何人再派发,
-         * 表现就是"某一对怎么都打不开,切走再回来又好了"。
+         * In the past, only the current pair was compensated here, so "the pair that automatically jumped after the action" would be added during the transfer.
+         * If the image cannot be read, the prefetch will be given up immediately - no one will distribute it again after that.
+         * The performance is that "a certain pair cannot be opened no matter what, and it will be fine again after cutting it away and coming back."
          */
         /*
-         * 落盘成功:这一对的操作才算真的生效,现在才能前进到下一个 Pending。
+         * The placement is successful: the operation of this pair is really effective, and you can now move on to the next Pending.
          *
-         * 必须放在下面读 cur/pending 快照之前 —— 前进会改 m_currentIndex,
-         * 后面"补派显示图"要按新的当前对来补,否则补的是已经翻过去的那一对。
+         * Must be placed before reading cur/pending snapshot below - moving forward will change m_currentIndex,
+         * The subsequent "replenishment display picture" must be based on the new current pair, otherwise the pair that has been turned over will be replenished.
          */
         if (awaitSettled && stillOnAwaitPair)
             advanceToNextPendingIfOn(op.pair);
         else if (awaitSettled)
-            logLine(QString("[%1] 这一对的文件操作已完成(用户已经不在那一对,不自动前进)")
+            logLine(QString("[%1] The file operation of this pair has been completed (the user is no longer in that pair and will not automatically advance)")
                         .arg(nowStr()));
 
         int cur = -1, pending = -1;
@@ -7135,9 +7026,9 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
             pending = m_pendingDisplayIndex;
         }
         /*
-         * 延后 200ms 再补:搬运期间失败的那个预取任务可能刚好还在收尾,
-         * 它的 in-flight 标记会让立即派发被跳过(那样就永远没人再试了)。
-         * prepareDisplayPairAsync 自带去重,多派一次没有代价。
+         * Postponed 200ms Additional supplement: The prefetch task that failed during the transfer may just be finishing.
+         * Its in-flight flag will cause immediate dispatch to be skipped (so no one will ever try again).
+         * prepareDisplayPairAsync comes with built-in deduplication, and there is no cost in sending one more time.
          */
         auto scheduleRetry = [this](int idx, int epoch) {
             if (idx < 0) return;
@@ -7153,10 +7044,10 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
             scheduleRetry(cur, op.epoch);
 
         /*
-         * 完全重复归属改判的第二步:回迁已经物理落盘,现在才能把原保留侧
-         * 驱逐进 duplicate(登记见 finalizeExactDuplicateOwnership)。
-         * epoch 检查 + clearState 清空双保险:数据换代后 keepFileIdx 是旧下标,
-         * 绝不能在新数据集上执行驱逐。
+         * Completely repeat the second step of ownership change: the relocation has been physically settled, and now the original reservation can be transferred
+         * Expelled into duplicate (registration see finalizeExactDuplicateOwnership).
+         * epoch check + clearState clear double insurance: after data replacement, keepFileIdx is the old subscript,
+         * Eviction must never be performed on a new data set.
          */
         if (op.restore && op.epoch == m_dataEpoch.load(std::memory_order_relaxed)) {
             auto itEvict = m_pendingEvictAfterRestore.constFind(op.fileIdx);
@@ -7166,10 +7057,10 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
                 if (keepIdx >= 0 && keepIdx < (int)m_files.size()
                     && !m_files[keepIdx].inDuplicate) {
                     if (moveToDuplicate(keepIdx, nullptr)) {
-                        logLine(QStringLiteral("[%1] 完全重复归属改判: %2 -> duplicate")
+                        logLine(QStringLiteral("[%1] Full duplicate ownership change: %2 -> duplicate")
                                     .arg(nowStr(), m_files[keepIdx].originalPath));
                     } else {
-                        logLine(QStringLiteral("[%1] 完全重复归属改判失败(保留原状): %2")
+                        logLine(QStringLiteral("[%1] Complete duplicate ownership change failed (leave the status quo): %2")
                                     .arg(nowStr(), m_files[keepIdx].originalPath), true, 3);
                     }
                 }
@@ -7178,53 +7069,53 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         return;
     }
 
-    // 失败:数据换代之后旧下标已经指向别的文件了,只能用日志告知,不能回滚
+    // Failure: After data replacement, the old subscript already points to another file. You can only use the log to inform you and cannot roll back.
     if (op.epoch != m_dataEpoch.load(std::memory_order_relaxed)) {
-        logLine(QString("[%1] 【文件移动失败】%2").arg(nowStr()).arg(err), true, 4);
+        logLine(QString("[%1] [File move failed] %2").arg(nowStr()).arg(err), true, 4);
         return;
     }
     if (op.fileIdx < 0 || op.fileIdx >= (int)m_files.size()) return;
 
-    logLine(QString("[%1] 【文件移动失败】%2").arg(nowStr()).arg(err), true, 4);
+    logLine(QString("[%1] [File move failed] %2").arg(nowStr()).arg(err), true, 4);
 
     /*
-     * 回迁物理失败:放弃"驱逐原保留侧"的登记(见 finalizeExactDuplicateOwnership)。
-     * 宁可两份都留在原地,也不能让子集侧困在 duplicate 的同时把保留侧也搬走。
-     * (epoch 不符的早退在上面 —— 那种情况 clearState 已经清空过这张表。)
+     * Physical relocation failed: Registration of "evict original reserved side" was abandoned (see finalizeExactDuplicateOwnership).
+     * It would be better to keep both copies in place than to have the subset side trapped in duplicate and move the reserved side away at the same time.
+     * (epoch will leave early if it does not match - in that case clearState has already cleared this table.)
      */
     m_pendingEvictAfterRestore.remove(op.fileIdx);
 
     /*
-     * 用 IWD_WITH_MMUTEX_SHARED() 而不是裸 shared_lock:
-     * 万一这条路径是在"本线程已经排他持有 m_mutex"的上下文里被处理的
-     * (例如某个持有排他锁的操作里转了事件循环),裸锁会自己锁死自己,
-     * 深度守卫则会正确地跳过加锁。
+     * Use IWD_WITH_MMUTEX_SHARED() instead of bare shared_lock:
+     * In case this path is processed in the context of "this thread already exclusively holds m_mutex"
+     * (For example, an event loop is switched during an operation holding an exclusive lock). A naked lock will lock itself.
+     * Depth guard will correctly skip locking.
      */
     IWD_WITH_MMUTEX_SHARED();
     FileEntry &file = m_files[op.fileIdx];
 
     /*
-     * 只有 FileEntry 还停在我们乐观写入的那个状态时才回滚。
-     * 如果对不上,说明用户之后又做了新操作(路径已经被那次操作改写),
-     * 那次操作才是最终意图 —— 在这里改回去反而会把它弄坏。
+     * Only roll back when FileEntry is still in the state where we optimistically wrote.
+     * If it does not match, it means that the user has performed a new operation later (the path has been rewritten by that operation).
+     * That operation was the final intention - changing it back here would break it.
      */
     bool rolledBack = false;
     if (op.restore) {
         if (!file.inDuplicate && file.currentPath == op.to) {
             /*
-             * 恢复失败。不能盲目把 currentPath 写回 op.from:
-             * 连续"remove -> restore"且两步物理移动都失败时,op.from(=上一步
-             * move 的 duplicate 目标)根本不存在 —— 文件其实一直躺在 op.to(原路径)。
-             * 以前会把 currentPath 写成一个不存在的路径并置 inDuplicate=true,
-             * 这张图从此"图片无法显示",磁盘与列表彻底对不上。
-             * 现在以磁盘为准:op.from 还在才回滚;不在就说明文件在 op.to,
-             * 字段已经与磁盘一致,什么都不用改。
+             * Recovery failed. You cannot blindly write currentPath back to op.from:
+             * When "remove -> restore" is continuous and both physical moves fail, op.from(=previous step
+             * The duplicate target of move does not exist at all - the file has actually been lying in op.to (original path).
+             * In the past, currentPath would be written as a non-existent path and concatenated inDuplicate=true,
+             * This picture "picture cannot be displayed" from now on, the disk and the list are completely inconsistent.
+             * Now the disk prevails: if op.from is still there, then roll back; if it is not there, it means the file is in op.to,
+             * The fields are already consistent with the disk, nothing needs to be changed.
              */
             if (QFileInfo::exists(op.from)) {
                 file.currentPath = op.from;
                 file.inDuplicate = true;
             } else if (!QFileInfo::exists(op.to)) {
-                logLine(QString("[%1] 【文件恢复失败】源和目标都不在磁盘上,保持乐观状态: %2")
+                logLine(QString("[%1] [File recovery failed] Neither the source nor the target is on the disk, stay optimistic: %2")
                             .arg(nowStr()).arg(QDir::toNativeSeparators(op.to)), true, 4);
             }
             rolledBack = true;
@@ -7232,33 +7123,33 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
     } else {
         if (file.inDuplicate && file.currentPath == op.to) {
             /*
-             * 同上:op.from 没了(文件被外部删掉/别的会话动过)就别把
-             * currentPath 指向一个不存在的新位置,保持乐观状态并记日志。
+             * Same as above: op.from is gone (the file was deleted externally/touched by other sessions), don’t change it.
+             * currentPath points to a new location that does not exist, remains optimistic and logs.
              */
             if (QFileInfo::exists(op.from)) {
                 file.currentPath = op.from;
                 file.inDuplicate = false;
             } else {
-                logLine(QString("[%1] 【文件移动失败】源也不在磁盘上,保持乐观状态: %2")
+                logLine(QString("[%1] [File move failed] The source is not on the disk either, stay optimistic: %2")
                             .arg(nowStr()).arg(QDir::toNativeSeparators(op.to)), true, 4);
             }
             rolledBack = true;
         }
     }
     if (!rolledBack) {
-        // 状态不在乐观值(用户之后又动过)或文件其实已经在目标位置:不做回滚,
-        // 但"这次没搬成"仍要告诉用户 —— 尤其是被挂起了前进的那一对。
+        // The status is no longer the optimistic value (the user has moved it again later) or the file is actually already at the target location: no rollback is performed,
+        // But "it didn't move this time" still needs to be told to the user - especially the pair that has been suspended from moving forward.
         notifyAwaitFailure();
         return;
     }
 
     /*
-     * pair 状态回滚 + 撤销连带影响。
-     * 物理移动失败意味着"文件其实还在原处",那么:
-     *   - 移除失败 -> 这一对不能算已处理,其它因它变 Invalid 的 pair 也要还原;
-     *   - 恢复失败 -> 文件仍在 duplicate,其它引用它的 pair 还应该是 Invalid。
-     * 注意"文件在哪"这件事与 pair 自身状态无关,所以 Invalid 标记的修正在
-     * op.pair 存在时就做,不管状态有没有回滚。
+     * pair status rollback + undo associated effects.
+     * Failure of physical movement means "the file is actually still where it is", then:
+     * - Removal failed -> This pair cannot be regarded as processed, other pair that became Invalid due to it must also be restored;
+     * - Recovery failed -> The file is still in duplicate, and other pair that references it should still be Invalid.
+     * Note that "where the file is" has nothing to do with the status of pair itself, so the correction of the Invalid mark is
+     * op.pair is executed when it exists, regardless of whether the status is rolled back or not.
      */
     if (op.pair) {
         bool stateRolled = false;
@@ -7271,22 +7162,22 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         }
         markRelatedPairsValidState(file, op.pair, op.restore ? false : true);
         if (stateRolled)
-            logLine(QString("[%1] 已回滚 pair 状态(移动未生效)").arg(nowStr()), true);
+            logLine(QString("[%1] The pair state has been rolled back (the move has not taken effect)").arg(nowStr()), true);
     }
 
-    // 让列表立刻显示回滚后的状态(深度已由上面的宏登记,这里是共享持有)
+    // Let the list immediately display the status after rollback (the depth has been registered by the macro above, here it is shared holding)
     {
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
     }
 
     /*
-     * ===== 失败:不前进,留在这一对让用户重试或跳过 =====
+     * ===== Failure: Do not move forward, stay in this pair and let the user try again or skip =====
      *
-     * 以前这里只回滚状态就完了,而用户早在 remove 那一刻就被 findNextPending
-     * 带到下一对去了 —— 那一对回滚成 Pending 却留在列表上方,
-     * 看起来就像"next pending 跳过了它"(2026-11-20 用户报的那个)。
-     * 现在前进本来就挂在文件操作上,失败就停在这里:错误音 + 一条写明出路的日志。
+     * In the past, only the state was rolled back, but the user was findNextPending as early as the moment remove
+     * Brought to the next pair - that pair rolled back to Pending but stayed at the top of the list,
+     * It looks like "next pending skipped it".
+     * Now the progress is originally hung on the file operation, and the failure stops here: error sound + a log indicating the way out.
      */
     notifyAwaitFailure();
 }
@@ -7299,18 +7190,18 @@ bool ImageDeduplicateWindow::moveToDuplicate(int fileIdx, std::shared_ptr<PairIn
 
     if (file.currentPath.isEmpty()) return false;
 
-    // 已经在 duplicate 里(或者已经排队要搬进去),不需要再移动
+    // Already in duplicate (or already queued to move in), no need to move again
     if (file.inDuplicate) return true;
 
     /*
-     * 延迟执行模式(导入整理):
-     * 这里【只登记】"本会话把这个文件判成了待移除",既不查磁盘也不改 currentPath。
+     * Delayed execution mode (import finishing):
+     * Here [registration only] "This session has determined that this file needs to be removed", neither checking the disk nor changing currentPath.
      *
-     * 为什么不改 currentPath:窗口后续还要用这条路径读图给用户看(previous 回看、
-     * 显示图缓存、缩略图),文件在磁盘上也确实还在原地 —— 提前改成 duplicate/ 下的
-     * 假路径会让所有读图路径全部落空。
-     * inDuplicate 在这里的含义就退化成"本会话已经处理过它了":文件级别的手动/批量
-     * 去重不会再对同一个文件重复动作,批量决策也会跳过它(见 on_btn_auto_rm_clicked)。
+     * Why not change the currentPath: window and use this path to read pictures for users to see (previous review,
+     * Display image cache, thumbnail), the file is indeed still in place on the disk - change it to duplicate/ in advance
+     * False paths will make all image reading paths fail.
+     * The meaning of inDuplicate here is reduced to "this session has already processed it": file level manual/batch
+     * Deduplication will not repeat the action on the same file, and batch decision-making will skip it (see on_btn_auto_rm_clicked).
      */
     if (m_fileOpMode == FileOpMode::Deferred) {
         file.inDuplicate = true;
@@ -7318,21 +7209,21 @@ bool ImageDeduplicateWindow::moveToDuplicate(int fileIdx, std::shared_ptr<PairIn
     }
 
     /*
-     * 没有在途操作时才查磁盘。
-     * 有在途操作就说明这个文件的路径正被队列推进,磁盘状态可能落后于 file 的乐观状态 ——
-     * 此时必须信任 FileEntry(比如"先搬进去、又恢复回来"这种连续操作,
-     * 磁盘上文件还没动,但队列已经排好了两步,再查磁盘会误判成"文件不见了")。
+     * Check the disk only when there is no operation in progress.
+     * If there are operations in progress, it means that the path of this file is being pushed by the queue, and the disk status may lag behind the optimistic status of file——
+     * At this time, FileEntry must be trusted (such as the continuous operation of "moving in first and then restoring back",
+     * The file on the disk has not been moved, but the queue has been queued for two steps. If you check the disk again, it will be misjudged as "the file is missing").
      */
     if (!hasPendingFileOp(fileIdx) && !QFile::exists(file.currentPath)) {
         /*
-         * 路径上已经没有文件:可能已被别处搬走,也可能被用户手工删了。
-         * 保持原来的语义 —— 这不算失败(调用方据此把状态落下去),
-         * 否则会出现"点了 Remove B 但那一对还是 Pending、而图片已经不在"的僵死状态。
+         * There is no file on the path: it may have been moved elsewhere, or it may have been manually deleted by the user.
+         * Keep the original semantics - this is not a failure (the caller drops the state accordingly),
+         * Otherwise, there will be a frozen state of "I clicked Remove B but the pair is still Pending, and the picture is no longer there".
          *
-         * 但 FileEntry 必须跟着对齐:调用方会把这一对落成 Removed* 并把
-         * 兄弟对标失效,而这里如果维持 inDuplicate=false、currentPath 指着
-         * 一个不存在的路径,就是"状态说已移除、字段说文件还在原处",
-         * 之后的判活/配对/恢复全乱。把它标成"已处理掉"(= 不在工作区)。
+         * But FileEntry must be aligned accordingly: the caller will complete the pair as Removed* and
+         * Brother benchmarking is invalid, and if inDuplicate=false, currentPath is maintained here, point to
+         * A path that does not exist is "the status says it has been removed and the field says the file is still there",
+         * The subsequent live judgment/matching/recovery was all messed up. Mark it as "disposed" (= not in the workspace).
          */
         file.inDuplicate = true;
         return true;
@@ -7343,14 +7234,14 @@ bool ImageDeduplicateWindow::moveToDuplicate(int fileIdx, std::shared_ptr<PairIn
     const QString baseName = fileInfo.baseName();
     const QString suffix = fileInfo.completeSuffix();
 
-    // 目标路径:原目录下的 duplicate/(和原来一致)
+    // Target path: duplicate/ in the original directory (same as the original)
     QFileInfo origInfo(file.originalPath);
     const QString dupDir = origInfo.absolutePath() + "/duplicate";
 
     /*
-     * 生成唯一的文件名。
-     * 除了磁盘上已存在的,还要避开"已经被在途操作预定"的路径 ——
-     * 文件还没真的搬过去,只查磁盘会让两个文件算出同一个目标名。
+     * Generate unique file names.
+     * In addition to those that already exist on the disk, we must also avoid paths that are "already scheduled by operations in progress" ——
+     * The files haven't actually been moved yet. Just checking the disk will cause the two files to calculate the same target name.
      */
     QString targetPath = dupDir + "/" + fileName;
     {
@@ -7371,7 +7262,7 @@ bool ImageDeduplicateWindow::moveToDuplicate(int fileIdx, std::shared_ptr<PairIn
     op.optimisticState = optimisticState;
     op.rollbackState = rollbackState;
 
-    // 乐观更新:先让 FileEntry 指向目标位置,再入队(后面的决策要看到"已经搬走了")
+    // Optimistic update: Let FileEntry point to the target location first, and then join the team (you must see "already moved" in subsequent decisions)
     file.currentPath = targetPath;
     file.inDuplicate = true;
     enqueueFileOp(op);
@@ -7386,13 +7277,13 @@ bool ImageDeduplicateWindow::restoreFromDuplicate(int fileIdx, std::shared_ptr<P
 
     if (file.currentPath.isEmpty()) return false;
 
-    // 已经不在 duplicate 里(或已经排队要恢复),不需要恢复
+    // It is no longer in duplicate (or has been queued for restoration), and does not need to be restored.
     if (!file.inDuplicate) return true;
 
     /*
-     * 延迟执行模式(导入整理):
-     * 上面的 moveToDuplicate 只打了"已移除"的标记、磁盘没有任何动作,
-     * 所以恢复就是把这个标记清掉,不需要(也不允许)排队列。
+     * Delayed execution mode (import finishing):
+     * The moveToDuplicate above is only marked as "removed" and the disk has no action.
+     * So recovery means clearing this mark, and queuing is not required (and not allowed).
      */
     if (m_fileOpMode == FileOpMode::Deferred) {
         file.inDuplicate = false;
@@ -7400,9 +7291,9 @@ bool ImageDeduplicateWindow::restoreFromDuplicate(int fileIdx, std::shared_ptr<P
     }
 
     /*
-     * 刻意【不】在这里查磁盘 —— 有在途操作时文件可能还没真的搬进 duplicate,
-     * 无在途操作时文件不在预期位置也该让后台去发现并报错(比静默跳过清楚)。
-     * 队列是 FIFO 的,恢复一定排在那个移动之后执行。
+     * Deliberately [not] check the disk here - when there is an operation in progress, the file may not have actually been moved into duplicate,
+     * When there is no operation in progress, even if the file is not in the expected location, the background should be discovered and an error reported (clearer than silent skipping).
+     * The queue is FIFO, and recovery must be executed after that move.
      */
     const QString originalPath = file.originalPath.isEmpty() ? file.currentPath : file.originalPath;
 
@@ -7437,10 +7328,10 @@ void ImageDeduplicateWindow::logLine(const QString &s, bool isAuto, int level)
     if (bar) bar->setValue(bar->maximum());
 
     /*
-     * 同步到主窗口的 LogWidget。level 就是 LogWidget::Level:
+     * LogWidget synchronized to the main window. level is LogWidget::Level:
      *   0 Info / 1 Detail / 2 Good / 3 Warning / 4 Error。
-     * 只有 3 和 4 会让日志窗口弹出来 + 响提示音,所以这里必须"谁真的失败谁传 3/4",
-     * 不能再按 isAuto 一刀切成 Warning(那样自动移重复也会变成警报)。
+     * Only 3 and 4 will cause the log window to pop up + sound the beep, so here it must be "whoever really fails will pass 3/4",
+     * You can no longer press isAuto to cut it into Warning (in this case, the automatic shift and repetition will also become an alarm).
      */
     emit logMessage(line, level);
 }
@@ -7452,29 +7343,29 @@ void ImageDeduplicateWindow::logLine(const QString &s, bool isAuto, int level)
 void ImageDeduplicateWindow::showNoMorePairs()
 {
     /*
-     * 注意:这里【不】再做"完全重复归属收尾"。
+     * Note: [No] "complete repeat attribution ending" will be done here.
      *
-     * "所有 pair 都处理完"只说明列表里暂时没有 Pending 了,并不等于用户的
-     * 去重工作结束 —— 他还可能回看(previous)、进筛选清理某张图、
-     * 或者对某个目录对改主意。而收尾一旦跑过(m_autoDupFinalized)就不会再算,
-     * 提前定案会把后续操作的结果全部丢掉。
-     * 收尾统一放在窗口关闭 / 进入下一轮时,见 finalizeExactDuplicateOwnership()。
+     * "All pair have been processed" only means that there is no Pending in the list for the time being, and it does not mean that the user's
+     * The deduplication work is over - he may also look back at (previous), filter and clean up a certain picture,
+     * Or change your mind about a certain directory. Once the ending is passed (m_autoDupFinalized), it will not be counted again.
+     * Finalizing the decision in advance will throw away all the results of subsequent operations.
+     * The ending is uniformly placed when the window closes/enters the next round, see finalizeExactDuplicateOwnership().
      */
 
-    // 所有pair都处理完了:m_currentIndex 停在一个越界的位置(== m_pairs.size()),
-    // 这样点previous才能回到最后一组。列表会取消选中并滚到底部。
-    // 调用方必须已持有 currentIndexMutex。
+    // All pair have been processed: m_currentIndex stopped at an out-of-bounds position (== m_pairs.size()),
+    // In this way, click previous to return to the last group. The list will uncheck and scroll to the bottom.
+    // The caller must already hold currentIndexMutex.
     m_currentIndex = (int)m_pairs.size();
     m_pendingDisplayIndex = -1;
     m_pendingDisplayEpoch = -1;
     /*
-     * 这些状态必须一起复位,否则下一次 paint 会把"没有更多对"重新刷成
-     * "A · pair N / M"(onDisplayImagePainted 用 m_displayPairNumber/Total 拼角标):
-     *   · m_switchInfoPending=false -> 不再等这次切换收尾;
-     *   · unavailable/loading=false -> 角标不再追加"图片无法显示/加载中";
-     *   · m_displayPairTotal=0 -> 让 onDisplayImagePainted 里的
-     *     `if (m_display && m_displayPairTotal > 0)` 直接不成立,角标保持空。
-     * 标题会被 updateWindowTitleAndBackground 刷成 "A 0"(剩余 0 对),这个是对的。
+     * These states must be reset together, otherwise the next time paint will reset "No more pairs" to
+     * "A · pair N / M" (onDisplayImagePainted uses m_displayPairNumber/Total to spell the corner mark):
+     * · m_switchInfoPending=false -> Don’t wait for this switch to finish;
+     * · unavailable/loading=false -> The corner mark no longer adds "Picture cannot be displayed/loading";
+     * · m_displayPairTotal=0 -> let onDisplayImagePainted
+     * `if (m_display && m_displayPairTotal > 0)` is not established directly, and the subscript remains empty.
+     * The title will be changed to "A 0" by updateWindowTitleAndBackground (0 pairs remaining), which is correct.
      */
     m_switchInfoPending = false;
     m_currentPairImageUnavailable = false;
@@ -7485,7 +7376,7 @@ void ImageDeduplicateWindow::showNoMorePairs()
     m_pixB = QPixmap();
     if (m_display) {
         m_awaitingPaintSerial = m_display->setPixmap(QPixmap());
-        m_display->setStatusBadge(QString());   // 没有当前对了,角标别留着迷惑人
+        m_display->setStatusBadge(QString());   // There is no current, right, don’t leave the corner mark to confuse people.
     }
     setPairLoadingHint(QString());
     setWindowTitle("No more pairs");
@@ -7498,7 +7389,7 @@ void ImageDeduplicateWindow::on_btn_previous_clicked()
 }
 
 
-/* 动作名(日志/耗时导调用) */
+/* Action name (log/time-consuming guide call) */
 static QString actionName(ActionRecord::Type type)
 {
     switch (type) {
@@ -7514,17 +7405,17 @@ bool ImageDeduplicateWindow::blockedByFolderDecision(const QString &what)
 {
     if (!m_waitingFolderDecision)
         return false;
-    createFloatingLabel(this, QStringLiteral("请先完成目录选择(Folder Compare)"));
-    logLine(QStringLiteral("[%1] 目录方向未确定,忽略 %2(请先在 Folder Compare 里选择)")
+    createFloatingLabel(this, QStringLiteral("Please complete the directory selection first (Folder Compare)"));
+    logLine(QStringLiteral("[%1] Directory direction is not determined, ignore %2 (please select Folder Compare first)")
                 .arg(nowStr(), what));
     return true;
 }
 
-/* ==================== 图片对右键菜单 ==================== */
+/* ==================== Image pair right-click menu ==================== */
 
 namespace {
 
-/* 原生 QMenu 只有一行字:"为什么不能点"直接拼在后面的括号里 */
+/* The native QMenu has only one line: "Why can't you click" directly spelled in the following brackets */
 QString withWhy(const QString &text, const QString &why)
 {
     return why.isEmpty() ? text : QStringLiteral("%1  (%2)").arg(text, why);
@@ -7549,8 +7440,8 @@ QVector<int> ImageDeduplicateWindow::indicesOfPairPointers(
     if (ps.isEmpty()) return out;
 
     /*
-     * 先收集要查的指针,再一次遍历 m_pairs 建立映射 —— 批量菜单可能有几百项,
-     * 每个都线性扫一遍 35k 对是平方级开销。指针集合只用于查找,顺便去重。
+     * First collect the pointers to be checked, and then traverse m_pairs to establish mapping - the batch menu may have hundreds of items.
+     * Each linear scan of 35k pairs is a square level overhead. The pointer collection is only used for search and deduplication.
      */
     QSet<const PairInfo *> want;
     for (const auto &p : ps) {
@@ -7604,9 +7495,9 @@ ImageDeduplicateWindow::collectPairMenuCtx(int pairIndex, const QVector<int> &mu
             c.bGone = m_files[p->idxB].inDuplicate;
         }
         /*
-         * 能不能"恢复为 Pending":只有本对删过图(或本来就没被牵连失效)才有东西可撤销。
-         * 纯失效(自己的叠加位是 0)恢复等于替别的对做主,一律拒绝。
-         * 必须在锁里算 —— removedMask 和 state 是同一个锁保护的一对字段。
+         * Can it be "restored to Pending": Only if this pair has deleted pictures (or has not been involved in the invalidation in the first place) can there be anything to undo.
+         * Pure failure (one's own superposition bit is 0) recovery is equivalent to taking the decision for other pairs, and they are all rejected.
+         * Must be counted in the lock - removedMask and state are a pair of fields protected by the same lock.
          */
         c.canRestore = (ownRemovalBits(p->state, p->removedMask) != 0)
                        || !isInvalidPairState(p->state);
@@ -7630,8 +7521,8 @@ ImageDeduplicateWindow::collectPairMenuCtx(int pairIndex, const QVector<int> &mu
     c.multi   = c.targets.size() > 1;
 
     /*
-     * 下标快照是给"菜单内容/可用性"用的;真正执行动作时只认指针
-     * (见 indexOfPairPointer —— 菜单 exec() 期间后台可能整表重排)。
+     * The subscript snapshot is for "menu content/usability"; only the pointer is recognized when the action is actually executed.
+     * (See indexOfPairPointer - Menu exec(). The entire table may be rearranged in the background).
      */
     c.pair = p;
     c.pairTargets.reserve(c.targets.size());
@@ -7645,27 +7536,27 @@ ImageDeduplicateWindow::collectPairMenuCtx(int pairIndex, const QVector<int> &mu
 void ImageDeduplicateWindow::setupActionButtonContextMenus()
 {
     /*
-     * 每个按钮的右键菜单只放**它自己**的范围变体(不是一个"什么都有"的大菜单):
-     *   btn_rm_a    -> 筛选 A / Remove A 整个目录
-     *   btn_rm_b    -> 筛选 B / Remove B 整个目录
-     *   btn_rm_both -> 筛选 A+B / Remove Both 两个目录
+     * The right-click menu of each button only contains its own scope variant (not a big "everything" menu):
+     * btn_rm_a -> Filter A / Remove A entire directory
+     * btn_rm_b -> Filter B / Remove B Entire Catalog
+     * btn_rm_both -> Filter A+B / Remove Both two directories
      *   btn_jmp     -> Jump This File / Jump These Folders
-     *   btn_next    -> 跳转到下一个目录对比区域(目录去重模式)
-     *   btn_previous-> 跳转到上一个目录对比区域(往回走的那个方向)
-     * 左键语义完全不变。
+     * btn_next -> Jump to the next directory comparison area (directory deduplication mode)
+     * btn_previous-> Jump to the previous directory comparison area (the direction going back)
+     * The left-click semantics remain completely unchanged.
      *
-     * 两个方向的目录区域跳转各归自己的按钮:next 只给"下一个",previous 只给
-     * "上一个"。以前 previous 的右键里两个方向都有,和 next 的右键重复。
-     * 快捷键(Shift+←/→)只写在 tooltip 里,菜单条目不再标注。
+     * The directory area jumps in both directions each have their own buttons: next only gives "next", previous only gives
+     * "Previous". In the past, the right click of previous had both directions, which is the same as the right click of next.
+     * The shortcut keys (Shift+←/→) are only written in tooltip, and the menu items are no longer marked.
      */
     struct Binding { QPushButton *btn; int role; QString hint; };
     const Binding bindings[] = {
-        { ui.btn_rm_a,    0, QStringLiteral("右键:筛选与 A 相似的配对 / 删掉 A 整个目录") },
-        { ui.btn_rm_b,    1, QStringLiteral("右键:筛选与 B 相似的配对 / 删掉 B 整个目录") },
-        { ui.btn_rm_both, 2, QStringLiteral("右键:筛选 A、B 的所有配对 / 删掉这两个目录") },
-        { ui.btn_jmp,     3, QStringLiteral("右键:Jump This File / Jump These Folders") },
-        { ui.btn_next,    4, QStringLiteral("跳到下一个待处理(pending)的对  (→)\n右键:跳转到下一个目录对比区域  (Shift+→)") },
-        { ui.btn_previous, 5, QStringLiteral("回到上一对(可回看已处理过的)  (←)\n右键:跳转到上一个目录对比区域的最后一个有效对  (Shift+←)") },
+        { ui.btn_rm_a,    0, QStringLiteral("Right click: Filter matches similar to A / Delete the entire directory of A") },
+        { ui.btn_rm_b,    1, QStringLiteral("Right click: Filter matches similar to B / Delete the entire directory of B") },
+        { ui.btn_rm_both, 2, QStringLiteral("Right click: Filter all pairs of A, B / delete these two directories") },
+        { ui.btn_jmp,     3, QStringLiteral("Right click: Jump This File / Jump These Folders") },
+        { ui.btn_next,    4, QStringLiteral("Jump to the next pair to be processed (pending) (→) Right click on \n: Jump to the next directory comparison area (Shift+→)") },
+        { ui.btn_previous, 5, QStringLiteral("Return to the previous pair (you can review the processed ones) (←) Right click on \n: Jump to the last valid pair in the previous directory comparison area (Shift+←)") },
     };
 
     for (const Binding &b : bindings) {
@@ -7686,62 +7577,62 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
     if (c.index < 0)
         return;
 
-    /* 状态类动作的拦截原因 */
+    /* Reasons for interception of state actions */
     QString blocked;
-    if (c.invalid)            blocked = QStringLiteral("这一对已失效,改动请到导致它失效的那一对");
-    else if (c.waitingFolder) blocked = QStringLiteral("请先完成目录选择(Folder Compare)");
-    else if (c.inFilter)      blocked = QStringLiteral("筛选进行中,先点 finished 退出");
+    if (c.invalid)            blocked = QStringLiteral("This pair has expired. Changes should be made to the pair that caused it to expire.");
+    else if (c.waitingFolder) blocked = QStringLiteral("Please complete the directory selection first (Folder Compare)");
+    else if (c.inFilter)      blocked = QStringLiteral("The screening is in progress, please click finished to exit");
 
-    /* 筛选类的拦截原因:失效的对**可以**筛(筛的是那张图,不是这一对的状态) */
+    /* Reason for interception of filtering class: Failed pairs can be screened (the picture is screened, not the status of the pair) */
     QString filterWhy;
-    if (c.waitingFolder)         filterWhy = QStringLiteral("请先完成目录选择(Folder Compare)");
-    else if (c.inFilter)         filterWhy = QStringLiteral("筛选进行中,先点 finished 退出");
-    else if (!c.filterSupported) filterWhy = QStringLiteral("当前模式(导入整理 / remove cover)不支持筛选");
+    if (c.waitingFolder)         filterWhy = QStringLiteral("Please complete the directory selection first (Folder Compare)");
+    else if (c.inFilter)         filterWhy = QStringLiteral("The screening is in progress, please click finished to exit");
+    else if (!c.filterSupported) filterWhy = QStringLiteral("The current mode (import sorting / remove cover) does not support filtering");
 
     QString folderWhy = blocked;
     if (folderWhy.isEmpty() && !c.folderOk)
-        folderWhy = QStringLiteral("两张图在同一个目录,没有\"这两个目录\"");
+        folderWhy = QStringLiteral("The two pictures are in the same directory; no directory containment relation exists.");
 
     QVector<pairmenu::Section> sections;
 
     if (role == 4) {
         /*
-         * btn_next 的右键:跳到下一个目录对比区域。
-         * 只在目录去重(文件夹对比)模式下有意义 —— 普通/导入模式的 pair
-         * 本来就不按目录对排序,"区域"无从谈起;筛选里更没有区域的概念。
-         * 等待 FolderCompare 决策期间 m_pairs 还是空的,collectPairMenuCtx
-         * 已经在前面 return 了,这里不用再拦。
+         * Right click of btn_next: Jump to the next directory comparison area.
+         * Only meaningful in directory deduplication (folder comparison) mode - pair in normal/import mode
+         * There is no sorting by directory, so there is no way to talk about "region"; there is no concept of region in filtering.
+         * While waiting for FolderCompare decision-making, m_pairs is still empty, collectPairMenuCtx
+         * It’s already return in front, so there’s no need to stop here.
          */
         pairmenu::Section s1;
         pairmenu::Entry e;
         QString why;
         if (!isFolderCompareMode())
-            why = QStringLiteral("只在目录去重(文件夹对比)模式下可用");
+            why = QStringLiteral("Only available in directory deduplication (folder comparison) mode");
         else if (c.inFilter)
-            why = QStringLiteral("筛选进行中,先点 finished 退出");
-        e.text    = withWhy(QStringLiteral("跳转到下一个目录对比区域"), why);
+            why = QStringLiteral("The screening is in progress, please click finished to exit");
+        e.text    = withWhy(QStringLiteral("Jump to the next directory comparison area"), why);
         e.enabled = why.isEmpty();
         e.trigger = [this]() { goToNextFolderRegionPair(); };
         s1.push_back(e);
         sections.push_back(s1);
     } else if (role == 5) {
         /*
-         * btn_previous 的右键:只放**往回走**的这一个方向。
+         * Right click of btn_previous: only put the **backward** direction.
          *
-         * "下一个目录对比区域"在 btn_next 的右键里已经有(role 4),这里曾经又
-         * 复制了一份(还各自标了 Shift+→),同一个动作两个入口 —— 属于重复实现,
-         * 已删。菜单只写动作名,快捷键放在按钮 tooltip 里,不在菜单里堆注释。
+         * The "next directory comparison area" already exists in the right click of btn_next (role 4), and there has been another
+         * Copied a copy (also marked Shift+→), two entries for the same action - it is a repeated implementation,
+         * Deleted. Only the action name is written in the menu, and the shortcut keys are placed in the button tooltip. There are no comments in the menu.
          */
         QString why;
         if (!isFolderCompareMode())
-            why = QStringLiteral("只在目录去重(文件夹对比)模式下可用");
+            why = QStringLiteral("Only available in directory deduplication (folder comparison) mode");
         else if (c.inFilter)
-            why = QStringLiteral("筛选进行中,先点 finished 退出");
+            why = QStringLiteral("The screening is in progress, please click finished to exit");
 
         pairmenu::Section s1;
 
         pairmenu::Entry e1;
-        e1.text    = withWhy(QStringLiteral("跳转到上一个目录对比区域的最后一个有效对"), why);
+        e1.text    = withWhy(QStringLiteral("Jump to the last valid pair in the previous directory comparison area"), why);
         e1.enabled = why.isEmpty();
         e1.trigger = [this]() { goToLastFolderRegionPair(); };
         s1.push_back(e1);
@@ -7750,22 +7641,22 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
     } else if (role >= 0 && role <= 2) {
         QString why = filterWhy;
         /*
-         * role 0 = btn_rm_a -> 筛选 A(锚点在 A);role 1 -> 筛选 B;role 2 -> A+B。
-         * 只要求**锚点侧**有文件路径:已经被移进 duplicate 的图照样能筛
-         * (startSimilarityFilter 不重复删锚点,只收拾还活着的相似版本),
-         * 以前按 aGone/bGone 禁用等于把这条能力堵死了。
+         * role 0 = btn_rm_a -> Filter A (anchor at A); role 1 -> Filter B; role 2 -> A+B.
+         * Only the file path on the **anchor side** is required: images that have been moved into duplicate can still be filtered
+         * (startSimilarityFilter does not delete anchor points repeatedly, but only cleans up similar versions that are still alive),
+         * In the past, pressing aGone/bGone to disable it was equivalent to blocking this ability.
          */
         if (why.isEmpty() && (role == 0 || role == 2) && !c.hasA)
-            why = QStringLiteral("A 侧没有有效文件");
+            why = QStringLiteral("There is no valid file on A side");
         if (why.isEmpty() && (role == 1 || role == 2) && !c.hasB)
-            why = QStringLiteral("B 侧没有有效文件");
+            why = QStringLiteral("There is no valid file on B side");
 
         pairmenu::Section s1;
         pairmenu::Entry f;
         switch (role) {
-        case 0:  f.text = QStringLiteral("筛选:与 A 这张图相似的所有配对"); break;
-        case 1:  f.text = QStringLiteral("筛选:与 B 这张图相似的所有配对"); break;
-        default: f.text = QStringLiteral("筛选:A 和 B 的所有配对(原对立刻 remove both)"); break;
+        case 0:  f.text = QStringLiteral("Filter: All pairs similar to the picture A"); break;
+        case 1:  f.text = QStringLiteral("Filter: All pairs similar to the picture B"); break;
+        default: f.text = QStringLiteral("Filter: All pairs of A and B (the original pair is immediately remove both)"); break;
         }
         const std::shared_ptr<PairInfo> pPtr = c.pair;
         auto filteredRow = [this, pPtr](const QString &what) -> int {
@@ -7776,17 +7667,17 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
         };
         if (role == 1) {
             f.trigger = [this, pPtr, filteredRow]() {
-                const int row = filteredRow(QStringLiteral("这一对已经不在列表里,筛选已取消"));
+                const int row = filteredRow(QStringLiteral("This pair is no longer in the list, the filtering has been canceled"));
                 if (row >= 0) startSimilarityFilter(row, FilterEntryMode::FilterFromB);
             };
         } else if (role == 2) {
             f.trigger = [this, pPtr, filteredRow]() {
-                const int row = filteredRow(QStringLiteral("这一对已经不在列表里,筛选已取消"));
+                const int row = filteredRow(QStringLiteral("This pair is no longer in the list, the filtering has been canceled"));
                 if (row >= 0) startSimilarityFilter(row, FilterEntryMode::FilterFromBoth);
             };
         } else {
             f.trigger = [this, pPtr, filteredRow]() {
-                const int row = filteredRow(QStringLiteral("这一对已经不在列表里,筛选已取消"));
+                const int row = filteredRow(QStringLiteral("This pair is no longer in the list, the filtering has been canceled"));
                 if (row >= 0) startSimilarityFilter(row, FilterEntryMode::FilterFromA);
             };
         }
@@ -7800,16 +7691,16 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
         switch (role) {
         case 0:
             r.text = c.nameDirA.isEmpty()
-                         ? QStringLiteral("Remove A 整个目录")
-                         : QStringLiteral("Remove A 整个目录(%1)").arg(c.nameDirA);
+                         ? QStringLiteral("Remove A Entire catalog")
+                         : QStringLiteral("Remove A Entire catalog (%1)").arg(c.nameDirA);
             break;
         case 1:
             r.text = c.nameDirB.isEmpty()
-                         ? QStringLiteral("Remove B 整个目录")
-                         : QStringLiteral("Remove B 整个目录(%1)").arg(c.nameDirB);
+                         ? QStringLiteral("Remove B Entire catalog")
+                         : QStringLiteral("Remove B Entire catalog (%1)").arg(c.nameDirB);
             break;
         default:
-            r.text = QStringLiteral("Remove Both 两个目录(%1 ↔ %2)")
+            r.text = QStringLiteral("Remove Both two directories (%1 ↔ %2)")
                          .arg(c.nameDirA.isEmpty() ? QStringLiteral("?") : c.nameDirA,
                               c.nameDirB.isEmpty() ? QStringLiteral("?") : c.nameDirB);
             break;
@@ -7820,7 +7711,7 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
         r.trigger = [this, pPtr, side]() {
             const int row = indexOfPairPointer(pPtr);
             if (row < 0) {
-                createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,目录级删除已取消"));
+                createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, and the directory-level deletion has been cancelled."));
                 return;
             }
             removeFolders(row, side);
@@ -7829,7 +7720,7 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
         sections.push_back(s2);
     } else {
         pairmenu::Section s1;
-        // 按钮菜单永远作用在"当前这一对"上,锚点就是屏幕上那张
+        // The button menu always acts on the "current pair", and the anchor point is the one on the screen.
         const QString anchorTag = m_showingA ? QStringLiteral("(A)") : QStringLiteral("(B)");
 
         pairmenu::Entry jf;
@@ -7840,7 +7731,7 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
             jf.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,Jump 已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, Jump has been cancelled."));
                     return;
                 }
                 jumpForPair(row, JumpScope::File);
@@ -7856,7 +7747,7 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
             j2.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,Jump 已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, Jump has been cancelled."));
                     return;
                 }
                 jumpForPair(row, JumpScope::TwoFiles);
@@ -7872,7 +7763,7 @@ void ImageDeduplicateWindow::showPairButtonMenu(QWidget *button, int role,
             jd.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,Jump 已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, Jump has been cancelled."));
                     return;
                 }
                 jumpForPair(row, JumpScope::Folders);
@@ -7900,76 +7791,76 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         return;
 
     /*
-     * 可用性按【每一侧】判断,不再给失效对一刀切。
+     * Availability is judged by [each side], and failure is no longer one-size-fits-all.
      *
-     * 一对失效(InvalidB)只说明 B 那张图被别的对移走了,A 还在原处 ——
-     * 这时"remove A"是一个完全独立的决定,应该允许,结果是复合态 InvalidB + RemovedA。
-     * 反之 InvalidA 允许 remove B。只有"要删的那一侧本来就不在了"才禁用。
+     * The failure of a pair (InvalidB) only means that the picture of B was moved by another pair, while A is still in the same place——
+     * At this time "remove A" is a completely independent decision and should be allowed. The result is the composite state InvalidB + RemovedA.
+     * Conversely InvalidA allows remove B. It is only disabled if "the side to be deleted is no longer there".
      */
     const bool aAlive = c.hasA && !c.aGone;
     const bool bAlive = c.hasB && !c.bGone;
 
     const QString baseBlocked = c.waitingFolder
-                                    ? QStringLiteral("请先完成目录选择(Folder Compare)")
+                                    ? QStringLiteral("Please complete the directory selection first (Folder Compare)")
                                     : QString();
 
     auto sideWhy = [&](bool alive, const QString &side) -> QString {
         if (!baseBlocked.isEmpty()) return baseBlocked;
-        if (!alive) return QStringLiteral("%1 侧已经进 duplicate").arg(side);
+        if (!alive) return QStringLiteral("%1 side has entered duplicate").arg(side);
         return QString();
     };
 
     QString removeAWhy = sideWhy(aAlive, QStringLiteral("A"));
     if (removeAWhy.isEmpty() && c.inFilter)
-        removeAWhy = QStringLiteral("筛选里锚点已经处理过;要改主意请 finished 退出后在原对上改");
+        removeAWhy = QStringLiteral("The anchor points in the filter have been processed; if you want to change your mind, please exit finished and change the original pair.");
 
     QString removeBWhy = sideWhy(bAlive, QStringLiteral("B"));
 
     QString removeBothWhy = baseBlocked;
     if (removeBothWhy.isEmpty() && (!aAlive || !bAlive))
-        removeBothWhy = QStringLiteral("有一侧已经进 duplicate,没有\"两边\"可删");
+        removeBothWhy = QStringLiteral("One side is already in duplicate; there is no remaining pair to delete.");
     /*
-     * 筛选里 remove both 和 remove B 是同一件事(锚点进入时就删掉了),
-     * 所以它的可用性跟着"另一侧还在不在"走 —— 不能因为锚点那一侧已经
-     * 进了 duplicate 就把这一项禁掉,否则用户在筛选里点右键发现只有
-     * remove B 可点,而列表底部的 s 键却能用,两个入口对不上。
+     * In the filter, remove both and remove B are the same thing (deleted when the anchor point is entered),
+     * So its availability depends on whether the other side is still there - not because the anchor side is already there.
+     * After entering duplicate, disable this item, otherwise the user will find only
+     * remove B can be clicked, but the s key at the bottom of the list can be used, and the two entrances do not match.
      */
     if (c.inFilter && removeBothWhy.isEmpty())
         removeBothWhy = removeBWhy;
 
     /*
-     * 恢复只能撤销【本对】删过的图:
-     *   · 有叠加位(或者本来就是 Removed-A/B/Both、Skipped、Pending)
-     *     -> 可以,恢复后按 invalidMask 收尾;
-     *   · 纯失效(本对一只都没删)-> 只能去肇事那一对改,否则会把别人的 remove 一起撤销。
+     * Restoring can only undo the deleted pictures of [this pair]:
+     * · There are overlay bits (or originally Removed-A/B/Both, Skipped, Pending)
+     * -> Yes, press invalidMask to finish after recovery;
+     * · Pure invalidation (no one of the pair has been deleted) -> You can only modify the pair that caused the problem, otherwise other people's remove will be revoked together.
      */
     QString restoreWhy = baseBlocked;
     if (restoreWhy.isEmpty() && !c.canRestore)
-        restoreWhy = QStringLiteral("这一对只是被别的对牵连失效,本对没删过图;请到肇事那一对改");
+        restoreWhy = QStringLiteral("This pair was just implicated by another pair and became invalid. This pair has not deleted the picture. Please go to the pair that caused the incident to correct it.");
 
     /*
-     * 筛选类:失效的对**可以**筛 —— 筛的是锚点那张图,不是这一对的状态。
-     * (用户的原话:"对 invalid pair 进行筛选"是列表菜单独有的能力)
-     * 锚点那张图**已经被移进 duplicate** 也一样能筛:filter 的用途是"找出所有
-     * 和这张图相似的配对",删没删掉不影响这件事(见 addFilter 的说明)。
+     * Filtering class: Failed pairs can be filtered - the image of the anchor point is filtered, not the status of the pair.
+     * (User's original words: "Filter invalid pair" is a unique ability of the list menu)
+     * The anchor picture** has been moved into duplicate** and can also be filtered: filter is used to "find all
+     * Pairings similar to this picture", deleting or not will not affect this matter (see the description of addFilter).
      */
     QString filterWhy;
-    if (c.waitingFolder)         filterWhy = QStringLiteral("请先完成目录选择(Folder Compare)");
-    else if (c.inFilter)         filterWhy = QStringLiteral("筛选进行中,先点 finished 退出");
-    else if (!c.filterSupported) filterWhy = QStringLiteral("当前模式(导入整理 / remove cover)不支持筛选");
+    if (c.waitingFolder)         filterWhy = QStringLiteral("Please complete the directory selection first (Folder Compare)");
+    else if (c.inFilter)         filterWhy = QStringLiteral("The screening is in progress, please click finished to exit");
+    else if (!c.filterSupported) filterWhy = QStringLiteral("The current mode (import sorting / remove cover) does not support filtering");
 
     /*
-     * "整个目录"这类动作在筛选里仍然禁止:它会按目录把成百上千张图一起移走,
-     * 而筛选列表只是"含锚点的那几对",两者范围完全不搭。
-     * (上面的 blocked 在筛选下已经故意置空,所以这里单独补一句)
+     * Actions such as "Entire Directory" are still prohibited in filtering: it will move hundreds or thousands of pictures together by directory.
+     * The filter list is only "the pairs containing anchor points", and the two ranges do not match at all.
+     * (The blocked above has been intentionally left blank under the filter, so I will add a separate sentence here)
      */
     QString folderWhy = baseBlocked;
     if (folderWhy.isEmpty() && c.inFilter)
-        folderWhy = QStringLiteral("筛选进行中,先点 finished 退出");
+        folderWhy = QStringLiteral("The screening is in progress, please click finished to exit");
     if (folderWhy.isEmpty() && !c.folderOk)
-        folderWhy = QStringLiteral("两张图在同一个目录,没有\"这两个目录\"");
+        folderWhy = QStringLiteral("The two pictures are in the same directory; no directory containment relation exists.");
 
-    const QString scope = c.multi ? QStringLiteral("  (全部 %1 对)").arg(c.targets.size())
+    const QString scope = c.multi ? QStringLiteral("(all %1 pairs)").arg(c.targets.size())
                                   : QString();
 
     QVector<pairmenu::Section> sections;
@@ -7982,8 +7873,8 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         e.enabled = why.isEmpty();
         const bool m = c.multi;
         /*
-         * 只捕获指针,不捕获下标:菜单 exec() 是嵌套事件循环,点下菜单项那一刻
-         * m_pairs 可能已经被后台 sortPairsFromIndex 重排 —— 旧下标会指向别的对。
+         * Only captures pointers, not subscripts: menu exec() is a nested event loop, the moment the menu item is clicked
+         * m_pairs may have been rearranged by the background sortPairsFromIndex - the old subscript will point to another pair.
          */
         const QVector<std::shared_ptr<PairInfo>> tPtrs = c.pairTargets;
         const std::shared_ptr<PairInfo> pPtr = c.pair;
@@ -7992,9 +7883,9 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
                 const QVector<int> rows = indicesOfPairPointers(tPtrs);
                 if (rows.size() != tPtrs.size()) {
                     createFloatingLabel(this,
-                        QStringLiteral("列表已经变化(%1 对里只剩 %2 对),操作已取消")
+                        QStringLiteral("The list has changed (only the %2 pair remains in the %1 pair), and the operation has been cancelled.")
                             .arg(tPtrs.size()).arg(rows.size()));
-                    logLine(QStringLiteral("[%1] 右键批量动作取消:菜单打开期间有 pair 被移出列表")
+                    logLine(QStringLiteral("[%1] Right-click batch action cancellation: pair was removed from the list while the menu was open")
                                 .arg(nowStr()), true);
                     return;
                 }
@@ -8002,7 +7893,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             } else {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,操作已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list and the operation has been cancelled."));
                     return;
                 }
                 onPairListPairAction(row, static_cast<int>(act));
@@ -8015,20 +7906,20 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
                          bool needA, bool needB) {
         QString why = filterWhy;
         /*
-         * 锚点只要还有文件路径就能筛 —— **包括已经被移进 duplicate 的那张图**。
+         * Anchors can be filtered as long as they still have a file path - **including the image that has been moved into duplicate**.
          *
-         * filter 的作用是"列出所有和这张图相似的配对",图被移走并不改变它有哪些
-         * 相似图;startSimilarityFilter 也不会重复删已经不在的锚点,
-         * 只把还活着的相似版本列出来。以前这里按 aGone/bGone 禁用,
-         * 等于把"筛一张已经删掉的图"整个堵死在 UI 上。
+         * The function of filter is to "list all matching pairs similar to this picture". The picture is removed and does not change what it has.
+         * Similar picture; startSimilarityFilter will not repeatedly delete anchor points that are no longer there.
+         * Only similar versions that are still alive are listed. Previously, press aGone/bGone to disable it.
+         * It is equivalent to blocking the entire "screening of a deleted picture" on UI.
          *
-         * needA/needB 指锚点侧:HasA==false 只发生在 currentPath 为空(占位项),
-         * 那种才真的没法筛。
+         * needA/needB refers to the anchor point side: HasA==false only occurs when currentPath is empty (placeholder),
+         * That kind of talent is really impossible to screen.
          */
         if (why.isEmpty() && needA && !c.hasA)
-            why = QStringLiteral("A 侧没有有效文件");
+            why = QStringLiteral("There is no valid file on A side");
         if (why.isEmpty() && needB && !c.hasB)
-            why = QStringLiteral("B 侧没有有效文件");
+            why = QStringLiteral("There is no valid file on B side");
 
         pairmenu::Entry e;
         e.text = withWhy(text, why);
@@ -8037,7 +7928,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         e.trigger = [this, pPtr, mode]() {
             const int row = indexOfPairPointer(pPtr);
             if (row < 0) {
-                createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,筛选已取消"));
+                createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, the filtering has been canceled"));
                 return;
             }
             startSimilarityFilter(row, mode);
@@ -8049,13 +7940,13 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
     {
         pairmenu::Section s;
         addPairAction(s, QStringLiteral("Remove A"), PairBatchAction::SetRemovedA, removeAWhy);
-        /* 锚点在 A 侧,所以只要求 A 有有效文件(needA, needB) */
-        addFilter(s, QStringLiteral("筛选:与 A 这张图相似的所有配对"),
+        /* The anchor point is on the A side, so only A is required to have valid files (needA, needB) */
+        addFilter(s, QStringLiteral("Filter: All pairs similar to the picture A"),
                   FilterEntryMode::FilterFromA, true, false);
         pairmenu::Entry e;
         e.text = withWhy(c.nameDirA.isEmpty()
-                             ? QStringLiteral("Remove A 整个目录")
-                             : QStringLiteral("Remove A 整个目录(%1)").arg(c.nameDirA),
+                             ? QStringLiteral("Remove A Entire catalog")
+                             : QStringLiteral("Remove A Entire catalog (%1)").arg(c.nameDirA),
                          folderWhy);
         e.enabled = folderWhy.isEmpty();
         {
@@ -8063,7 +7954,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             e.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,目录级删除已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, and the directory-level deletion has been cancelled."));
                     return;
                 }
                 removeFolders(row, 0);
@@ -8077,13 +7968,13 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
     {
         pairmenu::Section s;
         addPairAction(s, QStringLiteral("Remove B"), PairBatchAction::SetRemovedB, removeBWhy);
-        /* 锚点在 B 侧 */
-        addFilter(s, QStringLiteral("筛选:与 B 这张图相似的所有配对"),
+        /* The anchor point is on the B side */
+        addFilter(s, QStringLiteral("Filter: All pairs similar to the picture B"),
                   FilterEntryMode::FilterFromB, false, true);
         pairmenu::Entry e;
         e.text = withWhy(c.nameDirB.isEmpty()
-                             ? QStringLiteral("Remove B 整个目录")
-                             : QStringLiteral("Remove B 整个目录(%1)").arg(c.nameDirB),
+                             ? QStringLiteral("Remove B Entire catalog")
+                             : QStringLiteral("Remove B Entire catalog (%1)").arg(c.nameDirB),
                          folderWhy);
         e.enabled = folderWhy.isEmpty();
         {
@@ -8091,7 +7982,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             e.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,目录级删除已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, and the directory-level deletion has been cancelled."));
                     return;
                 }
                 removeFolders(row, 1);
@@ -8105,10 +7996,10 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
     {
         pairmenu::Section s;
         addPairAction(s, QStringLiteral("Remove Both"), PairBatchAction::SetRemovedBoth, removeBothWhy);
-        addFilter(s, QStringLiteral("筛选:A 和 B 的所有配对(原对立刻 remove both)"),
+        addFilter(s, QStringLiteral("Filter: All pairs of A and B (the original pair is immediately remove both)"),
                   FilterEntryMode::FilterFromBoth, true, true);
         pairmenu::Entry e;
-        e.text = withWhy(QStringLiteral("Remove Both 两个目录(%1 ↔ %2)")
+        e.text = withWhy(QStringLiteral("Remove Both two directories (%1 ↔ %2)")
                              .arg(c.nameDirA.isEmpty() ? QStringLiteral("?") : c.nameDirA,
                                   c.nameDirB.isEmpty() ? QStringLiteral("?") : c.nameDirB),
                          folderWhy);
@@ -8118,7 +8009,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             e.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,目录级删除已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, and the directory-level deletion has been cancelled."));
                     return;
                 }
                 removeFolders(row, 2);
@@ -8133,48 +8024,48 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         pairmenu::Section s;
 
         /*
-         * Jump Pendings:选中的这些对里,凡是仍然 Pending 的标记为 Skipped;
-         * 已经 remove 过的对【一个文件都不动】。
+         * The pairs selected by Jump Pendings: are usually marked as Pending as Skipped;
+         * Already remove is correct [not a single file is moved].
          *
-         * 它就是原来的"跳过这一对(jump)"和"Jump This File"的替代:
-         *   - 前者在批量模式下会把 RemovedA/B 也套上 Skip,而 Skip 分支会把
-         *     已经搬进 duplicate 的文件搬回来 —— 等于抹掉之前的 remove 决定;
-         *   - 后者只能按"某一张图"跳,想跳过手头这几对反而要来回切图。
-         * 现在整段框选 -> 右键 -> Jump Pendings,一次到位。
+         * It is a replacement for the original "Skip this pair (jump)" and "Jump This File":
+         * - The former will also apply RemovedA/B to Skip in batch mode, while the Skip branch will
+         * Moving files that have been moved into duplicate back - is equivalent to erasing the previous remove decision;
+         * - The latter can only jump by pressing "a certain picture". If you want to skip the pairs at hand, you have to switch pictures back and forth.
+         * Now select the entire section -> right click -> Jump Pendings, all in one go.
          */
         /*
-         * 筛选里仍然不给 Jump:筛选的"跳过"由按钮(jmp)走 filterApplyAction,
-         * 那条路径会避开 restoreIfNeeded;菜单这条 jumpForPair 会把已删除的一侧
-         * 从 duplicate 搬回来。
+         * The "skip" filter for Jump: is still not available in the filter. Use the button (jmp) to go to filterApplyAction,
+         * That path will avoid restoreIfNeeded; the menu jumpForPair will avoid the deleted side
+         * Moved back from duplicate.
          */
         /*
-         * Jump Pendings 只作用于用户框选的这几行,所以筛选下同样可用。
-         * 普通模式下它只改状态、不动文件(只碰 Pending);
-         * 筛选模式下它会把本对删过的另一侧搬回来再标 Skipped —— 那是"把删过的对
-         * 改成 jumped"唯一正确的做法,见 filterBatchAction(Skip)。
-         * Jump These Files/Folders 会按"含这张图/这两个目录"圈到筛选集合以外,
-         * 筛选下仍然禁用。
+         * Jump Pendings only works on the lines selected by the user, so it can also be used under filtering.
+         * In normal mode, it only changes the status and does not move files (only touches Pending);
+         * In filtering mode, it will move the deleted side of the pair back and mark it Skipped - that is "replace the deleted pair"
+         * The only correct way to change it to jumped is to see filterBatchAction (Skip).
+         * Jump These Files/Folders will be circled outside the filtered collection by "Include this picture/these two directories".
+         * Still disabled under filtering.
          */
         QString jumpPendingWhy = baseBlocked;
         /*
-         * 筛选里失效是常态(锚点在进入时就删掉了),不能拿"这一对已失效"把它禁掉:
-         * 筛选里的 Jump Pendings 会走 filterBatchAction(Skip) —— 撤销本对删过的
-         * 那一侧再标 Skipped,正是"把删过的对改成 jumped"要的操作。
+         * Invalidation in filtering is normal (the anchor point is deleted when entering), and you cannot ban it by saying "this pair has expired":
+         * Jump Pendings in the filter will go to filterBatchAction (Skip) - undo this deleted pair
+         * That side is marked Skipped, which is exactly the operation required to "change the deleted pair to jumped".
          */
         if (jumpPendingWhy.isEmpty() && c.invalid && !c.inFilter)
-            jumpPendingWhy = QStringLiteral("这一对已失效,先处理导致它失效的那一对");
+            jumpPendingWhy = QStringLiteral("This pair has failed, deal with the pair that caused it to fail first.");
 
         QString jumpWhy = jumpPendingWhy;
         if (jumpWhy.isEmpty() && c.inFilter)
-            jumpWhy = QStringLiteral("筛选进行中,用 jump 按钮跳过(菜单里的 Jump 会动文件)");
+            jumpWhy = QStringLiteral("Filtering is in progress, use the jump button to skip (Jump in the menu will move the file)");
 
         pairmenu::Entry jp;
         /*
-         * 筛选里这个条目的语义是"把这几行改成 jumped"(会把本对删过的另一侧搬回来),
-         * 不是"只挑 Pending" —— 筛选成员全是 InvalidA,照原名会让人以为没东西可跳。
+         * The semantics of this entry in the filter is "Change these lines to jumped" (the other side of the deleted pair will be moved back),
+         * It's not "just pick Pending" - the selected members are all InvalidA. According to the original name, people will think that there is nothing to jump to.
          */
         const QString jpText = (c.inFilter
-                                    ? QStringLiteral("跳过这些行(恢复已删的另一侧)")
+                                    ? QStringLiteral("Skip these lines (recover deleted other side)")
                                     : QStringLiteral("Jump Pendings")) + scope;
         jp.text = withWhy(jpText, jumpPendingWhy);
         jp.enabled = jumpPendingWhy.isEmpty();
@@ -8184,7 +8075,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
                 const QVector<int> rows = indicesOfPairPointers(tPtrs);
                 if (rows.size() != tPtrs.size()) {
                     createFloatingLabel(this,
-                        QStringLiteral("列表已经变化(%1 对里只剩 %2 对),操作已取消")
+                        QStringLiteral("The list has changed (only the %2 pair remains in the %1 pair), and the operation has been cancelled.")
                             .arg(tPtrs.size()).arg(rows.size()));
                     return;
                 }
@@ -8201,7 +8092,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             j2.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,Jump 已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, Jump has been cancelled."));
                     return;
                 }
                 jumpForPair(row, JumpScope::TwoFiles);
@@ -8217,7 +8108,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
             jd.trigger = [this, pPtr]() {
                 const int row = indexOfPairPointer(pPtr);
                 if (row < 0) {
-                    createFloatingLabel(this, QStringLiteral("这一对已经不在列表里,Jump 已取消"));
+                    createFloatingLabel(this, QStringLiteral("This pair is no longer in the list, Jump has been cancelled."));
                     return;
                 }
                 jumpForPair(row, JumpScope::Folders);
@@ -8227,18 +8118,18 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         sections.push_back(s);
     }
 
-    /* ---- 5) 状态 ---- */
+    /* ---- 5) Status ---- */
     {
         pairmenu::Section s;
-        addPairAction(s, QStringLiteral("恢复为 Pending"), PairBatchAction::SetPending, restoreWhy);
+        addPairAction(s, QStringLiteral("Revert to Pending"), PairBatchAction::SetPending, restoreWhy);
         sections.push_back(s);
     }
 
-    /* ---- 6) 打开所在目录 ---- */
+    /* ---- 6) Open the directory ---- */
     {
         pairmenu::Section s;
         pairmenu::Entry ea;
-        ea.text = QStringLiteral("在资源管理器中打开 A");
+        ea.text = QStringLiteral("Open A in Explorer");
         ea.enabled = !c.pathA.isEmpty();
         {
             const QString p = c.pathA;
@@ -8247,7 +8138,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         s.push_back(ea);
 
         pairmenu::Entry eb;
-        eb.text = QStringLiteral("在资源管理器中打开 B");
+        eb.text = QStringLiteral("Open B in Explorer");
         eb.enabled = !c.pathB.isEmpty();
         {
             const QString p = c.pathB;
@@ -8257,23 +8148,23 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         sections.push_back(s);
     }
 
-    /* ---- 7) 失效对:跳到肇事的那一对(列表行独有) ---- */
+    /* ---- 7) Failure pair: jump to the pair that caused the accident (unique to list row) ---- */
     if (c.invalid) {
         pairmenu::Section s;
         pairmenu::Entry e;
         const bool hasCause = (c.cause >= 0 && c.cause < (int)m_pairs.size());
-        e.text = withWhy(QStringLiteral("跳到导致它失效的那一对"),
+        e.text = withWhy(QStringLiteral("Jump to the pair that caused it to fail"),
                          hasCause ? QStringLiteral("pair %1").arg(c.cause)
-                                  : QStringLiteral("找不到肇事的那一对"));
+                                  : QStringLiteral("The couple responsible for the accident could not be found"));
         e.enabled = hasCause;
         {
             const int k = c.cause;
             e.trigger = [this, k]() {
                 if (k < 0 || k >= (int)m_pairs.size()) return;
                 /*
-                 * 锁序约定:displayPairByIndex 内部拿 m_mutex 共享锁,必须在
-                 * currentIndexMutex 之外调用(后台排序线程"先 m_mutex 再
-                 * currentIndexMutex",反着拿就是锁序反转死锁)。
+                 * Lock sequence agreement: displayPairByIndex internally takes the m_mutex shared lock, which must be
+                 * Called outside currentIndexMutex (background sorting thread "first m_mutex and then
+                 * currentIndexMutex", holding it backward is a lock sequence reversal deadlock).
                  */
                 displayPairByIndex(k, m_dataEpoch);
             };
@@ -8287,34 +8178,35 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
 void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
 {
     /*
-     * 单键操作(remove A / remove B / remove both / jump)的统一实现。
+     * Unified implementation of single-key operation (remove A / remove B / remove both / jump).
      *
-     * 流程:动作 -> 只刷新被改到的行 -> 找下一个 Pending -> 切过去。
-     * 每一步都记了耗时,总耗时超过 150ms 会写一行 [慢操作]:
-     * 35000 张的会话里"点一下卡住几分钟"这种问题,光靠猜没用,
-     * 这条日志能直接指出是动作本身、列表刷新、查找下一个还是切图慢。
+     * Flow: action -> refresh only changed rows -> find the next Pending -> cut
+     * to it. Each step is timed; when the total exceeds 150ms, one [Slow
+     * operation] line is logged. In a 35,000-photo session this directly shows
+     * whether the action, list refresh, finding the next pair or cutting
+     * pictures is slow.
      */
     QElapsedTimer tm;
     tm.start();
 
     /*
-     * 按钮锁着 = 新图还没上屏(见 displayPairByIndex / onDisplayImagePainted)。
-     * 按钮本身已经被禁用了,但 a/s/d/空格 这些快捷键不经过按钮 ——
-     * 不在这里拦一道,"键盘能删、按钮不能删",保护就形同虚设。
+     * The button is locked = the new picture has not yet appeared on the screen (see displayPairByIndex / onDisplayImagePainted).
+     * The button itself has been disabled, but a/s/d/space these shortcut keys do not pass through the button -
+     * If we don't stop here, "the keyboard can be deleted, but the buttons cannot be deleted", the protection will be in vain.
      */
     if (m_pairActionButtonsLocked) {
-        createFloatingLabel(this, QStringLiteral("图片还没上屏,等这一对显示出来再操作"));
-        logLine(QString("[%1] 忽略 %2:显示图尚未上屏,屏幕内容与当前对不一致")
+        createFloatingLabel(this, QStringLiteral("The picture is not on the screen yet, please wait until the pair is displayed before proceeding."));
+        logLine(QString("[%1] Ignore %2: The display picture has not yet been displayed on the screen, and the screen content is inconsistent with the current pair")
                     .arg(nowStr(), actionName(type)));
         return;
     }
 
     std::shared_lock<std::shared_mutex> lk(m_mutex);
     /*
-     * 登记"本线程已持有 m_mutex":后面 displayPairByIndex() 内部会走
-     * IWD_WITH_MMUTEX_SHARED()。不登记的话它会再拿一次共享锁 ——
-     * 如果此刻恰好有线程在等排他锁(后台重排),第二次共享申请会被挡在写者后面,
-     * 而写者又在等我们释放 —— 直接死锁。
+     * Register "This thread already holds m_mutex": displayPairByIndex() will run internally later
+     * IWD_WITH_MMUTEX_SHARED(). If you don’t register it, it will get the shared lock again——
+     * If there happens to be a thread waiting for an exclusive lock at this moment (background reordering), the second sharing application will be blocked behind the writer.
+     * And the writer is waiting for us to release - a direct deadlock.
      */
     MMutexScope mScope(g_iwdMMutexDepth);
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
@@ -8322,35 +8214,35 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
         return;
 
     /*
-     * 这一对还在等上一次操作落盘:再按一次会作用在同一个文件上,
-     * 而磁盘状态还没定 —— 先忽略。
-     * 同盘 rename 是毫秒级,正常感觉不到;真撞上共享冲突重试时也就几百毫秒。
+     * This pair is still waiting for the last operation to be placed: pressing it again will act on the same file.
+     * The disk status has not yet been determined - ignore it for now.
+     * The time on the same disk rename is in milliseconds and cannot be felt normally; when a sharing conflict occurs and a retry occurs, it only takes a few hundred milliseconds.
      */
     if (m_awaitFileOpPair) {
         if (m_pairFileOpsInFlight.value(m_awaitFileOpPair.get(), 0) <= 0) {
-            // 自愈:标记还在但已经没有在途操作(线程池异常/窗口正在收尾)
+            // Self-healing: The mark is still there but there is no operation in progress (thread pool exception/window is closing)
             m_awaitFileOpPair.reset();
         } else if (m_pairs[m_currentIndex] == m_awaitFileOpPair) {
-            createFloatingLabel(this, QStringLiteral("这一对还在等磁盘操作结果,稍等一下"));
-            logLine(QString("[%1] 忽略 %2:上一次操作还在等落盘")
+            createFloatingLabel(this, QStringLiteral("This pair is still waiting for the results of the disk operation. Please wait a moment."));
+            logLine(QString("[%1] Ignore %2: The last operation is still waiting for the disk to be placed.")
                         .arg(nowStr(), actionName(type)));
             return;
         }
     }
 
     /*
-     * 目录方向还没定(FolderCompareWidget 开着)时不允许改状态。
+     * It is not allowed to change the status when the directory direction has not been determined (FolderCompareWidget is on).
      *
-     * 这期间 A/B 谁在左、完全重复归谁都不确定,现在删掉的文件很可能就是
-     * 用户下一步选"保留 B"时想要的那一份;而且建对/摆位/移动还没跑完,
-     * 两边同时动文件会把状态搞乱。
+     * During this period, it is unclear who is on the left and who owns A/B, which is a complete duplicate. The file deleted now is probably
+     * The one the user wants when selecting "Keep B" in the next step; and the pair building/positioning/movement has not yet been completed.
+     * Moving files on both sides at the same time will mess up the status.
      */
     if (blockedByFolderDecision(actionName(type)))
         return;
 
     /*
-     * 筛选状态:动作语义完全不同(只删"另一侧",remove A 变成 finished),
-     * 交给 filterApplyAction 单独处理,不走普通流程。
+     * Filter status: The action semantics are completely different (only delete "the other side", remove A becomes finished),
+     * Leave it to filterApplyAction to handle it alone without following the ordinary process.
      */
     if (m_filter.active) {
         filterApplyAction(type);
@@ -8359,21 +8251,21 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
 
     const int actedIndex = m_currentIndex;
     QVector<int> changed;
-    changed.push_back(actedIndex);   // 被操作的这一行自己也要刷(applyActionToPair 不填它)
+    changed.push_back(actedIndex);   // The line being operated must also be refreshed (applyActionToPair does not fill it in)
 
-    // 提出来:动作之后要按它查"这一对有没有在途文件操作",决定前进还是挂起
+    // Put it forward: After the action, you should click it to check "whether this pair has any file operations in progress" and decide whether to move forward or hang up.
     shared_ptr<PairInfo> currentPair = m_pairs[m_currentIndex];
     {
-        // 修改 pair 状态必须在 stateMutex 里;m_showingA 决定的是"显示哪张",不影响这里
+        // Modifying the status of pair must be in stateMutex; m_showingA determines "which picture to display" and does not affect this
         std::lock_guard<std::mutex> lkState(currentPair->stateMutex);
         applyActionToPair(currentPair, type, &changed);
     }
     /*
-     * 单对处理的提示音(短促的 pop)。
+     * Single pair processing beep (short pop).
      *
-     * 用户要的是"闭着眼也知道这一下生效了":单对 -> pop,多选批量 -> bubble pop,
-     * 两种声音明显不同,不用回去看列表就知道刚才那一下动了一对还是一片。
-     * 放在"状态已经改完"之后 —— 被按钮锁/目录方向没定/筛选拦下的操作不会响。
+     * What the user wants is "you can know it takes effect even if you close your eyes": single pair -> pop, multi-select batch -> bubble pop,
+     * The two sounds are obviously different. You don't need to go back and look at the list to know whether one pair or one piece moved just now.
+     * Place it after "Status has been changed" - operations blocked by button lock/undetermined directory direction/filter will not sound.
      */
     dedupenv::playSound(DedupSound::SingleAction);
     const qint64 tApply = tm.elapsed();
@@ -8382,21 +8274,21 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
     const qint64 tList = tm.elapsed();
 
     /*
-     * ===== 产生了后台 rename 就先别走 =====
+     * ===== If the backend rename is generated, don’t leave yet =====
      *
-     * 这一步真的往队列里放了文件操作(remove 某一侧 / jump 时恢复某一侧),
-     * 说明磁盘上还没定。等它回来再前进:成功 -> 下一个 Pending;
-     * 失败 -> 状态回滚,人留在原地,由 handleFileOpResult 播错误音并提示重试/跳过。
+     * This step really puts the file operation into the queue (remove on one side / jump on one side),
+     * It indicates that the disk has not yet been determined. Wait for it to come back before moving forward: Success -> Next Pending;
+     * Failure -> The status is rolled back, the person stays in place, and handleFileOpResult plays an error sound and prompts to retry/skip.
      *
-     * 没有文件操作的一步(这一侧早就在 duplicate 里、moveToDuplicate 直接受理)
-     * 不受影响,照旧立刻前进。
+     * There is no file operation step (this side has already been accepted directly in duplicate and moveToDuplicate)
+     * Not affected, just move forward immediately.
      */
     if (holdAdvanceUntilFileOpsSettle(currentPair)) {
-        logLine(QString("[%1] User %2 (button), pair %3:已提交磁盘操作,等落盘后再前进")
+        logLine(QString("[%1] User %2 (button), pair %3: The disk operation has been submitted, wait until the disk is placed before moving forward")
                     .arg(nowStr(), actionName(type)).arg(actedIndex));
         const qint64 total2 = tm.elapsed();
         if (total2 > 150) {
-            logLine(QStringLiteral("[慢操作] %1 pair=%2 总%3ms | 应用%4 列表刷新%5 (等磁盘)")
+            logLine(QStringLiteral("[Slow operation] %1 pair=%2 Total %3ms | Apply %4 list refresh %5 (waiting for disk)")
                         .arg(actionName(type)).arg(actedIndex).arg(total2)
                         .arg(tApply).arg(tList - tApply), true);
         }
@@ -8417,7 +8309,7 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
 
     const qint64 total = tm.elapsed();
     if (total > 150) {
-        logLine(QStringLiteral("[慢操作] %1 pair=%2 总%3ms | 应用%4 列表刷新%5 查找下一个%6 切图%7")
+        logLine(QStringLiteral("[Slow operation] %1 pair=%2 Total %3ms | Apply %4 List refresh %5 Find next %6 Cut picture %7")
                     .arg(actionName(type)).arg(actedIndex).arg(total)
                     .arg(tApply).arg(tList - tApply).arg(tFind - tList)
                     .arg(tDisplay), true);
@@ -8427,18 +8319,18 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
 void ImageDeduplicateWindow::dispatchPairAction(ActionRecord::Type type)
 {
     /*
-     * 按钮 / 快捷键(a/s/d/空格)的总入口:先看列表选了几对。
+     * General entrance of button/shortcut key (a/s/d/ space): first look at the list and select a few pairs.
      *
-     * 以前这两条入口只认 m_currentIndex —— 用户在列表里框选了一片,
-     * 按 remove A 只有屏幕上那一对被处理,选区等于白选;要批量只能右键菜单。
-     * 现在:
-     *   · 选中 > 1 对 -> 对整个选区批量处理(和右键批量菜单同一个实现),
-     *                    播"批量"音效(bubble pop);
-     *   · 选中 0/1 对 -> 原来那条单对路径(只处理当前显示的那一对),
-     *                    播"单对"音效(pop)。
+     * In the past, these two entries only recognized m_currentIndex - the user selected a piece in the list,
+     * Press remove A. Only the pair on the screen is processed, and the selection is equal to white selection; you can only right-click the menu to batch.
+     * Now:
+     * · Select > 1 pair -> batch process the entire selection (same implementation as the right-click batch menu),
+     * Play "batch" sound effects (bubble pop);
+     * · Select the 0/1 pair -> the original single pair path (only the currently displayed pair is processed),
+     * Play "single pair" sound effect (pop).
      */
     if (m_pairActionButtonsLocked) {
-        // 新图还没上屏:和单对路径同一条保护,提示语由它给(见 applyActionToCurrentPair)
+        // The new picture is not on the screen yet: it is the same protection as the single-pair path, and the prompt is given by it (see applyActionToCurrentPair)
         applyActionToCurrentPair(type);
         return;
     }
@@ -8447,8 +8339,8 @@ void ImageDeduplicateWindow::dispatchPairAction(ActionRecord::Type type)
                                             : QVector<int>();
     if (selected.size() > 1) {
         /*
-         * 筛选状态有自己的批量语义(只碰"另一侧"),走 filterBatchAction;
-         * 不要在筛选里叫 applyBatchAction —— 它会拒绝并要求退出筛选。
+         * The filter state has its own batch semantics (only touches the "other side"), go filterBatchAction;
+         * Don't call applyBatchAction in the filter - it will reject it and ask you to exit the filter.
          */
         if (m_filter.active)
             filterBatchAction(selected, type);
@@ -8463,17 +8355,17 @@ void ImageDeduplicateWindow::dispatchPairAction(ActionRecord::Type type)
 void ImageDeduplicateWindow::goToNextPair()
 {
     /*
-     * next:保持当前这一对现有的操作(Pending 也算"什么都不做"),
-     * 光标移到下一个 **Pending** 的对。
+     * next: maintains the current pair of existing operations (Pending can also be regarded as "doing nothing"),
+     * The cursor moves to the next **Pending** pair.
      *
-     * 只认 Pending(2026-10-28 修正):以前是"下一个非 Invalid 的对",
-     * 于是已经 remove 过的、jump 掉的、筛选里 finished 的行都会被停一遍 ——
-     * 用户按 next 是想找活干,不是想复查已经处理完的行。
-     * (想复查就到列表里点,或按 previous 往回走。)
+     * Only recognize Pending: as "the next pair that is not Invalid",
+     * So the rows that have been remove, dropped by jump, and finished in the filter will all be stopped -
+     * The user presses next to find work, not to review the processed rows.
+     * (If you want to review, click on the list, or press previous to go back.)
      *
-     * 为什么需要它:用户跳回很前面的某一对、看完不想改任何东西时,
-     * 以前只能把原来那个动作(remove A / remove B / …)再点一遍才能前进,
-     * 那等于对一个已经处理完的文件再下一次手 —— 又危险又反直觉。
+     * Why it is needed: When the user jumps back to a very early pair and does not want to change anything after reading it,
+     * In the past, you could only click the original action (remove A / remove B / …) again to move forward.
+     * That would be tantamount to taking another action on a file that has already been processed - dangerous and counter-intuitive.
      */
     std::shared_lock<std::shared_mutex> lk(m_mutex);
     MMutexScope mScope(g_iwdMMutexDepth);
@@ -8482,14 +8374,14 @@ void ImageDeduplicateWindow::goToNextPair()
         return;
 
     /*
-     * 筛选模式:next 只在筛选集合里走,而且只停在"还能处理"的成员上
-     * (另一侧已经删掉的行没有意义)。
+     * Filtering mode: next only walks in the filtered set, and only stops at the members that "can still be processed"
+     * (The deleted lines on the other side have no meaning).
      */
     if (m_filter.active) {
         const int pos = filterMemberPos(m_currentIndex);
         const int next = nextActionableMember(pos, +1);
         if (next < 0) {
-            createFloatingLabel(this, QStringLiteral("筛选里没有下一个可处理项了"));
+            createFloatingLabel(this, QStringLiteral("There is no next processable item in the filter."));
             return;
         }
         displayPairByIndex(m_filter.members[next].pairIndex, m_dataEpoch);
@@ -8497,22 +8389,22 @@ void ImageDeduplicateWindow::goToNextPair()
         return;
     }
 
-    // m_currentIndex 可能等于 m_pairs.size()(所有对都处理完),从那里往后就是没得走
+    // m_currentIndex may be equal to m_pairs.size() (all pairs are processed), and there is no way to go from there
     int i = (m_currentIndex < 0) ? 0 : m_currentIndex + 1;
     for (; i < (int)m_pairs.size(); ++i) {
         if (!m_pairs[i]) continue;
         std::lock_guard<std::mutex> lkState(m_pairs[i]->stateMutex);
         /*
-         * 只停在 Pending:已经是 RemovedA/B/Both、Skipped、Invalid 的对都不算"下一个"。
-         * (之前的判断是"非 Invalid",于是处理完的对会被一遍遍停下来。)
+         * Pairs that only stop at Pending: and are already RemovedA/B/Both, Skipped, and Invalid are not considered "next".
+         * (The previous judgment was "not Invalid", so the processed pair will be stopped over and over again.)
          */
         if (m_pairs[i]->state == PairState::Pending)
             break;
     }
 
     if (i >= (int)m_pairs.size()) {
-        logLine(QString("[%1] next: 后面没有待处理(pending)的对了").arg(nowStr()));
-        createFloatingLabel(this, QStringLiteral("后面没有待处理的对"));
+        logLine(QString("[%1] next: There is no pending (pending) later, right").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("There are no pending pairs later"));
         return;
     }
     displayPairByIndex(i, m_dataEpoch);
@@ -8522,17 +8414,17 @@ void ImageDeduplicateWindow::goToNextPair()
 void ImageDeduplicateWindow::goToNextFolderRegionPair()
 {
     /*
-     * 目录去重模式的 next 变体:pair 的排序是"目录对比区域"优先的
-     * (排序第一层按 pairDirSortKey 聚簇),普通 next 只往后挪一对,
-     * 同一区域里还剩一串同目录对时要按很多次才能到下一个目录。
+     * next variant of directory deduplication mode: pair is sorted with "directory comparison area" priority
+     * (The first level of sorting is clustered according to pairDirSortKey). Ordinary next only moves one pair back.
+     * If there are still a series of pairs of the same directory in the same area, you have to press many times to get to the next directory.
      *
-     * 落点规则(下一个区域的**第一条 Pending**)在 folderregionjump.h 里,
-     * 那里是纯函数、有单测;这里只负责把 m_pairs 喂成 (区域键, 状态, 失效位)。
-     * 区域判定必须用和排序**同一个**键函数 pairDirSortKey —— 排序怎么聚簇,
-     * 这里就怎么认区域,否则会跳进"列表里还连在一起"的别的区域。
+     * The landing point rule (the **first rule of the next area Pending**) is in folderregionjump.h,
+     * There is a pure function and a single test; here it is only responsible for feeding m_pairs into (area key, status, invalid bit).
+     * The region determination must use the same key function as the sorting function pairDirSortKey - how to cluster the sorting,
+     * Here is how to identify the area, otherwise it will jump to other areas that are "still connected in the list".
      */
     if (!isFolderCompareMode()) {
-        createFloatingLabel(this, QStringLiteral("只有目录去重(文件夹对比)模式才有目录对比区域"));
+        createFloatingLabel(this, QStringLiteral("Only the directory deduplication (folder comparison) mode has a directory comparison area."));
         return;
     }
 
@@ -8543,15 +8435,15 @@ void ImageDeduplicateWindow::goToNextFolderRegionPair()
         return;
 
     if (m_filter.active) {
-        createFloatingLabel(this, QStringLiteral("筛选进行中,先点 finished 退出"));
+        createFloatingLabel(this, QStringLiteral("The screening is in progress, please click finished to exit"));
         return;
     }
 
-    /* 按需读一行(跳一次最多读一遍目标前的那几行),不预先算整表区域键 */
+    /* Read one row on demand (jump once and read at most the few rows before the target), without pre-calculating the entire table region key */
     auto rowAt = [this](int i) -> folderregion::Row {
         folderregion::Row r;
         if (i < 0 || i >= (int)m_pairs.size() || !m_pairs[i])
-            return r;                       // 空行:region 留空
+            return r;                       // Blank line: region Leave blank
         const std::shared_ptr<PairInfo> &p = m_pairs[i];
         int ia = -1, ib = -1;
         {
@@ -8568,29 +8460,29 @@ void ImageDeduplicateWindow::goToNextFolderRegionPair()
     const int i = folderregion::nextPendingRow((int)m_pairs.size(), rowAt, m_currentIndex);
 
     if (i < 0) {
-        logLine(QString("[%1] next-folder: 后面没有别的目录对比区域了").arg(nowStr()));
-        createFloatingLabel(this, QStringLiteral("后面没有别的目录对比区域了"));
+        logLine(QString("[%1] There is no other directory comparison area behind next-folder:.").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("There is no other directory comparison area at the back."));
         return;
     }
     displayPairByIndex(i, m_dataEpoch);
-    logLine(QString("[%1] next-folder -> pair %2(下一个目录对比区域)").arg(nowStr()).arg(i));
+    logLine(QString("[%1] next-folder -> pair %2 (next directory comparison area)").arg(nowStr()).arg(i));
 }
 
 void ImageDeduplicateWindow::goToLastFolderRegionPair()
 {
     /*
-     * goToNextFolderRegionPair 的反向版,落点规则在 folderregionjump.h:
-     *   next: 下一个区域的**第一条 Pending**;
-     *   last: 上一个区域的**最靠下的一条有效对**(不要求 Pending)。
+     * The reverse version of goToNextFolderRegionPair, the landing point rule is folderregionjump.h:
+     * next: The **first item in the next area Pending**;
+     * last: The lowest valid pair in the previous area (Pending is not required).
      *
-     * 为什么是"最靠下"而不是区域开头:从后往前过的时候,用户想看的是这个区域
-     * 尾部那几对(通常是最新扫进来的),而不是又回到区域开头。
+     * Why is it "bottom" instead of the beginning of the area: when passing from back to front, what the user wants to see is this area
+     * The last few pairs (usually the latest ones swept in), rather than going back to the beginning of the area.
      *
-     * 那个区域一对有效对都没有(全被删掉/全部失效)时,退回到它最靠下的那一行 ——
-     * 宁可停在一条失效对上,也不能"按了键原地不动":用户会以为快捷键没接上。
+     * When there is no valid pair in that area (all deleted/all invalid), return to the bottom row——
+     * It is better to stop on an invalid pair than to "press the key and stand still": the user will think that the shortcut key is not connected.
      */
     if (!isFolderCompareMode()) {
-        createFloatingLabel(this, QStringLiteral("只有目录去重(文件夹对比)模式才有目录对比区域"));
+        createFloatingLabel(this, QStringLiteral("Only the directory deduplication (folder comparison) mode has a directory comparison area."));
         return;
     }
 
@@ -8601,11 +8493,11 @@ void ImageDeduplicateWindow::goToLastFolderRegionPair()
         return;
 
     if (m_filter.active) {
-        createFloatingLabel(this, QStringLiteral("筛选进行中,先点 finished 退出"));
+        createFloatingLabel(this, QStringLiteral("The screening is in progress, please click finished to exit"));
         return;
     }
 
-    /* 区域键必须用和排序同一个函数,否则会跳进"列表里还连在一起"的别的区域 */
+    /* The range key must use the same function as the sorting function, otherwise it will jump to other areas that are "still connected in the list" */
     auto rowAt = [this](int i) -> folderregion::Row {
         folderregion::Row r;
         if (i < 0 || i >= (int)m_pairs.size() || !m_pairs[i])
@@ -8626,18 +8518,18 @@ void ImageDeduplicateWindow::goToLastFolderRegionPair()
     const int target = folderregion::lastValidRowOfPreviousRegion((int)m_pairs.size(),
                                                                  rowAt, m_currentIndex);
     if (target < 0) {
-        logLine(QString("[%1] last-folder: 前面没有别的目录对比区域了").arg(nowStr()));
-        createFloatingLabel(this, QStringLiteral("前面没有别的目录对比区域了"));
+        logLine(QString("[%1] last-folder: There is no other directory comparison area in front of it").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("There is no other directory comparison area in front."));
         return;
     }
 
     const folderregion::Row landed = rowAt(target);
     displayPairByIndex(target, m_dataEpoch);
-    logLine(QString("[%1] last-folder -> pair %2(上一个区域的最后一个%3)")
+    logLine(QString("[%1] last-folder -> pair %2 (the last %3 in the previous area)")
                 .arg(nowStr()).arg(target)
                 .arg(pairLooksInvalid(landed.state, landed.invalidMask)
-                         ? QStringLiteral("pair(该区域没有有效对)")
-                         : QStringLiteral("有效对")));
+                         ? QStringLiteral("pair (no valid pair in this area)")
+                         : QStringLiteral("valid pair")));
 }
 
 void ImageDeduplicateWindow::goToPreviousPair()
@@ -8653,7 +8545,7 @@ void ImageDeduplicateWindow::goToPreviousPair()
         if (pos < 0) pos = (int)m_filter.members.size();
         const int prev = nextActionableMember(pos, -1);
         if (prev < 0) {
-            createFloatingLabel(this, QStringLiteral("筛选里没有上一个可处理项了"));
+            createFloatingLabel(this, QStringLiteral("There is no previous processable item in the filter."));
             return;
         }
         displayPairByIndex(m_filter.members[prev].pairIndex, m_dataEpoch);
@@ -8670,7 +8562,7 @@ void ImageDeduplicateWindow::goToPreviousPair()
         return;
     }
 
-    // 越界(所有pair都处理完时 m_currentIndex == m_pairs.size())也要能回到最后一组
+    // Cross-border (when all pair are processed, m_currentIndex == m_pairs.size()) must also be able to return to the last group
     int i = qMin(m_currentIndex, (int)m_pairs.size()) - 1;
     for (; i >= 0; --i) {
         std::lock_guard<std::mutex> lkState(m_pairs[i]->stateMutex);
@@ -8689,9 +8581,9 @@ void ImageDeduplicateWindow::goToPreviousPair()
 void ImageDeduplicateWindow::on_btn_rm_a_clicked()
 {
     /*
-     * 筛选状态下这个按钮已经改成 "finished"(见 updateFilterUi):
-     * 点它退出筛选。注意退出时机**完全由用户决定**,不会因为
-     * "筛选项都处理完了"自动结束 —— 用户可能还要回头改主意。
+     * In the filtering state, this button has been changed to "finished" (see updateFilterUi):
+     * Click it to exit filtering. Note that the exit time is completely decided by the user, and will not be determined by the user.
+     * "All filter items have been processed" automatically ends - the user may have to go back and change their mind.
      */
     if (m_filter.active) {
         finishSimilarityFilter();
@@ -8721,17 +8613,17 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
     if (blockedByFolderDecision(QStringLiteral("auto remove")))
         return;
     if (m_filter.active) {
-        createFloatingLabel(this, QStringLiteral("筛选状态下不能用 auto remove"));
-        logLine(QStringLiteral("[%1] 筛选状态下忽略 auto remove").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("Cannot be used in filtering state auto remove"));
+        logLine(QStringLiteral("[%1] Ignore auto remove in filtering state").arg(nowStr()));
         return;
     }
 
     std::unique_lock<std::shared_mutex> lk(m_mutex);
     /*
-     * 必须登记“本线程已持有 m_mutex”。
-     * 这个函数全程持排他锁,而后面会调用 displayPairByIndex()/finalizePairStateChange()
-     * 等内部会按需加共享锁的函数;如果不登记,它们就会以为没持锁,
-     * 在排他锁下再去拿共享锁 —— 同线程递归加锁,Windows SRWLock 上直接死锁。
+     * "This thread already holds m_mutex" must be registered.
+     * This function holds an exclusive lock throughout the process, and will later call displayPairByIndex()/finalizePairStateChange()
+     * The internal functions will add shared locks on demand; if they are not registered, they will think that the lock is not held.
+     * Get the shared lock under the exclusive lock - recursive locking in the same thread, direct deadlock on Windows SRWLock.
      */
     MMutexScope mScope(g_iwdMMutexDepth);
 
@@ -8751,14 +8643,14 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
     }
 
     int autoCount = 0;
-    bool ignoreSizeOption = ui.cb_IgnoreSize->isChecked(); // <-- 新：忽略文件大小比较的开关
+    bool ignoreSizeOption = ui.cb_IgnoreSize->isChecked(); // <-- New: switch to ignore file size comparisons
     /*
-     * 像素完全相同那批走了单独的判决(见下面的 pixelIdentical 分支),
-     * 分开记账才能在日志里一眼看出"这次到底按哪条规则删的"。
+     * Those batches with identical pixels went to separate verdicts (see pixelIdentical branch below),
+     * Only by keeping separate accounts can you see at a glance in the log "which rule was used to delete this time."
      */
-    int pixKeepSmaller = 0;    // 留小删大
-    int pixFixedRemoveB = 0;   // Ignore Size 勾选后固定删 B
-    int pixEqualKeptA = 0;     // 连大小都一样 -> 留 A 删 B
+    int pixKeepSmaller = 0;    // Keep small, delete large
+    int pixFixedRemoveB = 0;   // Ignore Size Fixed deletion after checking B
+    int pixEqualKeptA = 0;     // Even the size is the same -> keep A and delete B
 
     for (int idx : candidates) {
         if (idx < 0 || idx >= (int)m_pairs.size()) continue;
@@ -8766,13 +8658,13 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
         if (!p) continue;
 
         /*
-         * 下标越界检查:FileEntry 数组与 pair 的生命周期由 epoch 管理,
-         * 但一次 stale 的 idx 就足以让 Debug STL 在下标访问处直接 abort。
-         * 这里宁可跳过这一对并记日志,也不要带着非法下标去改状态。
+         * Subscript out-of-bounds check: The life cycle of the FileEntry array and pair is managed by epoch.
+         * But a idx of stale is enough to make Debug STL directly abort at the subscript access point.
+         * It is better to skip this pair and keep a log here than to change the status with illegal subscripts.
          */
         if (p->idxA < 0 || p->idxA >= (int)m_files.size()
             || p->idxB < 0 || p->idxB >= (int)m_files.size()) {
-            logLine(QString("[%1] skipping pair: 文件下标越界 idxA=%2 idxB=%3 files=%4")
+            logLine(QString("[%1] skipping pair: File subscript out of bounds idxA=%2 idxB=%3 files=%4")
                         .arg(nowStr()).arg(p->idxA).arg(p->idxB).arg(m_files.size()), true, 1);
             continue;
         }
@@ -8788,9 +8680,9 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
 
         QFileInfo fiA(A.currentPath), fiB(B.currentPath);
         /*
-         * 有在途移动操作的文件不能按"磁盘上不存在"处理:
-         * 它的路径正被队列推进(比如刚入队要搬进 duplicate,磁盘上还没动),
-         * 拿磁盘状态判断会把这一对误跳过。
+         * Files that are being moved in transit cannot be processed as "does not exist on disk":
+         * Its path is being pushed by the queue (for example, duplicate has just been moved into the queue, and the disk has not been moved yet),
+         * Judging by disk status will mistakenly skip this pair.
          */
         const bool missingA = !hasPendingFileOp(p->idxA) && !fiA.exists();
         const bool missingB = !hasPendingFileOp(p->idxB) && !fiB.exists();
@@ -8808,28 +8700,28 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
         int rA = qualityRank(A);
         int rB = qualityRank(B);
 
-        // --- 决策：以 folderPriority 为主，倾向删除来自更靠后的 folder 的图片 ---
+        // --- Decision: Focus on folderPriority, tend to delete pictures from folder that is further back ---
         ActionRecord::Type toDo = ActionRecord::None;
         const FileEntry *keep = nullptr;
         const FileEntry *remove = nullptr;
         bool removeIsA = false;
 
         /*
-         * 像素完全相同(pix diff == 0)是独立的一套判决,优先级是
+         * The pixels are exactly the same (pix diff == 0), which is an independent set of decisions, and the priority is
          *
-         *     文件大小  >  合集方向 / 目录顺序
+         * File Size > Collection Direction/Directory Order
          *
-         * 为什么:解码出来每个像素都一样,说明两边的内容没有任何差别。这时文件
-         * 更大只可能是带了冗余信息(内嵌缩略图、EXIF/ICC、多余的块)或者被重新
-         * 编码过 —— 留大的那一份纯粹白占空间,删掉大的才是不损失任何东西的选择。
-         * 所以只要文件大小分得出胜负就留小的;连大小都一样(两边真的完全相同)
-         * 才退回"留 A 删 B"。
+         * Why: Every pixel decoded is the same, which means there is no difference in the content on both sides. At this time the file
+         * It is more likely that it contains redundant information (embedded thumbnails, EXIF/ICC, redundant blocks) or has been re-
+         * Encoded - leaving the big one is just taking up space, and deleting the big one is the only option without losing anything.
+         * So as long as the file size determines the winner, keep the smaller one; even the size is the same (both sides are really exactly the same)
+         * Then returned "Keep A and delete B".
          *
-         * 勾了 Ignore Size 则相反:固定删右侧 B —— 这个开关在这个分支里的含义
-         * 是"别跟我比大小,一律删 B",连合集方向也不照顾(真冲突会写日志)。
+         * If Ignore Size is checked, the opposite is true: Fixed deletion of the right side B - the meaning of this switch in this branch
+         * It's "Don't compare with me, delete all B", and it doesn't even care about the direction of the collection (if there is a real conflict, a log will be written).
          *
-         * 这里也【不】取 qualityRank:像素都一致了,格式档位没有任何意义
-         * (典型例子就是无损重编码出来的 PNG 比原 JPEG 大一截)。
+         * Here, the pixels of qualityRank: are also the same, and the format gear has no meaning.
+         * (A typical example is that the lossless re-encoding PNG is larger than the original JPEG).
          */
         const bool pixelIdentical = p->pixelRatioComputed && p->pixelDiffRatio <= 0.0;
         const QString folderKeep = folderKeepDirFor(p->idxA, p->idxB);
@@ -8842,22 +8734,22 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
             if (ignoreSizeOption) {
                 pixMode = PixIdenticalMode::FixedB;
                 if (!folderKeep.isEmpty() && dedup::isUnderOrEqual(B.currentPath, folderKeep)) {
-                    logLine(QString("[%1] 像素完全相同: Ignore Size 固定删 B,而 B 在合集侧 %2 下 —— 按开关意图照删")
+                    logLine(QString("[%1] The pixels are exactly the same: Ignore Size is fixed to delete B, and B is under %2 on the collection side - press the switch to delete as intended")
                                 .arg(nowStr()).arg(folderKeep), true);
                 }
             } else if (A.filesize != B.filesize) {
-                // 留小的:大的那份是冗余/重编码的结果
+                // Keep the small ones: the larger ones are the result of redundancy/recoding
                 pixMode = PixIdenticalMode::KeepSmaller;
                 if (A.filesize > B.filesize) {
                     keep = &B; remove = &A; removeIsA = true; toDo = ActionRecord::RemoveA;
                 }
             } else {
-                pixMode = PixIdenticalMode::EqualKeepA;   // 真的完全相同:留 A 删 B
+                pixMode = PixIdenticalMode::EqualKeepA;   // Really identical: keep A and delete B
             }
         } else {
             /*
-             * 合集优先:同一输入目录(半勾选)的两个顶层子目录已经定过方向时,
-             * 必须保留合集侧 —— 否则 auto remove 会把合集拆散,和目录判定的初衷相反。
+             * Collection priority: When the two top-level subdirectories of the same input directory (half-checked) have been oriented,
+             * The collection side must be preserved - otherwise auto remove will break up the collection, which is contrary to the original intention of directory determination.
              */
             if (!folderKeep.isEmpty()) {
                 if (dedup::isUnderOrEqual(A.currentPath, folderKeep)) {
@@ -8892,17 +8784,17 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
         bool shouldSkip = false;
         if (pixelIdentical) {
             /*
-             * 像素相同的一对不过任何"质量兜底":
-             *   面积必然一样(像素级一致);
-             *   格式档位没有意义(同上);
-             *   而"要删的比留的大"正是这个分支的既定意图(留小删大),
-             *   再让下面那条 filesize 保护规则拦一道就等于这条规则从没生效。
+             * A pair with the same pixels is no guarantee of quality:
+             * The area must be the same (consistent at the pixel level);
+             * The format gear is meaningless (same as above);
+             * And "the big ones to be deleted are bigger than the big ones to keep" is exactly the stated intention of this branch (keep the small ones and delete the big ones),
+             * If the following filesize protection rule is blocked, it means that this rule has never taken effect.
              */
         } else {
             long removeArea = (long)remove->size.width() * remove->size.height();
             long keepArea = (long)keep->size.width() * keep->size.height();
 
-            // 如果用户没有勾选忽略文件大小，则保留原来的“文件大小更大则跳过”逻辑
+            // If the user does not check Ignore file size, the original "skip if file size is larger" logic is retained.
             if (!ignoreSizeOption && remove->filesize > keep->filesize) {
                 logLine(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate larger filesize (%4 > %5)")
                             .arg(nowStr()).arg(A.currentPath).arg(B.currentPath)
@@ -8931,17 +8823,17 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
         else if (pixMode == PixIdenticalMode::FixedB) ++pixFixedRemoveB;
         else if (pixMode == PixIdenticalMode::EqualKeepA) ++pixEqualKeptA;
 
-        // 注意：移除的简洁日志由 applyActionToPair 负责输出（格式：rm A/B at <path>）
+        // Note: The removed concise log is output by applyActionToPair (format: rm A/B at <path>)
     }
 
     /*
-     * auto remove 的提示音,按"实际移走了几对"分三种(用户要求):
-     *   多对   -> 批量音(bubble pop)
-     *   一对   -> 单对音(pop)
-     *   一对都没移走 -> 麻将音(sfxmint mahjong),明确告诉用户"按钮响了但什么都没发生",
-     *                  否则面对一屏 Pending 用户会以为按钮没响应。
-     * 注意用 autoCount 而不是 candidates.size():候选里可能有被"删的比留的大"这类
-     * 保护规则跳过的。
+     * The prompt tone of auto remove is divided into three types according to "how many pairs are actually removed" (user requirements):
+     * Multiple pairs -> Batch tone (bubble pop)
+     * One pair -> Single pair (pop)
+     * Neither pair has been removed -> Mahjong sound (sfxmint mahjong), clearly telling the user that "the button rang but nothing happened",
+     * Otherwise, users facing a screen of Pending will think that the buttons are unresponsive.
+     * Pay attention to using autoCount instead of candidates.size(): there may be candidates that are "deleted more than retained".
+     * Protection rules skipped.
      */
     if (autoCount > 1)
         dedupenv::playSound(DedupSound::BatchAction);
@@ -8955,21 +8847,21 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
     logLine(QString("[%1] Auto-removed %2 pairs").arg(nowStr()).arg(autoCount), true);
 
     if (pixKeepSmaller > 0 || pixFixedRemoveB > 0 || pixEqualKeptA > 0) {
-        logLine(QString("[%1] 其中像素完全相同: %2 对留小删大, %3 对因 Ignore Size 固定删 B, "
-                        "%4 对大小完全一致留 A 删 B")
+        logLine(QString("[%1] The pixels are exactly the same: %2 is small and large, %3 is small and large, Ignore Size is fixed and deleted, B,"
+                        "%4 Leave A for exactly the same size and delete B")
                     .arg(nowStr()).arg(pixKeepSmaller).arg(pixFixedRemoveB).arg(pixEqualKeptA));
     }
 
     /*
-     * 批量改过状态(含连带Invalid),整体刷新。
-     * 用 ScrollNever:滚动位置不在这里定,交给下面统一判断要不要前进。
+     * Change the status in batches (including Invalid) and refresh the whole.
+     * The scrolling position of ScrollNever: is not determined here. It is left to the following to make a unified decision whether to move forward.
      */
     finalizePairStateChange(DuplicatePairListView::ScrollNever);
 
     /*
-     * 自动去重后如果当前显示的这对也不在 Pending 了(自己被去重,或它的 A/B 被
-     * 别的 pair 移除而连带 Invalid),就跳到下一个 Pending —— 而不是把一对已经
-     * 处理完的图继续留在屏幕上,让用户手动再点一次才能走。
+     * After automatic deduplication, if the currently displayed pair is no longer Pending (it has been deduplicated, or its A/B has been
+     * Otherwise, if pair is removed and Invalid is removed, it will jump to the next Pending - instead of replacing a pair already
+     * The processed image continues to remain on the screen, allowing the user to manually click again before leaving.
      */
     advanceToNextPendingAfterBatch();
 }
@@ -8996,9 +8888,9 @@ void ImageDeduplicateWindow::on_sb_area_valueChanged(double v)
 bool ImageDeduplicateWindow::eventFilter(QObject *obj, QEvent *event) {
     if((obj == ui.lb_path_a||obj== ui.lb_path_b)&& event->type() == QEvent::MouseButtonPress){
         /*
-         * 左键:在资源管理器中定位。
-         * 右键:复制完整路径 —— 和 clear file 的冲突窗口统一,
-         * 所有"显示路径的 label"都是这个规矩。
+         * Left click: Locate in the resource manager.
+         * Right click: Copy the full path - Unify the conflict window with clear file,
+         * All "label showing paths" follow this rule.
          */
         auto *me = static_cast<QMouseEvent *>(event);
         auto *lb = qobject_cast<QLabel *>(obj);
@@ -9010,9 +8902,9 @@ bool ImageDeduplicateWindow::eventFilter(QObject *obj, QEvent *event) {
         return true;
     }
     /*
-     * 只读日志框会把 ←/→ 当成"移动光标"吃掉,于是焦点落在日志上时
-     * previous/next 快捷键失效。这里把这两个键转给窗口处理,其余按键照旧。
-     * (Ctrl+A 仍然留给日志自己:复制一整段日志是那个控件的正常用途。)
+     * The read-only log box will treat ←/→ as a "moving cursor", so when the focus falls on the log
+     * previous/next shortcut key is invalid. Here, these two keys are transferred to the window for processing, and the other keys remain as usual.
+     * (Ctrl+A still leaves the log to itself: copying an entire log is the normal use of that control.)
      */
     if (obj == ui.pte_log && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
@@ -9024,12 +8916,12 @@ bool ImageDeduplicateWindow::eventFilter(QObject *obj, QEvent *event) {
         }
     }
     /*
-     * 列表 / 大图控件上的导航键:**在控件自己之前**统一拦下来。
+     * Navigation keys on list/big picture controls: **stop before the control itself**.
      *
-     * 以前靠"控件 ignore -> 事件沿父链冒泡到窗口"这条隐式路径,行为取决于
-     * 控件基类有没有先消费掉这个键(QListView 对 ←/→ 就会消费)。于是焦点一进列表,
-     * "按右键跳下一对"就时灵时不灵。这里显式拦截,和窗口 keyPressEvent 共用
-     * 同一份判定(handleNavigationShortcut),三处(窗口/列表/大图)语义完全一致。
+     * Previously relied on the implicit path "control ignore -> event bubbles along the parent chain to the window", the behavior depends on
+     * Has the control base class consumed this key first (QListView will consume ←/→). So as soon as the focus enters the list,
+     * "Right-click to jump to the next pair" sometimes works sometimes. Explicit interception here, shared with window keyPressEvent
+     * For the same judgment (handleNavigationShortcut), the semantics of the three places (window/list/big picture) are completely consistent.
      */
     if ((obj == m_pairList || obj == m_display) && event->type() == QEvent::KeyPress) {
         if (handleNavigationShortcut(static_cast<QKeyEvent *>(event)))
@@ -9053,7 +8945,7 @@ QString pairStateToString(PairState state) {
 }
 
 /* ==================================================================
- *                 DuplicatePairListView 交互实现
+ * DuplicatePairListView interactive implementation
  * ================================================================== */
 
 const char *pairStateName(PairState state)
@@ -9073,82 +8965,59 @@ const char *pairStateName(PairState state)
 
 void ImageDeduplicateWindow::onPairActivated(int pairIndex)
 {
-    /*
-     * 【临时探针】排查"列表选中变了、大图没跟"：
-     * 这个槽有三条静默 return 路径,以前一条日志都不留,现场无法分辨是谁吞的。
-     */
-    dedup::traceShift(QStringLiteral("ACT pair=%1 suppress=%2 filter=%3")
-                          .arg(pairIndex).arg(m_suppressListActivation ? 1 : 0)
-                          .arg(m_filter.active ? 1 : 0));
-
-    // 程序性选中(例如跳转后同步列表)不要再反过来触发跳转
+    // Programmatic selection (such as synchronizing a list after a jump) should not trigger a jump in turn.
     if (m_suppressListActivation) {
-        dedup::traceShift(QStringLiteral("ACT DROP pair=%1: suppress 仍为 true").arg(pairIndex));
         return;
     }
     if (pairIndex < 0) {
-        dedup::traceShift(QStringLiteral("ACT DROP: pairIndex<0"));
         return;
     }
 
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         if (pairIndex >= (int)m_pairs.size()) {
-            dedup::traceShift(QStringLiteral("ACT DROP pair=%1: 越界 size=%2")
-                                  .arg(pairIndex).arg(m_pairs.size()));
             return;
         }
         /*
-         * 筛选集合里的行就算写着 Invalid 也要能点开 ——
-         * 那些行正是"因为锚点失效、被临时恢复来清理"的,
-         * 点一下却跳到肇事那一对,筛选就没法用了。
+         * Even if the rows in the filtered collection say Invalid, they still need to be clickable——
+         * Those rows are exactly "because the anchor point failed and was temporarily restored to clean up",
+         * Clicking on it will jump to the offending pair, and the filter will not work.
          */
         const bool inFilter = m_filter.active && filterMemberPos(pairIndex) >= 0;
         std::lock_guard<std::mutex> lkState(m_pairs[pairIndex]->stateMutex);
         if (!inFilter && isInvalidPairState(m_pairs[pairIndex]->state)) {
-            /*
-             * 【临时探针】这一条最关键：列表行显示 Pending、这里却是 Invalid 时,
-             * 点击就被静默丢掉了 —— 表现正是"列表切了、大图没动"。
-             */
-            dedup::traceShift(QStringLiteral("ACT DROP pair=%1: 真实状态=%2 已失效(inFilter=%3)")
-                                  .arg(pairIndex).arg(int(m_pairs[pairIndex]->state))
-                                  .arg(inFilter ? 1 : 0));
-            return;   // Invalid走另一个信号
+            return;   // Invalid takes another signal
         }
     }
 
-    // 用户手选:可以直接跳到这个pair。
-    // 注意用 ScrollNever —— 这一行是他刚点的、本来就在视野里,
-    // 再让列表滚一下(尤其原来还是居中,会明显"跳一下")纯属干扰。
+    // User manual selection: You can jump directly to this pair.
+    // Pay attention to using ScrollNever - this line was just clicked by him and was already in the field of view.
+    // Letting the list scroll again (especially if it is still centered, it will obviously "jump") is purely interference.
     std::shared_lock<std::shared_mutex> lk(m_mutex);
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
     if (pairIndex >= (int)m_pairs.size()) return;
     displayPairByIndex(pairIndex, m_dataEpoch, DuplicatePairListView::ScrollNever);
-    logLine(QString("[%1] 列表跳转到 pair %2").arg(nowStr()).arg(pairIndex));
+    logLine(QString("[%1] List jump to pair %2").arg(nowStr()).arg(pairIndex));
 }
 
 void ImageDeduplicateWindow::onInvalidPairActivated(int pairIndex, bool preferA)
 {
-    /* 【临时探针】同上:静默 return 必须先留痕 */
-    dedup::traceShift(QStringLiteral("INV pair=%1 preferA=%2 suppress=%3")
-                          .arg(pairIndex).arg(preferA ? 1 : 0)
-                          .arg(m_suppressListActivation ? 1 : 0));
     if (m_suppressListActivation) return;
     if (pairIndex < 0) return;
 
     /*
-     * 2026-11-05 按用户要求改:筛选里的失效行【也要】跳到肇事那一对。
+     * Change according to user requirements: invalid rows in the filter [also] jump to the offending pair.
      *
-     * 以前这里特判"筛选内就留在原地",理由是那些行是临时恢复来清理的;
-     * 但用户的实际需求是:看到一行 Invalid,先要知道"是谁把我搞失效的",
-     * 跳过去才能改。留在原地只能看到一张已经被删掉的图,什么也做不了。
-     * 筛选列表本身不会因为这次跳转而消失(m_filter 还在,点 finished 才退出)。
+     * In the past, the special rule here was to "leave the filtered areas in place" because those rows were temporarily restored to be cleaned up;
+     * But the actual needs of users are: when seeing the line Invalid, they first need to know "Who disabled me?"
+     * You can change it by jumping over. If you stay where you are, you can only see a picture that has been deleted, and you can't do anything.
+     * The filter list itself will not disappear due to this jump (m_filter is still there, click finished to exit).
      */
 
     const int cause = findInvalidCausePair(pairIndex, preferA);
     if (cause < 0) {
-        logLine(QString("[%1] pair %2 已经是Invalid,但找不到导致它失效的那一组"
-                        "(可能是本次会话之前的操作造成的)")
+        logLine(QString("[%1] pair %2 is already Invalid, but the group that caused it to fail cannot be found"
+                        "(This may be caused by operations performed before this session)")
                     .arg(nowStr()).arg(pairIndex), false, 3);
         return;
     }
@@ -9160,7 +9029,7 @@ void ImageDeduplicateWindow::onInvalidPairActivated(int pairIndex, bool preferA)
     const bool causeIsA = (m_pairs[pairIndex] && preferA);
     displayPairByIndex(cause, m_dataEpoch);
 
-    logLine(QString("[%1] pair %2 在图%3上已经失效,跳转到导致它失效的 pair %4")
+    logLine(QString("[%1] pair %2 has failed in the picture %3, jump to pair %4 that caused it to fail")
                 .arg(nowStr()).arg(pairIndex)
                 .arg(causeIsA ? QStringLiteral("A") : QStringLiteral("B"))
                 .arg(cause));
@@ -9183,11 +9052,11 @@ void ImageDeduplicateWindow::onPairListBatchAction(const QVector<int> &pairIndic
     }
 
     /*
-     * 筛选状态走单独的批量通道。
+     * The filter status goes through a separate batch channel.
      *
-     * 普通批量会跨到筛选列表以外,而且 applyActionToPair 的 remove 语义是
-     * "改主意时先把另一侧恢复回来" —— 在筛选里那等于把刚删掉的另一侧搬回来。
-     * 所以这里只对"属于筛选集合"的行做筛选语义的动作,其余跳过。
+     * Ordinary batches will span beyond the filter list, and the semantics of remove for applyActionToPair are
+     * "When you change your mind, bring back the other side first" - in screening, that is equivalent to bringing back the other side that was just deleted.
+     * Therefore, only the rows that "belong to the filtered collection" are filtered and the rest are skipped.
      */
     if (m_filter.active) {
         filterBatchAction(pairIndices, type);
@@ -9200,12 +9069,12 @@ void ImageDeduplicateWindow::onPairListBatchAction(const QVector<int> &pairIndic
 void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
 {
     /*
-     * 右键菜单里"只作用于这一对"的动作。
+     * "Only affects this pair" action in the right-click menu.
      *
-     * 和批量通道(applyBatchAction)的区别:
-     *   · 只动一对,所以可以走行级刷新,不必整表重建;
-     *   · 如果动的正好是当前显示的那一对,处理完直接前进到下一个待处理对,
-     *     跟按钮的行为保持一致(否则用户还得自己按 next)。
+     * The difference between batch channel (applyBatchAction):
+     * · Only one pair is moved, so row-level refresh can be performed without rebuilding the entire table;
+     * · If what is moved happens to be the currently displayed pair, proceed directly to the next pair to be processed after processing.
+     * Be consistent with the button's behavior (otherwise the user would have to press next themselves).
      */
     const PairBatchAction action = static_cast<PairBatchAction>(actionType);
 
@@ -9222,9 +9091,9 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
     tm.start();
 
     /*
-     * 筛选:动作语义不同,必须在拿 m_mutex 之前分流 ——
-     * filterRemoveOtherSide 内部会 refreshFilterList()(整表重建),那需要自己拿锁,
-     * 在已经持有 m_mutex 的情况下进去就是自己跟自己抢锁。
+     * Screening: The action semantics are different and must be diverted before getting m_mutex ——
+     * filterRemoveOtherSide will internally use refreshFilterList() (rebuild the entire table), so you need to get the lock yourself.
+     * If you already hold m_mutex, you will be grabbing the lock by yourself.
      */
     if (m_filter.active) {
         filterPairAction(pairIndex, type);
@@ -9234,7 +9103,7 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
     std::shared_lock<std::shared_mutex> lk(m_mutex);
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
 
-    if (blockedByFolderDecision(QStringLiteral("右键动作")))
+    if (blockedByFolderDecision(QStringLiteral("Right click action")))
         return;
     if (pairIndex < 0 || pairIndex >= (int)m_pairs.size())
         return;
@@ -9243,9 +9112,9 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
     if (!p) return;
 
     /*
-     * 失效的对不允许再"移除"(它的文件已经被别的对处理过了);
-     * 也不允许在这里恢复成 Pending —— 那等于把别的对的 remove 一起撤销。
-     * 判定用 pairLooksInvalid:Skipped/Removed* 只要 invalidMask 非 0 也算失效。
+     * An invalid pair is not allowed to be "removed" (its files have been processed by other pairs);
+     * It is also not allowed to restore to Pending here - that is equivalent to canceling the other pairs of remove.
+     * The judgment uses pairLooksInvalid:Skipped/Removed* as long as invalidMask is non-0, it is also considered invalid.
      */
     bool invalid = false;
     int causeForMsg = -1;
@@ -9257,16 +9126,16 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
     }
     if (invalid) {
         /*
-         * 失效对不等于"什么都不能做"。
+         * Failure does not mean "can't do anything".
          *
-         * 失效只说明【某一侧】被别的对移走了(比如 InvalidB:B 没了,A 还在)。
-         * 那么"移除 A"是一个完全独立的决定,应该允许 —— 结果是复合态
-         * InvalidB + RemovedA(状态仍 InvalidB,叠加位记 A 是本对删的)。
-         * 反过来 InvalidA 允许 remove B。要删的那一侧本来就不在,才拒绝。
+         * Failure only means that [one side] has been removed by another pair (for example, InvalidB:B is gone, but A is still there).
+         * Then "remove A" is a completely independent decision and should be allowed - the result is a composite state
+         * InvalidB + RemovedA (the status is still InvalidB, the superimposed bit mark A was deleted in this pair).
+         * In turn InvalidA allows remove B. The side to be deleted was not there, so I refused.
          *
-         * 不能走 applyActionToPair:它把 RemoveA 当成"改主意",会先把另一侧
-         * 从 duplicate 恢复回来 —— 在失效对上那等于撤销肇事那一对的删除。
-         * removeSideOfPair 才是"只删这一侧"的正确语义。
+         * It cannot go applyActionToPair:. It regards RemoveA as a "change of mind" and will move the other side first.
+         * Restoring from duplicate - On a failed pair this is equivalent to undoing the deletion of the offending pair.
+         * removeSideOfPair is the correct semantics of "only delete this side".
          */
         if (type == ActionRecord::RemoveA || type == ActionRecord::RemoveB) {
             const bool sideA = (type == ActionRecord::RemoveA);
@@ -9280,8 +9149,8 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
                                && !m_files[fileIdx].currentPath.isEmpty();
             if (!alive) {
                 createFloatingLabel(this, sideA
-                                              ? QStringLiteral("A 侧已经进 duplicate,删不了")
-                                              : QStringLiteral("B 侧已经进 duplicate,删不了"));
+                                              ? QStringLiteral("The A side has already entered duplicate and cannot be deleted.")
+                                              : QStringLiteral("The B side has already entered duplicate and cannot be deleted."));
                 return;
             }
 
@@ -9294,24 +9163,24 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
             }
             if (ok) {
                 finalizePairStateChangeRows(changed, DuplicatePairListView::ScrollNever);
-                logLine(QStringLiteral("[%1] 失效对上移除%2 -> pair %3(复合态)")
+                logLine(QStringLiteral("[%1] Remove %2 from the failed pair -> pair %3 (composite state)")
                             .arg(nowStr(), sideA ? QStringLiteral("A") : QStringLiteral("B"))
                             .arg(pairIndex));
             } else {
-                createFloatingLabel(this, QStringLiteral("移除失败(看日志)"));
+                createFloatingLabel(this, QStringLiteral("Removal failed (see log)"));
             }
             return;
         }
 
-        /* 恢复为 Pending 交给下面的公共路径:restorePairToPending 只撤销本对删过的图 */
+        /* Restore to Pending and leave it to the following public path: restorePairToPending Only delete this pair of deleted pictures */
         if (type != ActionRecord::None) {
             const int cause = findInvalidCausePair(pairIndex, /*preferA=*/true);
             createFloatingLabel(this, cause >= 0
-                                          ? QStringLiteral("这一对已失效,请到 pair %1 上修改").arg(cause)
-                                          : QStringLiteral("这一对已失效,先处理导致它失效的那一对"));
-            logLine(QStringLiteral("[%1] 右键动作被拒: pair %2 已失效(原因 pair=%3)")
+                                          ? QStringLiteral("This pair has expired, please go to pair %1 to modify it").arg(cause)
+                                          : QStringLiteral("This pair has failed, deal with the pair that caused it to fail first."));
+            logLine(QStringLiteral("[%1] Right-click action rejected: pair %2 has expired (reason pair=%3)")
                         .arg(nowStr()).arg(pairIndex)
-                        .arg(cause >= 0 ? QString::number(cause) : QStringLiteral("未知")), true);
+                        .arg(cause >= 0 ? QString::number(cause) : QStringLiteral("unknown")), true);
             return;
         }
     }
@@ -9320,11 +9189,11 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
     changed.push_back(pairIndex);
 
     if (type == ActionRecord::None) {
-        // restorePairToPending 内部自己拿 stateMutex,不能在外面先锁住
+        // restorePairToPending Take stateMutex inside yourself, do not lock it outside first
         if (!restorePairToPending(p))
             return;
-        // 恢复会让"包含同一个文件"的其它 Invalid 行回到 Pending,行级刷新覆盖不到,
-        // 但数量很少 —— 这里仍然整表刷一次,保证 Invalid/A-B 标记一定同步
+        // Restoration will return other Invalid rows "containing the same file" to Pending, which cannot be covered by row-level refresh.
+        // But the quantity is very small - the entire table is still refreshed here to ensure that the Invalid/A-B mark must be synchronized
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
     } else {
         {
@@ -9334,14 +9203,14 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
         finalizePairStateChangeRows(changed, DuplicatePairListView::ScrollNever);
     }
 
-    logLine(QStringLiteral("[%1] 右键 %2 -> pair %3")
+    logLine(QStringLiteral("[%1] Right click %2 -> pair %3")
                 .arg(nowStr(), actionName(type)).arg(pairIndex));
-    // 右键单对动作也是"一次单对处理":和按钮/快捷键用同一个 pop
+    // The right-click single pair action is also "one single pair processing": use the same pop as the button/shortcut key
     dedupenv::playSound(DedupSound::SingleAction);
 
     /*
-     * 动的就是当前这一对,而且它已经不是 Pending 了 -> 前进到下一个待处理对。
-     * "恢复为 Pending"不前进(用户就是要留在这里改主意)。
+     * The current pair is moved, and it is no longer Pending -> Go to the next pending pair.
+     * "Restore to Pending" does not advance (the user just needs to stay here to change his or her mind).
      */
     if (pairIndex == m_currentIndex && type != ActionRecord::None) {
         bool stillPending = false;
@@ -9360,15 +9229,15 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
 
     const qint64 total = tm.elapsed();
     if (total > 150) {
-        logLine(QStringLiteral("[慢操作] 右键 %1 pair=%2 总%3ms")
+        logLine(QStringLiteral("[Slow operation] Right click %1 pair=%2 Total %3ms")
                     .arg(actionName(type)).arg(pairIndex).arg(total), true);
     }
 }
 
 /* ==========================================================================
- *  资源文件(非图片)的二进制去重
- *  PSD/ZIP/GIF/MP4 等:二进制相同 -> 子集侧移入 duplicate;不同 -> 不视为重复。
- *  html/txt/json/tscch 属于辅助文件,直接忽略。
+ * Binary deduplication of resource files (non-images)
+ * PSD/ZIP/GIF/MP4, etc.: binary identical -> subset side-shifted into duplicate; different -> not considered a duplicate.
+ * html/txt/json/tscch is an auxiliary file and is ignored directly.
  * ========================================================================== */
 
 static bool isAuxSuffix(const QString &s)
@@ -9392,10 +9261,10 @@ int ImageDeduplicateWindow::dedupeResourceFiles()
             const QFileInfo fi(path);
             if (fi.absolutePath().endsWith(QStringLiteral("/duplicate"), Qt::CaseInsensitive)
                 || fi.absolutePath().endsWith(QStringLiteral("\\duplicate"), Qt::CaseInsensitive))
-                continue;   // 已经在 duplicate 里的不再参与
+                continue;   // Those already in duplicate will no longer participate
             const QString sfx = fi.suffix().toLower();
-            if (isAuxSuffix(sfx)) continue;           // 辅助文件忽略
-            if (imageExts.contains(sfx)) continue;    // 图片交给图片通道
+            if (isAuxSuffix(sfx)) continue;           // Auxiliary files ignored
+            if (imageExts.contains(sfx)) continue;    // Send the picture to the picture channel
             out->insert(QDir::cleanPath(path));
         }
     };
@@ -9414,7 +9283,7 @@ int ImageDeduplicateWindow::dedupeResourceFiles()
         collect(subDir, &subFiles);
         if (keepFiles.isEmpty() || subFiles.isEmpty()) continue;
 
-        // 按大小分桶,只对同大小文件算哈希
+        // Divide buckets by size and calculate hashes only for files of the same size
         QHash<qint64, QStringList> keepBySize;
         for (const QString &f : std::as_const(keepFiles))
             keepBySize[QFileInfo(f).size()] << f;
@@ -9445,10 +9314,10 @@ int ImageDeduplicateWindow::dedupeResourceFiles()
             const dupmove::Result r = dupmove::moveIntoDuplicate(sf, dupDir);
             if (r.ok) {
                 ++moved;
-                logLine(QStringLiteral("[%1] 资源重复: %2 -> %3")
+                logLine(QStringLiteral("[%1] Duplicate resource: %2 -> %3")
                             .arg(nowStr(), sf, r.targetPath));
             } else {
-                logLine(QStringLiteral("[%1] 资源去重失败: %2").arg(nowStr(), r.error), true, 3);
+                logLine(QStringLiteral("[%1] Resource deduplication failed: %2").arg(nowStr(), r.error), true, 3);
             }
         }
     }
@@ -9456,50 +9325,52 @@ int ImageDeduplicateWindow::dedupeResourceFiles()
 }
 
 /* ==========================================================================
- *  完全重复图片:先按合集方向移入 duplicate,人工决策后再调整归属
+ * Completely duplicate pictures: first move into duplicate according to the collection direction, and then adjust the ownership after manual decision-making.
  * ========================================================================== */
 
 static QString dirPairKeyOf(const QString &a, const QString &b)
 {
-    /* 只有一份实现:见 folderscope::pairKey(方向/大小写/分隔符都规范化) */
+    /* There is only one implementation: see folderscope::pairKey (direction/case/delimiters are all normalized) */
     return folderscope::pairKey(a, b);
 }
 
 /*
- * 两张图是否**像素级完全相同**(不是"相似",是每一像素都相等)。
+ * Whether the two pictures are **identical at the pixel level** (not "similar", but every pixel is equal).
  *
- * 用在完全重复的最终判定上:哈希只能说明"文件字节曾经相同",
- * 而 tscch 里的哈希可能已经过期。这里走一遍生产的对齐 + 像素比较
- * (阈值 0.0),ratio == 0 才算真的一样。
+ * Used in the final determination of complete duplication: the hash can only show that "the file bytes were once the same",
+ * The hash in tscch may have expired. Here’s a walkthrough of production alignment + pixel comparison
+ * (Threshold 0.0), ratio == 0 is truly the same.
  *
- * 解码失败时返回 false —— 宁可不动文件,也不能猜。
+ * When decoding fails, false is returned - it is better not to move the file than to guess.
  */
 void ImageDeduplicateWindow::autoMoveExactDuplicates()
 {
     m_exactDupMoves.clear();
     m_autoDupFinalized = false;
 
-    // 只在普通(立即)模式下做:Deferred 的文件必须留在原地供比较
+    // Only done in normal (immediate) mode: Deferred files must be left in place for comparison
     if (m_fileOpMode != FileOpMode::Immediate || m_importSessionActive)
         return;
     /*
-     * 只处理"目录方向已确定"的完全重复。
+     * Only exact duplicates of "directory direction determined" are processed.
      *
-     * 没有合集关系(目录级判 None、或用户 jump)时**不自动移**:那属于
-     * §6「单张相似图片对的智能排序」的范畴 —— 两张图确实一样,但留哪一份
-     * 是用户的选择(可能按目录归属、按文件名、按自己的整理习惯)。
-     * 这类对会正常建 pair 进列表,由用户 remove A / remove B。
+     * When there is no collection relationship (directory-level judgment None,
+     * or the user jumped), the pair is NOT moved automatically: it belongs to
+     * the "single similar pair" category where the two pictures are identical
+     * but the user decides which copy to keep (by folder ownership, file name,
+     * or personal habit).
+     * This type of pair will be normally built into the list by the user remove A / remove B.
      */
     if (m_exactDupCandidates.isEmpty())
         return;
     if (m_folderKeep.isEmpty()) {
         /*
-         * 有字节相同的候选,但一个方向都没有(目录级判定为"无合集关系"、
-         * 或者用户全部 jump 了)。这种情况按设计不自动移 —— 留哪一份是用户的事。
-         * 但必须说出来:否则用户只会看到"完全重复一张都没移",不知道是没判定出来
-         * 还是判定成"没有合集关系"。
+         * There are candidates with the same bytes, but none in either direction (the directory level judgment is "no collection relationship",
+         * Or all users have jump). This case is not automatically moved by design - it is up to the user which copy to keep.
+         * But it must be said: otherwise the user will only see "completely duplicated without moving", and I don't know if it has not been judged.
+         * It is still judged as "no collection relationship".
          */
-        logLine(QStringLiteral("[%1] 完全重复(字节相同): %2 对候选,但没有合集方向 -> 不自动移,留给用户逐对确认")
+        logLine(QStringLiteral("[%1] Complete duplicate (same bytes): %2 pair candidate, but no collection direction -> not automatically moved, leaving the user to confirm pair by pair")
                     .arg(nowStr()).arg(m_exactDupCandidates.size()));
         return;
     }
@@ -9520,7 +9391,7 @@ void ImageDeduplicateWindow::autoMoveExactDuplicates()
 
         const QString keep = m_folderKeep.value(key);
         if (keep.isEmpty())
-            continue;   // 没有合集方向:留给 §6 的单张对比,用户自己选
+            continue;   // There is no collection direction: the single comparison in §6 is left to the user to choose
 
         int keepIdx = -1, moveIdx = -1;
         bool keepIsA = true;
@@ -9538,36 +9409,36 @@ void ImageDeduplicateWindow::autoMoveExactDuplicates()
         mv.keepFileIdx = keepIdx;
         mv.movedFileIdx = moveIdx;
 
-        // 直接移动文件:这一对不进图片列表,没有 pair 状态需要维护
+        // Move files directly: This pair will not be included in the picture list, and there is no pair status to maintain.
         if (moveToDuplicate(moveIdx, nullptr)) {
             mv.moved = true;
             markRelatedPairsValidState(m_files[moveIdx], nullptr, false);
             m_exactDupMoves << mv;
         } else {
-            logLine(QStringLiteral("[%1] 完全重复移动失败(保留原状): %2")
+            logLine(QStringLiteral("[%1] Complete repeat move failed (leave it as is): %2")
                         .arg(nowStr(), m_files[moveIdx].originalPath), true, 3);
         }
     }
 
     if (!m_exactDupMoves.isEmpty()) {
-        logLine(QStringLiteral("[%1] 完全重复: %2 张已按合集方向移入 duplicate(不进图片比较列表)")
+        logLine(QStringLiteral("[%1] Exact duplicate: %2 has been moved into duplicate according to the collection direction (does not enter the picture comparison list)")
                     .arg(nowStr()).arg(m_exactDupMoves.size()));
     }
 }
 
 /*
- * 人工定完方向后,把"现在有方向"的完全重复对从列表里剔掉并搬走。
+ * After manually determining the direction, delete the exact duplicate pair "now has direction" from the list and move it away.
  *
- * 为什么需要这一步:建对发生在扫描阶段,那时人工目录对还没有方向,
- * 所以它们的完全重复对是**照常建对**的(留给用户选)。用户选完 keep A/B 之后,
- * 这些对就有了明确归属,再让它们留在列表里让用户逐张确认就重复了。
+ * Why this step is needed: Pair creation occurs during the scanning phase, when the manual directory pair has no direction yet.
+ * So their exact duplicate pairs are created as usual (left to the user's choice). After the user selects keep A/B,
+ * These pairs will have clear ownership, and then let them stay in the list for the user to confirm one by one and repeat.
  *
- * 只处理 SHA256 相同(字节级)的对。
+ * Only handle SHA256 identical (byte-level) pairs.
  *
- * 像素相同但字节不同的那种(pix==0,比如无损重编码)【不在这里】处理:它们的
- * 保留侧该由文件大小决定而不是合集方向(见 on_btn_auto_rm_clicked 的
- * pixelIdentical 分支),所以做成"用户的 auto remove 动作"统一走,不许程序
- * 自己按方向搬 —— 详见 finishFolderDecisionsAndBuildPairs 里的说明。
+ * The kind with the same pixels but different bytes (pix==0, such as lossless recoding) [not here] processing: their
+ * The reserved side should be determined by the file size rather than the collection direction (see on_btn_auto_rm_clicked
+ * pixelIdentical branch), so the "user's auto remove action" is executed uniformly, and the program is not allowed
+ * Move it according to the direction yourself - see the instructions in finishFolderDecisionsAndBuildPairs for details.
  */
 int ImageDeduplicateWindow::pruneDirectedExactDuplicates()
 {
@@ -9604,7 +9475,7 @@ int ImageDeduplicateWindow::pruneDirectedExactDuplicates()
         const bool exact = shaIsNonZero(m_files[ia])
                            && m_files[ia].sameContentAs(m_files[ib]);
         if (keep.isEmpty() || !exact) {
-            kept.push_back(pi);    // 没方向(用户 jump)或不是字节相同 -> 留在列表里
+            kept.push_back(pi);    // No direction (user jump) or not the same bytes -> stay in the list
             continue;
         }
 
@@ -9622,7 +9493,7 @@ int ImageDeduplicateWindow::pruneDirectedExactDuplicates()
         }
 
         if (!moveToDuplicate(moveIdx, nullptr)) {
-            kept.push_back(pi);    // 移不动就留着,不能让列表和磁盘不一致
+            kept.push_back(pi);    // Keep it if you can't move it. Don't make the list inconsistent with the disk.
             continue;
         }
 
@@ -9635,17 +9506,17 @@ int ImageDeduplicateWindow::pruneDirectedExactDuplicates()
         m_exactDupMoves << mv;
         ++moved;
 
-        // 引用同一个文件的其它对也要跟着失效(否则列表还显示 Pending、点进去却是空图)
+        // Other pairs that reference the same file will also be invalidated (otherwise the list will still show Pending, and when you click on it, it will be an empty image)
         markRelatedPairsValidState(m_files[moveIdx], pi, false);
     }
 
     if (moved > 0) {
         m_pairs = std::move(kept);
         /*
-         * 按下标记账的东西全变了,但"用户正在看哪一对"不该变:
-         * 按 shared_ptr 找回它的新下标(找不到 = 当前这一对本身被剔掉了,
-         * 只能交给调用方重新定位)。
-         * 以前这里直接 m_currentIndex = -1,于是"定完目录方向"总会跳到别的位置。
+         * Everything changes when the mark is pressed, but "which pair the user is looking at" should not change:
+         * Press shared_ptr to retrieve its new subscript (cannot be found = the current pair itself has been deleted,
+         * It can only be left to the caller for relocation).
+         * In the past, m_currentIndex = -1 was directly used here, so "after setting the directory direction" would always jump to another location.
          */
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
         int keepIndex = -1;
@@ -9655,30 +9526,30 @@ int ImageDeduplicateWindow::pruneDirectedExactDuplicates()
             }
         }
         m_currentIndex = keepIndex;
-        logLine(QStringLiteral("[%1] 方向确定后: %2 对完全重复已移入 duplicate(不再进入比较列表)")
+        logLine(QStringLiteral("[%1] After the direction is determined: %2 has moved the complete duplicate into duplicate (no longer enters the comparison list)")
                     .arg(nowStr()).arg(moved));
     }
     return moved;
 }
 
 /*
- * 【已取消】像素相同(pix==0)的自动搬移 —— 原 autoRemovePixelIdenticalPairs()
+ * [Cancelled] Automatic relocation of the same pixels (pix==0) - original autoRemovePixelIdenticalPairs()
  *
- * 以前这里会在扫描完成 / 定完目录方向后,把 pix==0 的对直接按合集方向搬进
- * duplicate(理由是和 SHA256 相同的对属于同一级别的"完全重复")。
+ * In the past, after the scan was completed/the directory direction was determined, the pairs pix==0 were moved directly in the collection direction.
+ * duplicate (the reason is that the same pair as SHA256 belongs to the same level of "exact duplication").
  *
- * 现在不这么做了:像素相同但字节不同的对,保留哪一侧要看**文件大小**
- * (大的那份只可能是带了冗余信息或被重编码过),而"按大小留"和"按合集方向留"
- * 在合集那份更大的时候会得出相反的结论 —— 程序替用户选,选错了这批对还会被
- * 移出比较列表,之后没有机会纠正。
+ * This is no longer done: for pairs with the same pixels but different bytes, which side to keep depends on **file size**
+ * (The larger one may only have redundant information or have been re-encoded), and "keep according to size" and "keep according to collection direction"
+ * When the collection is larger, the opposite conclusion will be drawn - the program selects for the user, and if the wrong pair is selected, the
+ * Removed from comparison list, no chance to correct later.
  *
- * 所以这批对一律留在比较列表里,由用户的 auto remove 统一处理
- * (见 on_btn_auto_rm_clicked 的 pixelIdentical 分支):
- *   不勾 Ignore Size -> 留小的;勾了 Ignore Size -> 固定删 B(想保住合集就勾这个)。
+ * Therefore, this batch of pairs will always stay in the comparison list and be processed uniformly by the user's auto remove
+ * (See pixelIdentical branch of on_btn_auto_rm_clicked):
+ * Uncheck Ignore Size -> keep the small one; check Ignore Size -> permanently delete B (check this if you want to keep the collection).
  *
- * 这样处理掉的对 autoResolved=false,会被 finalizeExactDuplicateOwnership 里
- * "两个目录哪边移走得多"的统计算成**用户动作**;而哈希相同、程序按方向搬走的
- * 那批仍然单独记在 m_exactDupMoves 里,两边不混账。
+ * The pair autoResolved=false processed in this way will be included in finalizeExactDuplicateOwnership
+ * The statistics of "Which side of the two directories has been moved more" is calculated as **user action**; while the hash is the same and the program is moved in the direction
+ * That batch is still recorded separately in m_exactDupMoves, and there is no confusion between the two parties.
  */
 void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
 {
@@ -9687,18 +9558,18 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
     m_autoDupFinalized = true;
 
     /*
-     * 触发时机:窗口关闭 / 进入下一轮(clearState)。调用方负责持有
-     * m_mutex(共享)与 currentIndexMutex —— 两个入口都在这两把锁下进来,
-     * 和原来 showNoMorePairs 里的调用保持一致。
+     * Trigger timing: window close/enter next round (clearState). The caller is responsible for holding
+     * m_mutex (shared) and currentIndexMutex - both entrances come in under these two locks,
+     * It is consistent with the original call in showNoMorePairs.
      */
 
     /*
-     * 统计口径:只算用户在 ImageDeduplicateWindow 里【人工】处理掉的对。
-     * 完全重复那一批是程序按初始方向自动移走的,把它们算进来会让"删得多不多"
-     * 变成程序自己跟自己的结果 —— 提示词 4.2 要的是人工决策带来的偏移。
-     * (这批对现在压根不在 m_pairs 里,所以这里的统计天然只含人工对。)
+     * Statistical caliber: only the pairs processed [manually] by users in ImageDeduplicateWindow are counted.
+     * The batch that is completely repeated is automatically removed by the program according to the initial direction. Counting them will make "too much is deleted"
+     * It becomes the program itself and its own results - Prompt word 4.2 is about the offset caused by human decision-making.
+     * (This batch of pairs is not in m_pairs at all, so the statistics here naturally only include artificial pairs.)
      *
-     * first = 合集/保留侧被移走数, second = 子集侧被移走数。
+     * first = The number of removals on the collection/retention side, second = The number of removals on the subset side.
      */
     QHash<QString, QPair<int, int>> deleted;
     for (const shared_ptr<PairInfo> &p : std::as_const(m_pairs)) {
@@ -9715,17 +9586,17 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
             mask = p->removedMask;
         }
         /*
-         * 叠加态(InvalidA + RemovedB)也要统计:那一侧的删除是用户亲手做的
-         * (筛选里删掉"另一侧"),只是这一对同时因为锚点失效。
-         * 以前只认 RemovedA/B/Both,这类动作会被整条漏掉。
+         * The superposition state (InvalidA + RemovedB) should also be counted: on which side the deletion was done by the user himself
+         * (Delete "the other side" in the filter), but this pair also failed because of the anchor point.
+         * In the past, only RemovedA/B/Both was recognized, and such actions would be missed entirely.
          */
         const bool invalidPair = isInvalidPairState(PairState(st));
         if (invalidPair) {
-            if (mask == 0) continue;        // 纯失效:本对没有任何动作
+            if (mask == 0) continue;        // Pure failure: This pair has no action
         } else if (st != RemovedA && st != RemovedB && st != RemovedBoth) {
             continue;
         }
-        // 程序自动移走的不算"人工决策",见 PairInfo::autoResolved
+        // Automatic removal by the program does not count as "human decision-making", see PairInfo::autoResolved
         if (autoResolved) continue;
         if (ia < 0 || ib < 0 || ia >= (int)m_files.size() || ib >= (int)m_files.size())
             continue;
@@ -9736,18 +9607,18 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
         if (key.isEmpty()) continue;
 
         /*
-         * 只统计"这个目录对本身"的人工决策。
+         * Only the manual decisions of "this directory to itself" are counted.
          *
-         * key 是由这一对文件各自所属的两个顶层目录拼出来的,所以 A↔B 的删除只会
-         * 累加到 A↔B 名下,A↔C 的选择完全不会影响它 —— 这正是 4.2 要的
-         * "按这两个文件夹之间的相似对谁移走的更少来决定归属"。
+         * key is made up of the two top-level directories to which this pair of files belongs, so the deletion of A↔B will only
+         * Accumulated to the name A↔B, the choice of A↔C will not affect it at all - this is what 4.2 wants
+         * "The similarity between the two folders determines which one has been moved less."
          *
-         * 没有合集方向的目录对本来就不会有完全重复被自动移走(见
-         * autoMoveExactDuplicates 的早退),所以这里没有 keep 也直接跳过。
+         * Directory pairs without collection direction would not have complete duplicates and will be automatically removed (see
+         * autoMoveExactDuplicates's early exit), so there is no keep here and it will be skipped directly.
          */
         const QString keep = m_folderKeep.value(key);
         if (keep.isEmpty()) continue;
-        // 摆位之后合集侧在 A 位;按"合集侧/子集侧"而不是字面 A/B 记,避免被摆位影响
+        // After positioning, the collection side is at the A position; press "collection side/subset side" instead of the literal A/B to avoid being affected by the positioning
         const bool aIsKeep = (da == keep);
 
         auto &slot = deleted[key];
@@ -9755,14 +9626,14 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
         auto bumpSub  = [&]() { ++slot.second; };
 
         if (invalidPair) {
-            // 叠加态:按"本对删掉的是哪一侧"记账(位1=A、位2=B)
+            // Overlay state: Accounting based on "Which side of the pair was deleted" (bit 1=A, bit 2=B)
             if (mask & 1) { if (aIsKeep) bumpKeep(); else bumpSub(); }
             if (mask & 2) { if (aIsKeep) bumpSub(); else bumpKeep(); }
         } else if (st == RemovedA) {
             if (aIsKeep) bumpKeep(); else bumpSub();
         } else if (st == RemovedB) {
             if (aIsKeep) bumpSub(); else bumpKeep();
-        } else {   // RemovedBoth:两边都算
+        } else {   // RemovedBoth: counts both sides
             bumpKeep();
             bumpSub();
         }
@@ -9776,31 +9647,31 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
         const int delKeep = (it == deleted.constEnd()) ? 0 : it.value().first;
         const int delSub  = (it == deleted.constEnd()) ? 0 : it.value().second;
 
-        // 合集侧被删得更多 -> 说明用户实际更想留下子集侧,把完全重复的归属也搬过去
+        // The collection side has been deleted more -> It means that the user actually wants to keep the subset side and move the completely duplicate attributes there.
         if (foldercompare::decideExactDupRestore(delKeep, delSub, /*folderKeepIsA=*/true)
             != foldercompare::ExactDupAction::RestoreToSubset)
             continue;
 
         if (mv.movedFileIdx < 0 || mv.movedFileIdx >= (int)m_files.size()) continue;
-        if (!m_files[mv.movedFileIdx].inDuplicate) continue;   // 已经不在 duplicate 里
+        if (!m_files[mv.movedFileIdx].inDuplicate) continue;   // No longer in duplicate
 
         if (!restoreFromDuplicate(mv.movedFileIdx, nullptr)) {
-            logLine(QStringLiteral("[%1] 完全重复回迁失败: %2")
+            logLine(QStringLiteral("[%1] Complete repeat migration failed: %2")
                         .arg(nowStr(), m_files[mv.movedFileIdx].originalPath), true, 3);
             continue;
         }
         ++restored;
 
         /*
-         * 只回迁文件是不够的:合集侧那一份还在原地,同一套作品就同时存在于两个目录。
-         * 归属既然改判给子集侧,合集侧那份就该进 duplicate —— 这才是"把作品集中"。
+         * Just relocating the files is not enough: the copy on the collection side is still in place, and the same set of works exists in both directories at the same time.
+         * Since the attribution has been changed to the subset side, the collection side’s share should go to duplicate - this is the "collection of works".
          *
-         * 但驱逐【不能】在这里直接入队:restoreFromDuplicate 返回 true 只代表
-         * "操作已受理",物理 rename 在后台串行执行。以前两步各自入队,一旦
-         * 回迁物理失败而驱逐成功,子集那份仍在 duplicate、原保留那份也进了
-         * duplicate —— 这套作品从工作区整体消失。
-         * 现在把驱逐登记起来,挂到回迁的物理成功回调上(handleFileOpResult);
-         * 回迁失败或数据换代则放弃驱逐,宁可两份都留在原地。
+         * But expulsion [cannot] directly join the team here: restoreFromDuplicate returns true only represents
+         * "Operation accepted", physical rename is executed serially in the background. Each of them joined the team in the previous two steps. Once
+         * The physical relocation failed but the eviction was successful. The subset's share is still in duplicate, and the original reserved share has also entered.
+         * duplicate - The entire set of works disappears from the workspace.
+         * Now register the eviction and hang it on the physical success callback of the relocation (handleFileOpResult);
+         * If the relocation fails or the data is updated, the expulsion will be given up and both copies will be left in place.
          */
         if (mv.keepFileIdx >= 0 && mv.keepFileIdx < (int)m_files.size()
             && !m_files[mv.keepFileIdx].inDuplicate) {
@@ -9809,13 +9680,13 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
     }
 
     if (restored > 0) {
-        logLine(QStringLiteral("[%1] 完全重复归属调整: 回迁 %2 张到子集侧"
-                               "(合集侧将在回迁落盘后移入 duplicate)")
+        logLine(QStringLiteral("[%1] Full duplication attribution adjustment: Move back %2 Zhang to the subset side"
+                               "(The collection side will be moved to duplicate after the relocation is completed)")
                     .arg(nowStr()).arg(restored));
         if (uiRefresh)
             rebuildPairList();
     } else if (!m_exactDupMoves.isEmpty()) {
-        logLine(QStringLiteral("[%1] 完全重复归属不变: 人工决策没有偏向子集侧")
+        logLine(QStringLiteral("[%1] Complete duplication attribution unchanged: manual decision-making is not biased towards the subset side")
                     .arg(nowStr()));
     }
 }
@@ -9829,9 +9700,9 @@ bool ImageDeduplicateWindow::isFolderCompareMode() const
     return false;
 }
 
-/* 文件是否"直属"该顶层子目录(只在本层,不含子目录里的图片) */
-/* isDirectChildOfDir 已删除:目录模式的 jump 不再按"直属图片"过滤,
- * 它会把嵌套在顶层子目录更深一层的对全部拦掉(实测"跳过了0对"的根源)。 */
+/* Whether the file "directly belongs" to the top-level subdirectory (only in this layer, excluding pictures in subdirectories) */
+/* isDirectChildOfDir Deleted: jump in directory mode is no longer filtered by "direct pictures".
+ * It will block all pairs nested deeper in the top-level subdirectory (actually the root cause of "0 pairs skipped"). */
 
 void ImageDeduplicateWindow::jumpPendingPairs(const QVector<int> &pairIndices)
 {
@@ -9842,15 +9713,15 @@ void ImageDeduplicateWindow::jumpPendingPairs(const QVector<int> &pairIndices)
         return;
 
     /*
-     * 筛选状态:这里就是"把选中的这几行标成 jumped"。
+     * Filter status: Here is "Mark the selected lines as jumped".
      *
-     * 直接交给 filterBatchAction(Skip) —— 它知道筛选里"另一侧"是哪一张,
-     * 而且会先撤销本对删过的那一侧(把一个 remove B 过的对改成 jumped,
-     * 文件必须搬回来)。以前这条路在筛选里只碰 Pending,而筛选成员几乎全是
-     * InvalidA(锚点已删),于是"jump 一个 removed B 的对没反应,只能先恢复 Pending"。
+     * Give it directly to filterBatchAction (Skip) - it knows which card is on the "other side" of the filter,
+     * And the deleted side of the pair will be undoed first (change a remove B pair to jumped,
+     * The files must be moved back). In the past, this path only encountered Pending in the screening, and almost all the screening members were
+     * InvalidA (the anchor point has been deleted), so "jump and removed B have no response, so we can only restore Pending first."
      *
-     * 和菜单里的 Jump These Files/Folders 不同:那两者按"含这张图/这两个目录"
-     * 圈范围,会波及筛选列表以外的对,所以筛选下仍然禁用。
+     * Different from Jump These Files/Folders in the menu: For the two, click "Include this picture/these two directories"
+     * Circle range will affect pairs outside the filtered list, so it is still disabled under filtering.
      */
     if (m_filter.active) {
         filterBatchAction(pairIndices, ActionRecord::Skip);
@@ -9874,10 +9745,10 @@ void ImageDeduplicateWindow::jumpPendingPairs(const QVector<int> &pairIndices)
 
             std::lock_guard<std::mutex> lkState(p->stateMutex);
             /*
-             * 只碰 Pending。已经做过 remove 的对【一个文件都不动】:
-             * applyActionToPair 的 Skip 分支会 restoreIfNeeded —— 把已经搬进
-             * duplicate 的文件搬回来,等于把用户的 remove 决定抹掉。
-             * 已经 Invalid 的也不碰(它们要回肇事的那一对上改)。
+             * Only touch Pending. Already done with remove [not a single file is moved]:
+             * Skip branch of applyActionToPair restoreIfNeeded - move in
+             * Moving the duplicate file back is equivalent to erasing the user's remove decision.
+             * The ones that are already Invalid will not be touched (they will go back to the pair that caused the problem and modify them).
              */
             if (p->state != PairState::Pending) {
                 ++untouched;
@@ -9889,85 +9760,80 @@ void ImageDeduplicateWindow::jumpPendingPairs(const QVector<int> &pairIndices)
     }
 
     if (jumped == 0) {
-        createFloatingLabel(this, QStringLiteral("选中的 %1 对里没有 Pending,没有可跳过的")
+        createFloatingLabel(this, QStringLiteral("There is no Pending in the selected %1 pair, and there is nothing to skip.")
                                       .arg(ordered.size()));
-        logLine(QStringLiteral("[%1] Jump Pendings: 选中 %2 对,其中 0 对是 Pending")
+        logLine(QStringLiteral("[%1] Jump Pendings: Select the %2 pair, of which 0 pairs are Pending")
                     .arg(nowStr()).arg(ordered.size()), true);
         return;
     }
 
     /*
-     * 收尾和批量操作同一套:状态变化可能相互影响(比如某一对被跳过之后,
-     * 同文件的其它对仍保持 Pending —— Skip 不改兄弟对,这里只是走标准收尾)。
+     * Closing and batch operations are the same: state changes may affect each other (for example, after a certain pair is skipped,
+     * The other pairs in the same file remain Pending - Skip (the sibling pairs are not changed, just the standard ending is used here).
      */
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         MMutexScope mScope(g_iwdMMutexDepth);
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
-        // 当前显示的这一对如果也被跳过了,直接前进到下一个 Pending
+        // If the currently displayed pair is also skipped, go directly to the next one Pending
         advanceToNextPendingAfterBatch();
     }
 
-    logLine(QStringLiteral("[%1] Jump Pendings: 选中 %2 对,跳过 %3 对(已 remove / 已失效的 %4 对保持原状)")
+    logLine(QStringLiteral("[%1] Jump Pendings: Select the %2 pair and skip the %3 pair (the remove / expired %4 pair remains intact)")
                 .arg(nowStr()).arg(ordered.size()).arg(jumped).arg(untouched), true);
-    createFloatingLabel(this, QStringLiteral("已跳过 %1 对(只处理 Pending%2)")
+    createFloatingLabel(this, QStringLiteral("The %1 pair has been skipped (only Pending%2 is processed)")
                                   .arg(jumped)
                                   .arg(untouched > 0
-                                           ? QStringLiteral(",另有 %1 对已处理过,未改动").arg(untouched)
+                                           ? QStringLiteral(", and the other pair %1 has been processed and has not been changed.").arg(untouched)
                                            : QString()));
 }
 
 void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
 {
     /*
-     * 筛选状态下 Jump 没有意义而且有害:它的作用域是"包含这张图的所有对"/
-     * "这两个目录之间的所有对",会把筛选列表以外的对一起标成 Skipped,
-     * 用户回头看到一堆没处理过的 Skipped 会莫名其妙。要跳就在筛选里按空格跳过单对。
+     * In the filtered state Jump is meaningless and harmful: its scope is "all pairs containing this image"/
+     * "All pairs between these two directories" will mark the pairs outside the filtered list as Skipped,
+     * Users will be confused when they look back and see a bunch of unprocessed Skipped. To skip, press space in the filter to skip a single pair.
      */
     if (m_filter.active) {
-        createFloatingLabel(this, QStringLiteral("筛选状态下不能用 Jump,请先点 finished 退出"));
-        logLine(QStringLiteral("[%1] 筛选状态下忽略 Jump").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("Jump cannot be used in the filtering state. Please click finished to exit first."));
+        logLine(QStringLiteral("[%1] Ignore Jump in filtering state").arg(nowStr()));
         return;
     }
 
     /*
-     * Jump 的统一实现。三种作用域都常驻,不再按"普通模式/目录模式"切换:
+     * Unified implementation of Jump. All three scopes are resident, and there is no need to switch between "normal mode/directory mode":
      *
      *   scope = File ("Jump This File")
-     *     跳过【所有尚未处理、且 A 或 B 就是这张图】的重复对。
-     *     同一张图可能同时出现在多个 pair 里(它和好几张图都相似),
-     *     用户既然认定"这张图我要保留",这些对就都不必再看。
-     *     用哪张图当锚点:当前显示的那一对按屏幕上的那张(空格/左右键切换过就是那张),
-     *     其它行(右键菜单里没被显示的行)统一取 A 侧。
+     * Skip [all duplicate pairs that have not been processed and A or B is this picture].
+     * The same picture may appear in multiple pair at the same time (it is similar to several pictures),
+     * Since the user has decided "I want to keep this picture", there is no need to look at these pairs anymore.
+     * Which picture to use as the anchor point: press the currently displayed picture on the screen (the one you switched with the space/left and right keys),
+     * Other rows (rows not displayed in the right-click menu) are all on the A side.
      *
      *   scope = TwoFiles ("Jump These Two Files")
-     *     跳过【A 或 B 任意一张出现在里面】的全部未处理对。
-     *     这是"这两张图我都不想再看"的一次性表达:
-     *     以前只能切到 A 跳一次、切回 B 再跳一次,而且第二次还会停在原地。
+     * Skip all unprocessed pairs [any one of A or B appears in it].
+     * This is a one-time expression of "I don't want to see these two pictures again":
+     * In the past, you could only switch to A and jump once, switch back to B and jump again, and it would stop in place the second time.
      *
      *   scope = Folders ("Jump These Folders")
-     *     跳过【这两张图各自直接父目录之间】的全部未处理对(含两个方向)。
-     *     例:当前对是 D/fa/sub_f1/p.png ↔ D/fb/sub_f1/p2.png,
-     *         只跳 D/fa/sub_f1 ↔ D/fb/sub_f1 之间的对;
-     *         D/fa/sub_f2(同层其它子目录)和更深的 sub_f1/sub_f1_2 都不跳。
+     * Skip all unprocessed pairs (including both directions) [between the direct parent directories of the two pictures].
+     * Example: The current pair is D/fa/sub_f1/p.png ↔ D/fb/sub_f1/p2.png,
+     * Only jump the pairs between D/fa/sub_f1 ↔ D/fb/sub_f1;
+     * D/fa/sub_f2 (other subdirectories in the same layer) and deeper sub_f1/sub_f1_2 will not jump.
      *
-     * 作用域用【直接父目录】而不是顶层子目录:按顶层子目录过滤会把嵌套一层
-     * 的对全部圈进来(范围大得离谱,一按就跳过几千对);按"直属图片"过滤又
-     * 会把嵌套的对全部漏掉(实测"跳过了 0 对")。直接父目录正好是用户眼里
-     * "这两个文件夹"。
+     * Use [direct parent directory] for scope instead of top-level subdirectory: filtering by top-level subdirectory will nest one level
+     * Circle all the pairs (the range is ridiculously large, and you can skip thousands of pairs with just one click); filter by "direct pictures" and
+     * All nested pairs will be missed (actually measured "0 pairs skipped"). The direct parent directory is exactly what the user sees
+     * "these two folders".
      */
     QElapsedTimer tm;
     tm.start();
 
-    dedup::traceShift(QStringLiteral("WIN jump pair=%1 scope=%2")
-                          .arg(pairIndex + 1)
-                          .arg(scope == JumpScope::Folders    ? QStringLiteral("folders")
-                               : scope == JumpScope::TwoFiles ? QStringLiteral("two-files")
-                                                              : QStringLiteral("file")));
 
     std::shared_lock<std::shared_mutex> lk(m_mutex);
-    MMutexScope mScope(g_iwdMMutexDepth);   // displayPairByIndex 会按需再判断,见 applyActionToCurrentPair
+    MMutexScope mScope(g_iwdMMutexDepth);   // displayPairByIndex will judge again as needed, see applyActionToCurrentPair
 
     shared_ptr<PairInfo> target;
     {
@@ -9981,7 +9847,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
     if (blockedByFolderDecision(QStringLiteral("jump")))
         return;
 
-    // 规范化:Windows 大小写/分隔符差异不能影响"是不是同一张图/同一目录"
+    // Normalization: Windows Case/separator differences cannot affect "whether they are the same picture/same directory"
     auto norm = [](const QString &p) {
         return QDir::cleanPath(QDir::fromNativeSeparators(p)).toLower();
     };
@@ -10002,8 +9868,8 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
     const bool isCurrentPair = (pairIndex == m_currentIndex);
 
     /*
-     * 锚点:File 作用域是一张图(当前显示侧 / A),TwoFiles 是两张。
-     * Folders 不用锚点路径,anchorFileIdx 只用来打日志。
+     * Anchor point: File scope is one picture (currently displayed side / A), TwoFiles is two pictures.
+     * Folders does not use the anchor path, anchorFileIdx is only used for logging.
      */
     int anchorFileIdx = target->idxA;
     QSet<QString> anchorPaths;
@@ -10037,23 +9903,23 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
         curDirB = parentDirOf(target->idxB);
         if (curDirA.isEmpty() || curDirB.isEmpty() || curDirA == curDirB) {
             /*
-             * 两张图在同一个目录里(理论上不会出现在目录对里,但"直接放在输入根目录"
-             * 之类的结构下有可能):目录级跳跃无从下手,退化成单图跳跃,
-             * 至少不会什么都不做。
+             * The two pictures are in the same directory (theoretically they will not appear in the directory pair, but "directly placed in the input root directory"
+             * It is possible under such a structure): Directory level jump cannot be started, and it degenerates into single picture jump.
+             * At least it won't be nothing.
              */
             effectiveFoldersScope = false;
             const QString p = pathOf(target->idxA);
             if (p.isEmpty()) return;
             anchorPaths.insert(p);
-            logLine(QStringLiteral("[%1] Jump These Folders 退化:两张图在同一目录(%2),改按单图跳跃")
+            logLine(QStringLiteral("[%1] Jump These Folders Degradation: Two pictures are in the same directory (%2), click single picture to jump")
                         .arg(nowStr(),
-                             curDirA.isEmpty() ? QStringLiteral("<根目录>") : curDirA));
+                             curDirA.isEmpty() ? QStringLiteral("<root directory>") : curDirA));
         }
     }
 
     /*
-     * 一遍扫描,同时收集"要跳的对"和"每一对的直接父目录"。
-     * 父目录只算一次(以前每对都要算两次 cleanPath),35k 对下这一趟能省下不少字符串操作。
+     * Scan once and collect the "pairs to be jumped" and the "direct parent directory of each pair" at the same time.
+     * The parent directory is only counted once (previously each pair was counted twice cleanPath), 35k can save a lot of string operations this time.
      */
     QVector<int> touched;
     for (int i = 0; i < (int)m_pairs.size(); ++i) {
@@ -10062,7 +9928,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
 
         int ia = -1, ib = -1;
         {
-            // 先只读状态和下标,后面真的要对它动手时再重新加锁确认一次
+            // Read only the status and subscript first. If you really want to do something with it later, re-lock and confirm.
             std::lock_guard<std::mutex> lkState(p->stateMutex);
             if (p->state != PairState::Pending) continue;
             ia = p->idxA;
@@ -10074,16 +9940,16 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
         if (effectiveFoldersScope) {
             const QString da = parentDirOf(ia);
             const QString db = parentDirOf(ib);
-            // 作用域判定和目录级 remove 共用同一份实现(folderscope.h,有单测)
+            // Scope determination and directory level remove share the same implementation (folderscope.h, with single test)
             if (!folderscope::inFolderPair(curDirA, curDirB, da, db))
-                continue;   // 同层其它子目录 / 更深的嵌套 / 其它目录之间的对都不跳
+                continue;   // Other subdirectories at the same level / deeper nesting / pairs between other directories will not be jumped
         } else {
             if (!anchorPaths.contains(pathOf(ia)) && !anchorPaths.contains(pathOf(ib)))
                 continue;
         }
 
         std::lock_guard<std::mutex> lkState(p->stateMutex);
-        if (p->state != PairState::Pending) continue;   // 期间被别的线程改过
+        if (p->state != PairState::Pending) continue;   // It was modified by other threads during the period
         applyActionToPair(p, ActionRecord::Skip);
         touched << i;
     }
@@ -10102,19 +9968,19 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
 
     createFloatingLabel(this,
                         effectiveFoldersScope
-                            ? QStringLiteral("已跳过 %1 对(这两个目录之间)").arg(touched.size())
+                            ? QStringLiteral("The %1 pair (between these two directories) has been skipped").arg(touched.size())
                             : (scope == JumpScope::TwoFiles
-                                   ? QStringLiteral("已跳过 %1 对(包含这两张图)").arg(touched.size())
-                                   : QStringLiteral("已跳过 %1 对(包含该图片)").arg(touched.size())));
+                                   ? QStringLiteral("The %1 pair has been skipped (including these two pictures)").arg(touched.size())
+                                   : QStringLiteral("Skipped %1 pair (containing this image)").arg(touched.size())));
 
     /*
-     * 当前这一对如果已经不是 Pending 了,就前进到下一个待处理对 ——
-     * 屏幕停在一对"刚刚被判为 Skipped"的图上没有意义。
+     * If the current pair is no longer Pending, move to the next pending pair——
+     * It makes no sense for the screen to stop on a pair of "just judged to be Skipped" pictures.
      *
-     * 注意判断条件是"现在还不是 Pending",而不是"本次被我跳过了":
-     * 先切到 A 跳一次(这一对变成 Skipped),再切回 B 跳第二次时,
-     * 这一对本来就已经不是 Pending 了 —— 以前拿"本次是否跳过它"当条件,
-     * 于是第二次执行完就停在原地,得手动点下一对。
+     * Note that the judgment condition is "It's not Pending yet", not "I skipped it this time":
+     * First switch to A and jump once (this pair becomes Skipped), then switch back to B and jump for the second time.
+     * This pair is no longer Pending - in the past, the condition was "whether to skip it this time".
+     * So after the second execution, it stopped where it was, and I had to manually click on the next pair.
      */
     bool currentStillPending = false;
     if (isCurrentPair) {
@@ -10136,7 +10002,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
 
     const qint64 total = tm.elapsed();
     if (total > 150) {
-        logLine(QStringLiteral("[慢操作] jump(%1) 总%2ms | 扫描%3 列表%4 其余%5")
+        logLine(QStringLiteral("[Slow operation] jump(%1) Total %2ms | Scan %3 List %4 Rest %5")
                     .arg(scopeName)
                     .arg(total).arg(tScan).arg(tList - tScan)
                     .arg(total - tList), true);
@@ -10146,17 +10012,17 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
 void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
 {
     /*
-     * folder 级 remove:"这两个目录之间的全部未处理对",作用域和
-     * jumpForPair(foldersScope=true) 完全一致 —— 两张图各自的【直接父目录】,
-     * 含两个方向。区别只是动作是"删"而不是"跳过"。
+     * folder level remove: "All unprocessed pairs between these two directories", scope and
+     * jumpForPair(foldersScope=true) is completely consistent - the [direct parent directory] of each of the two pictures,
+     * Contains two directions. The only difference is that the action is "delete" instead of "skip".
      *
-     * side: 0 = 删这些对里落在 A 侧目录的图,1 = 落 B 侧目录的图,2 = 两侧都删。
-     * 为什么按"目录"而不是按"每对的 A/B 位":摆位(合集优先)会让同一张图在不同
-     * 对里出现在 A 或 B 位,按位删会删错边。用户点的是"这个文件夹里参与比较的图"。
+     * side: 0 = delete these pictures that fall in the A side directory, 1 = pictures that fall in the B side directory, 2 = delete both sides.
+     * Why press "Directory" instead of "A/B bit of each pair": Positioning (collection priority) will make the same picture appear in different
+     * If the pair appears at A or B, bitwise deletion will delete the wrong edge. The user clicked on "the pictures in this folder that participate in the comparison".
      */
     if (m_filter.active) {
-        createFloatingLabel(this, QStringLiteral("筛选状态下不能用目录级 remove,请先点 finished 退出"));
-        logLine(QStringLiteral("[%1] 筛选状态下忽略目录级 remove").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("Directory level remove cannot be used in the filtering state. Please click finished to exit first."));
+        logLine(QStringLiteral("[%1] Ignore directory level remove in filtering state").arg(nowStr()));
         return;
     }
     if (side != 0 && side != 1 && side != 2)
@@ -10198,16 +10064,16 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
     const QString dirA = parentDirOf(ia);
     const QString dirB = parentDirOf(ib);
     if (dirA.isEmpty() || dirB.isEmpty() || dirA == dirB) {
-        createFloatingLabel(this, QStringLiteral("两张图在同一个目录,没有\"这两个目录\"可删"));
-        logLine(QStringLiteral("[%1] 目录级 remove 跳过:两张图在同一目录(%2)")
-                    .arg(nowStr(), dirA.isEmpty() ? QStringLiteral("<空>") : dirA));
+        createFloatingLabel(this, QStringLiteral("The two pictures are in the same directory; no directory containment relation exists."));
+        logLine(QStringLiteral("[%1] Directory level remove Skip: two pictures in the same directory (%2)")
+                    .arg(nowStr(), dirA.isEmpty() ? QStringLiteral("<empty>") : dirA));
         return;
     }
 
     /*
-     * 第一步:只读扫描,收集"要动哪些对、每一对删哪一侧"。
-     * 不在这一趟里直接下手 —— 一边遍历一边改状态会让 markRelatedPairsValidState
-     * 把还没轮到的对改成 Invalid,后面的判断就全乱了。
+     * The first step: read-only scan to collect "which pairs need to be moved and which side of each pair should be deleted".
+     * Don’t do it directly in this pass - changing the status while traversing will make markRelatedPairsValidState
+     * If the pair that has not yet had a turn is changed to Invalid, the subsequent judgment will be completely messed up.
      */
     struct Hit { shared_ptr<PairInfo> p; ActionRecord::Type type; };
     QVector<Hit> hits;
@@ -10240,13 +10106,13 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
     }
 
     if (hits.isEmpty()) {
-        createFloatingLabel(this, QStringLiteral("这两个目录之间没有未处理的对"));
-        logLine(QStringLiteral("[%1] 目录级 remove:这两个目录之间没有 Pending 对(%2 ↔ %3)")
+        createFloatingLabel(this, QStringLiteral("There are no unhandled pairs between these two directories"));
+        logLine(QStringLiteral("[%1] Directory level remove: There is no Pending pair between the two directories (%2 ↔ %3)")
                     .arg(nowStr(), dirA, dirB));
         return;
     }
 
-    /* 第二步:逐个应用(每对应用前重新确认还是 Pending) */
+    /* Step 2: Apply one by one (reconfirm before each pair of applications it is still Pending) */
     QVector<int> changedRows;
     int applied = 0;
     for (const Hit &h : std::as_const(hits)) {
@@ -10257,8 +10123,8 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
     }
 
     /*
-     * remove 会让"引用同一个文件"的其它对变成 Invalid,受影响的行远不止 hits ——
-     * 所以这里必须整表收尾,不能只刷命中的那几行(和 applyBatchAction 同一套)。
+     * remove will make other pairs "referring to the same file" become Invalid, and the affected lines are far more than hits——
+     * Therefore, the whole table must be finished here, and you cannot just brush the hit rows (the same set as applyBatchAction).
      */
     {
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
@@ -10266,23 +10132,23 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
         advanceToNextPendingAfterBatch();
     }
 
-    const QString sideName = (side == 0) ? QStringLiteral("A 侧目录")
-                                         : (side == 1 ? QStringLiteral("B 侧目录")
-                                                      : QStringLiteral("两侧"));
-    logLine(QStringLiteral("[%1] 目录级 remove(%2): 命中 %3 对, 实际处理 %4 对  [%5 ↔ %6]")
+    const QString sideName = (side == 0) ? QStringLiteral("A side directory")
+                                         : (side == 1 ? QStringLiteral("B side directory")
+                                                      : QStringLiteral("both sides"));
+    logLine(QStringLiteral("[%1] Directory level remove(%2): hit %3 pair, actually processed %4 pair [%5 ↔ %6]")
                 .arg(nowStr(), sideName).arg(hits.size()).arg(applied).arg(dirA, dirB), true);
-    createFloatingLabel(this, QStringLiteral("已按目录处理 %1 对(%2)").arg(applied).arg(sideName));
+    createFloatingLabel(this, QStringLiteral("Processed by directory %1 pair (%2)").arg(applied).arg(sideName));
 
     const qint64 total = tm.elapsed();
     if (total > 500) {
-        logLine(QStringLiteral("[慢操作] 目录级 remove 总 %1ms(命中 %2 对)")
+        logLine(QStringLiteral("[Slow operation] Directory level remove total %1ms (hit %2 pair)")
                     .arg(total).arg(hits.size()), true);
     }
 }
 
 void ImageDeduplicateWindow::on_btn_jump_this_file_clicked()
 {
-    /* Q 键:保持原来的语义 —— 目录模式跳目录,普通模式跳单图 */
+    /* Q key: Keep the original semantics - jump to the directory in directory mode, jump to the single image in normal mode */
     int idx = -1;
     {
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
@@ -10292,42 +10158,42 @@ void ImageDeduplicateWindow::on_btn_jump_this_file_clicked()
 }
 
 /* ==========================================================================
- *  筛选:一次把"这张图 + 和它相似的所有版本"整族删掉
+ * Filter: Delete the entire family of "this picture + all versions similar to it" at once
  *
- *  语义(2026-11-22 重做,详见头文件里 FilterEntryMode 上方的说明):
- *     · 进入时立刻把"进入时选的动作"落到原对(remove A / B / both),
- *       不再延迟到退出时;
- *     · 列表只列"其它"对,每行锚点钉在 A 位,唯一动作是删掉 B;
- *     · 只要 B 还活着就能操作,不看这一对的状态;
- *     · 没有其它成员就不进筛选,直接执行动作 + 提示 + 跳到下一对。
+ * Semantics:
+ * · When entering, immediately drop the "action selected when entering" to the original pair (remove A / B / both),
+ * No longer delayed until exit;
+ * · The list only lists "other" pairs, the anchor point of each row is nailed to the A position, and the only action is to delete B;
+ * · It can be operated as long as B is still alive, regardless of the status of this pair;
+ * · If there are no other members, the filter will not be entered and the action + prompt + jump to the next pair will be executed directly.
  * ========================================================================== */
 
 bool ImageDeduplicateWindow::filterMemberUsable(const std::shared_ptr<PairInfo> &p,
                                                 int anchorFile) const
 {
-    /* 调用方必须已持有 p->stateMutex:这里要读 idxA/idxB,而它们会被 swapPairSides 翻 */
+    /* The caller must already hold p->stateMutex: here to read idxA/idxB, and they will be translated by swapPairSides */
     if (!p) return false;
     if (anchorFile < 0 || anchorFile >= (int)m_files.size()) return false;
 
     const bool anchorIsA = (p->idxA == anchorFile);
     const bool anchorIsB = (p->idxB == anchorFile);
-    if (!anchorIsA && !anchorIsB) return false;   // 不含锚点
+    if (!anchorIsA && !anchorIsB) return false;   // No anchor points
 
     const int otherIdx = anchorIsA ? p->idxB : p->idxA;
     if (otherIdx < 0 || otherIdx >= (int)m_files.size()) return false;
     if (otherIdx == anchorFile) return false;
 
     /*
-     * 唯一条件:**另一侧还在**。
+     * The only condition: **The other side is still**.
      *
-     * 筛选里唯一会动文件的操作就是"删掉这一行的另一侧"(锚点在进入筛选那一刻
-     * 已经按用户选的动作处理掉了)。所以能不能操作只取决于那一侧还在不在 ——
-     * 这一对本身是 Pending、InvalidA(锚点被删)、RemovedB(上次删过)、
-     * 甚至 RemovedBoth,只要还有一张活着的相似图,就必须能被收拾。
+     * The only operation in the filter that will move the file is "delete the other side of this line" (the anchor point is at the moment of entering the filter)
+     * It has been processed according to the action selected by the user). So whether it can be operated only depends on whether that side is still there——
+     * The pair itself is Pending, InvalidA (the anchor point was deleted), RemovedB (deleted last time),
+     * Even RemovedBoth, as long as there is a living similar picture, it must be able to be dealt with.
      *
-     * 以前这里按 state 逐条排除(RemovedBoth 不列、invalidMask==0 的 Removed* 不列),
-     * 于是"对一个已经 remove both 的对做 filter AB"会筛出空列表或只剩原对,
-     * 和 Pending 状态下筛出来的完全不一样。
+     * In the past, state was used to exclude items one by one (RemovedBoth was not listed, Removed* of invalidMask==0 was not listed),
+     * So "do filter AB on a pair that already has remove both" will filter out the empty list or only the original pair will be left.
+     * It is completely different from what was filtered out in the Pending state.
      */
     const FileEntry &other = m_files[otherIdx];
     return !other.inDuplicate && !other.currentPath.isEmpty();
@@ -10336,19 +10202,19 @@ bool ImageDeduplicateWindow::filterMemberUsable(const std::shared_ptr<PairInfo> 
 void ImageDeduplicateWindow::swapPairSides(const std::shared_ptr<PairInfo> &p)
 {
     /*
-     * 把一对的左右对调。调用方必须已持有 p->stateMutex。
+     * Swap the left and right sides of a pair. The caller must already hold p->stateMutex.
      *
-     * 不能只换 idxA/idxB:RemovedA/InvalidA 这些状态是**相对当前 A/B** 的,
-     * 只换下标会让"已移除"跑到另一侧去。所以状态、失效原因、叠加位一起翻。
+     * You cannot just change idxA/idxB:RemovedA/InvalidA. These states are **relative to the current A/B**.
+     * Just changing the subscript will cause "removed" to go to the other side. Therefore, the status, failure reason, and superposition bit are turned over together.
      */
     if (!p) return;
 
     std::swap(p->idxA, p->idxB);
     std::swap(p->invalidCauseForA, p->invalidCauseForB);
-    flipStateSides(p->state, p->removedMask);   // 规则见 pairstate_math.h
+    flipStateSides(p->state, p->removedMask);   // See pairstate_math.h for rules
     /*
-     * invalidMask 也要跟着翻:它记的同样是"A 侧/B 侧"。
-     * 不翻的话,"B 被别的对删了"在对调后会变成"A 被删了" —— 显示和判断全错位。
+     * invalidMask should also be translated: it also records "A side/B side".
+     * If you don't translate it, "B has been deleted by another pair" will become "A has been deleted" after swapping - the display and judgment are completely misaligned.
      */
     p->invalidMask = flipMaskSides(p->invalidMask);
 }
@@ -10357,39 +10223,39 @@ bool ImageDeduplicateWindow::removeSideOfPair(const std::shared_ptr<PairInfo> &p
                                              QVector<int> *changedRows)
 {
     /*
-     * 只移除某一侧,不做 remove A/B 那套"先把另一侧恢复回来"的语义。
-     * 调用方必须已持有 p->stateMutex。
+     * Only remove one side, without the "restore the other side first" semantics of remove A/B.
+     * The caller must already hold p->stateMutex.
      *
-     * 为什么不能用 applyActionToPair:它把 RemoveA 当成"改主意"——
-     * prevState 是 RemovedB 时会先把 B 恢复回来。筛选里锚点已经删掉了,
-     * 走那条路会把"要保留的那一侧"乱搬。
+     * Why can't we use applyActionToPair:? It treats RemoveA as "change of mind"——
+     * When prevState is RemovedB, B will be restored first. The anchor point has been deleted in the filter,
+     * Going that way would mess up the "side to keep".
      */
     if (!p) return false;
 
     /*
-     * 和 applyActionToPair 一样打"第几次动作"的时间戳。
+     * Just like applyActionToPair, print the timestamp of "how many times the action was taken".
      *
-     * 失效对上的删除(复合态)以前不打 seq,恒为 0 —— 在 importdedupe 的
-     * finalizePlan 按 maxSeq 裁决"同一文件被多对下过不同决定"时必输给任何
-     * 动作过的对,用户的最后一次删除会被当成"更早的意图"丢掉。
+     * The deletion (composite state) on the failed pair was not marked before seq, and is always 0 - in importdedupe
+     * finalizePlan Press maxSeq to rule that "the same file has been decided differently by multiple pairs" will lose to any
+     * If the action is correct, the user's last deletion will be discarded as an "earlier intention".
      */
     p->decisionSeq = ++m_decisionSeq;
 
     const int fileIdx = sideA ? p->idxA : p->idxB;
     if (fileIdx < 0 || fileIdx >= (int)m_files.size()) return false;
     if (m_files[fileIdx].currentPath.isEmpty()) return false;
-    if (m_files[fileIdx].inDuplicate) return true;   // 已经在 duplicate 里,视为完成
+    if (m_files[fileIdx].inDuplicate) return true;   // Already in duplicate, deemed completed
 
     if (!moveToDuplicate(fileIdx, p, /*optimistic=*/-1, /*rollback=*/-1))
         return false;
 
-    // 引用同一张图的其它对要跟着失效(和普通 remove 一致)
+    // Other pairs referencing the same picture will be invalidated accordingly (same as ordinary remove)
     markRelatedPairsValidState(m_files[fileIdx], p, false, changedRows);
 
     /*
-     * 状态推进交给 pairstate_math.h 的纯函数:
-     *   失效对 -> 保持 Invalid* + 记叠加位(否则点它跳不回肇事那一对);
-     *   有效对 -> 收敛成 RemovedA/B/Both。
+     * The state advancement is handed over to the pure function of pairstate_math.h:
+     * Failed pair -> Keep Invalid* + record the overlay bit (otherwise, clicking it will not jump back to the offending pair);
+     * Valid pairs -> converge to RemovedA/B/Both.
      */
     applyRemovalToState(p->state, p->removedMask, sideA);
     return true;
@@ -10406,9 +10272,9 @@ int ImageDeduplicateWindow::filterMemberPos(int pairIndex) const
 int ImageDeduplicateWindow::nextActionableMember(int fromPos, int step) const
 {
     /*
-     * 筛选里只有一件事可做:删掉"另一侧"。锚点钉在 A 位之后,那一侧就是 B。
-     * 所以"还能处理" == B 侧还在原处。已经删完的行跳过,不然用户会一直在
-     * 死行上来回点。
+     * There is only one thing to do in the filter: delete "other side". The anchor point is nailed after the A position, and that side is B.
+     * So "can handle" == B side is still in place. Lines that have been deleted are skipped, otherwise the user will always
+     * Go back and forth on the dead line.
      */
     if (step == 0) return -1;
     for (int i = fromPos + step; i >= 0 && i < (int)m_filter.members.size(); i += step) {
@@ -10433,11 +10299,11 @@ int ImageDeduplicateWindow::nextActionableMember(int fromPos, int step) const
 void ImageDeduplicateWindow::startFilterFromCurrentPair(FilterEntryMode mode)
 {
     /*
-     * Shift+A / Shift+S / Shift+D 的入口:以当前显示的这一对为锚点进筛选。
+     * Entrance to Shift+A / Shift+S / Shift+D: Use the currently displayed pair as the anchor point to filter.
      *
-     * **故意不看列表的多选**:筛选的锚点是一张图(filter both 是两张),整个列表
-     * 会被重组成"包含这张图的配对";多选在这里没有意义,而且和 remove A/B/both
-     * 的"对选中的每一对都做一次"是相反的语义。所以锚点永远是 m_currentIndex。
+     * **Deliberately not looking at the multiple selections in the list**: The anchor point for filtering is one picture (filter both is two pictures), and the entire list
+     * will be reorganized into "pairs containing this image"; multiple selections have no meaning here, and are the same as remove A/B/both
+     * The "do it once for each selected pair" is the opposite semantics. So the anchor point is always m_currentIndex.
      */
     int current = -1;
     {
@@ -10445,47 +10311,47 @@ void ImageDeduplicateWindow::startFilterFromCurrentPair(FilterEntryMode mode)
         current = m_currentIndex;
     }
     if (current < 0 || current >= (int)m_pairs.size()) {
-        createFloatingLabel(this, QStringLiteral("当前没有可筛选的图片对"));
+        createFloatingLabel(this, QStringLiteral("There are currently no image pairs to filter"));
         return;
     }
 
     /*
-     * 显示图还没上屏时不能筛:屏幕上贴着的还是上一对的图,用户以为在筛眼前这张,
-     * 实际锚点却是还没显示出来的那一对。(remove A/B 的同一道闸在
-     * applyActionToCurrentPair / dispatchPairAction 里,这里必须自己挡。)
+     * Screening cannot be done when the displayed image is not on the screen: the previous pair of images are still posted on the screen, and the user thinks that the image in front of them is being screened.
+     * The actual anchor point is the pair that has not yet been displayed. (The same gate of remove A/B is in
+     * In applyActionToCurrentPair / dispatchPairAction, you must block it yourself. )
      */
     if (m_pairActionButtonsLocked) {
-        createFloatingLabel(this, QStringLiteral("图片还没上屏,等这一对显示出来再筛选"));
+        createFloatingLabel(this, QStringLiteral("The picture is not on the screen yet, wait until this pair is displayed and then filter"));
         return;
     }
 
-    /* 已经在筛选里 / 目录方向未定 / Deferred 模式:startSimilarityFilter 自己会拦并给提示 */
+    /* Already in the filter / directory direction undecided / Deferred mode: startSimilarityFilter will block it and give prompts */
     startSimilarityFilter(current, mode);
 }
 
 bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMode mode)
 {
     if (m_filter.active) {
-        createFloatingLabel(this, QStringLiteral("已经在筛选中,不能嵌套"));
-        logLine(QStringLiteral("[%1] 忽略筛选请求:已经在筛选状态").arg(nowStr()));
+        createFloatingLabel(this, QStringLiteral("Already being filtered and cannot be nested"));
+        logLine(QStringLiteral("[%1] Ignore filtering request: Already in filtering state").arg(nowStr()));
         return false;
     }
-    if (blockedByFolderDecision(QStringLiteral("筛选相似图片")))
+    if (blockedByFolderDecision(QStringLiteral("Filter similar images")))
         return false;
 
     /*
-     * Deferred(导入整理 / remove cover)不支持筛选。
+     * Deferred (import sorting / remove cover) does not support filtering.
      *
-     * 那两个模式的文件操作要等关窗后由会话统一生成计划,而计划是**按 pair 状态**
-     * 推出来的(pathA 保留/搬进 B 树、pathB 进回收站…)。筛选里会出现
-     * "失效 + 已移除"的叠加态:它的"已移除"只记在 removedMask 里,
-     * 计划生成器只认 RemovedA/B/Both,那个删除会被静默丢掉;
-     * 硬翻译成 RemovedB 又会让计划去搬一张已经被别的对处理掉的图。
-     * 与其给一个会说谎的结果,不如在这里挡住。
+     * The file operations in those two modes must wait until the window is closed and the session will generate a unified plan, and the plan is **according to pair status**
+     * Pushed out (pathA is retained/moved into the B tree, pathB into the recycle bin...). It will appear in the filter
+     * The superposition state of "invalid + removed": its "removed" is only recorded in removedMask,
+     * The plan generator only recognizes RemovedA/B/Both, and the deletion will be silently discarded;
+     * Hard translation into RemovedB will cause the plan to move a picture that has been processed by another pair.
+     * Instead of giving a lying result, it's better to block it here.
      */
     if (m_fileOpMode == FileOpMode::Deferred) {
-        createFloatingLabel(this, QStringLiteral("当前模式(导入整理/移除封面)不支持筛选"));
-        logLine(QStringLiteral("[%1] 拒绝筛选:Deferred 模式的文件操作由关窗后的计划统一执行")
+        createFloatingLabel(this, QStringLiteral("The current mode (import sorting/remove cover) does not support filtering"));
+        logLine(QStringLiteral("[%1] Refusal to filter: File operations in Deferred mode are uniformly executed by the plan after closing the window")
                     .arg(nowStr()), true);
         return false;
     }
@@ -10509,7 +10375,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
         || anchorB < 0 || anchorB >= (int)m_files.size())
         return false;
 
-    /* 进入筛选时选的动作 = 原对要立刻执行的动作 */
+    /* The action selected when entering the filter = the original action to be executed immediately */
     QVector<int> anchors;
     ActionRecord::Type originType = ActionRecord::RemoveBoth;
     switch (mode) {
@@ -10525,42 +10391,42 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
     };
 
     /*
-     * ---- 1) 立刻把动作落到原对 ----
+     * ---- 1) Immediately move the action to the original pair ----
      *
-     * 这是这次改动的核心:原对不再"挂着 Pending 等退出筛选时再删"。
-     * 用户选 remove both 的 filter,就先把这一对设成 removed both;
-     * 后面想改主意,退出筛选后在原对上按 a/d 就是普通的"改主意"语义
-     * (applyActionToPair 的 RemoveA 会把之前删过的 B 恢复回来)。
+     * This is the core of this change: the original pair is no longer "hanging Pending and then deleting it when exiting the filter".
+     * If the user selects remove both and filter, first set this pair to removed both;
+     * If you want to change your mind later, exit the filter and press a/d on the original pair. This is the ordinary "change your mind" semantics.
+     * (RemoveA of applyActionToPair will restore the previously deleted B).
      *
-     * 锚点一被移走,所有"含这张图"的兄弟对立刻变成 Invalid A/B —— 那正是
-     * 要收拾的那批,它们的另一侧还活着。
+     * As soon as the anchor point is removed, all sibling pairs "containing this picture" immediately become Invalid A/B - that is
+     * The batch to be cleaned up is still alive on the other side.
      */
     {
         std::lock_guard<std::mutex> lkState(origin->stateMutex);
         applyActionToPair(origin, originType);
     }
     dedupenv::playSound(DedupSound::SingleAction);
-    logLine(QStringLiteral("[%1] 进入筛选: 原对 pair %2 先执行 %3(%4 ↔ %5)")
+    logLine(QStringLiteral("[%1] Enter the filter: original pair pair %2 first execute %3(%4 ↔ %5)")
                 .arg(nowStr()).arg(pairIndex)
                 .arg(actionName(originType), fileNameOf(anchorA), fileNameOf(anchorB)), true);
 
     /*
-     * ---- 2) 收集成员 ----
+     * ---- 2) Collect members ----
      *
-     * "成员" = 除原对以外、含任一锚点、且**另一侧还活着**的对。
-     * 原对不再进列表:它已经按用户的选择处理完了,留一行在列表里只是噪音
-     * (以前它还只读,用户报的"一直留一个 pending 动不了"就是它)。
+     * "Member" = a pair that contains any anchor point other than the original pair and the other side is still alive.
+     * The original pair is no longer in the list: it has been processed according to the user's choice, leaving a row in the list is just noise
+     * (In the past, it was only read-only, and the user reported "there is always one pending and cannot be moved", which is it).
      */
     std::vector<FilterMember> members;
-    int rejectedNoOther = 0;      // 含锚点但另一侧已经没了
+    int rejectedNoOther = 0;      // The anchor point is included but the other side is gone
     for (int i = 0; i < (int)m_pairs.size(); ++i) {
         if (i == pairIndex) continue;
         const std::shared_ptr<PairInfo> &p = m_pairs[i];
         if (!p) continue;
 
         /*
-         * idxA/idxB 和"另一侧还在不在"必须在同一把锁里看:
-         * swapPairSides 会就地翻 A/B,分两次读可能把"锚点"和"另一侧"认错边。
+         * idxA/idxB and "Is the other side still there" must be viewed in the same lock:
+         * swapPairSides will translate A/B on the spot. If you read it twice, you may misidentify the "anchor point" and "other side".
          */
         int anchorForThis = -1;
         bool usable = false;
@@ -10571,7 +10437,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
             }
             usable = (anchorForThis >= 0) && filterMemberUsable(p, anchorForThis);
         }
-        if (anchorForThis < 0) continue;      // 不含锚点
+        if (anchorForThis < 0) continue;      // No anchor points
         if (!usable) {
             ++rejectedNoOther;
             continue;
@@ -10584,11 +10450,11 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
     }
 
     /*
-     * ---- 3) 没有别的成员:不进筛选界面 ----
+     * ---- 3) No other members: do not enter the screening interface ----
      *
-     * 这一对就是整个"族"(其它含锚点的对都已经没有可删的另一侧了),
-     * 进一个只有一个可处理项的筛选界面毫无意义。直接按用户选的动作处理原对,
-     * 提示一句,然后往前走。
+     * This pair is the entire "family" (other pairs containing anchor points have no other side to delete),
+     * There is no point in entering a filtering interface that only has one item to process. Process the original pair directly according to the action selected by the user,
+     * Just a reminder and move forward.
      */
     if (members.empty()) {
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
@@ -10599,17 +10465,17 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
         else
             showNoMorePairs();
 
-        logLine(QStringLiteral("[%1] 筛选未进入: 没有其它相似配对(%2 对含锚点但另一侧已删),"
-                               "已直接对 pair %3 执行 %4")
+        logLine(QStringLiteral("[%1] The filter did not enter: there are no other similar pairs (the %2 pair contains anchor points but the other side has been deleted),"
+                               "%4 has been executed directly on pair %3")
                     .arg(nowStr()).arg(rejectedNoOther).arg(pairIndex)
                     .arg(actionName(originType)), true);
         createFloatingLabel(this,
-                            QStringLiteral("没有其它相似配对:已直接执行 %1,跳到下一对")
+                            QStringLiteral("No other similar pairing: %1 has been executed directly, skip to the next pair")
                                 .arg(actionName(originType)));
         return false;
     }
 
-    /* ---- 4) 建立会话 ---- */
+    /* ---- 4) Establish session ---- */
     m_filter = PairFilterSession();
     m_filter.active = true;
     m_filter.mode = mode;
@@ -10619,8 +10485,8 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
     m_filter.members = members;
 
     /*
-     * 把锚点钉到 A 位。原来在 B 位的就地交换,并记下来 ——
-     * 退出时要换回去,否则列表里这一对的左右会莫名其妙反过来。
+     * Pin the anchor point to position A. Original in-place swap at B bit, and noted it down -
+     * You have to change back when exiting, otherwise the left and right sides of the pair in the list will be inexplicably reversed.
      */
     for (FilterMember &m : m_filter.members) {
         const std::shared_ptr<PairInfo> &p = m_pairs[m.pairIndex];
@@ -10639,32 +10505,32 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
     if (anchors.size() > 1)
         anchorName = QStringLiteral("%1 + %2").arg(anchorName, fileNameOf(anchors[1]));
 
-    logLine(QStringLiteral("[%1] 进入筛选: 锚点 %2(%3), %4 个待收拾的相似版本")
+    logLine(QStringLiteral("[%1] Enter filter: anchor %2(%3), %4 similar versions to be sorted")
                 .arg(nowStr()).arg(anchorName, actionName(originType))
                 .arg(m_filter.members.size()), true);
-    createFloatingLabel(this, QStringLiteral("已筛选 %1 对(锚点已执行 %2):一路 remove B,finished 退出")
+    createFloatingLabel(this, QStringLiteral("Filtered %1 pair (anchor point has been executed %2): all the way remove B, finished exit")
                                   .arg(m_filter.members.size()).arg(actionName(originType)));
 
     /*
-     * ===== 显示切换必须等原对的磁盘操作落地 =====
+     * ===== Display switching must wait for the disk operation of the original pair to be completed =====
      *
-     * 成员每一行都含锚点,而锚点刚刚被移走:FileEntry 已经被乐观改成
-     * <原目录>/duplicate/xxx,但真正 rename 还在文件操作线程的队列里。
-     * 如果这一刻就切过去解码,后台读到的是一个还不存在的路径 —— 失败一次就会
-     * 给这一对打上"图片无法显示"的标记,用户看到的是一张空白图,而文件其实好好的。
+     * Each row of members contains an anchor point, and the anchor point has just been removed: FileEntry has been optimistically changed to
+     * <Original directory>/duplicate/xxx, but the real rename is still in the queue of the file operation thread.
+     * If you switch to decoding at this moment, what you read in the background is a path that does not exist yet - if you fail once, you will
+     * Mark this pair as "Picture cannot be displayed". What the user sees is a blank picture, but the file is actually fine.
      *
-     * holdAdvanceUntilFileOpsSettle 是现成的"等落盘再前进"机制:落地后
-     * handleFileOpResult -> advanceToNextPendingIfOn 会调用 findNextPending,
-     * 在筛选态下正好落到第一个还能处理的成员上。没有人排队(锚点本来就在
-     * duplicate 里)时它返回 false,那就立刻切 —— 那条路上路径一直有效。
+     * holdAdvanceUntilFileOpsSettle is a ready-made "wait for the disk to be placed before moving forward" mechanism: after landing
+     * handleFileOpResult -> advanceToNextPendingIfOn will call findNextPending,
+     * In the screening state, it happens to fall on the first member that can be processed. No one queued (the anchor point was already there
+     * duplicate), it returns false, then switch immediately - the path on that road is always valid.
      */
     if (holdAdvanceUntilFileOpsSettle(origin)) {
-        logLine(QStringLiteral("[%1] 筛选: 原对的移动已入队,等落盘后再切到第一个成员")
+        logLine(QStringLiteral("[%1] Filter: The original pair of moves has been added to the team, wait until the order is placed and then switch to the first member")
                     .arg(nowStr()));
         return true;
     }
 
-    /* 光标:第一个还能处理(另一侧还在)的成员 */
+    /* Cursor: the first member that can still be processed (still on the other side) */
     int startPos = nextActionableMember(-1, +1);
     if (startPos < 0) startPos = 0;
 
@@ -10685,16 +10551,16 @@ bool ImageDeduplicateWindow::filterRemoveOtherSide(int pos, bool navigate)
 
     bool ok = false;
     {
-        // 钉住之后"另一侧"必然在 B 位
+        // After pinning, the "other side" must be at the B position
         std::lock_guard<std::mutex> lkState(p->stateMutex);
 
         const int idxB = p->idxB;
         if (idxB < 0 || idxB >= (int)m_files.size()
             || m_files[idxB].inDuplicate || m_files[idxB].currentPath.isEmpty()) {
             /*
-             * 另一侧已经不在:这一行没有可删的东西(常见于 remove both 筛选里
-             * a-c / b-c 同时在场,删掉 c 之后另一行也跟着没了那一侧)。
-             * 明确说一句,不要静默地当成"已经删完"然后往前跳。
+             * The other side is no longer there: there is nothing to delete in this line (common in remove both filter
+             * a-c / b-c are present at the same time. After deleting c, the other line will also disappear on that side).
+             * Let me be clear, don't just silently assume "it's been deleted" and jump forward.
              */
             ok = false;
         } else {
@@ -10702,15 +10568,15 @@ bool ImageDeduplicateWindow::filterRemoveOtherSide(int pos, bool navigate)
         }
     }
     if (!ok) {
-        createFloatingLabel(this, QStringLiteral("这一对的另一侧已经不在了(没有可删的相似图)"));
-        logLine(QStringLiteral("[%1] 筛选: pair %2 的另一侧已不在,跳过")
+        createFloatingLabel(this, QStringLiteral("The other side of the pair is no longer there (no similar pictures to delete)"));
+        logLine(QStringLiteral("[%1] Filter: pair The other side of %2 is no longer there, skip")
                     .arg(nowStr()).arg(pairIndex));
         return false;
     }
-    // 筛选里的单对处理:和普通列表的 pop 一致(用户听得出"这一下生效了")
+    // Single pair processing in filtering: consistent with pop in the ordinary list (users can hear "this takes effect")
     dedupenv::playSound(DedupSound::SingleAction);
 
-    // 成员数量小,直接重建子集列表:兄弟行被牵连成 Invalid 也能一次刷到位
+    // The number of members is small, and the subset list can be directly reconstructed: if the brother row is implicated as Invalid, it can be refreshed in one go.
     refreshFilterList();
 
     if (navigate) {
@@ -10719,25 +10585,25 @@ bool ImageDeduplicateWindow::filterRemoveOtherSide(int pos, bool navigate)
             displayPairByIndex(m_filter.members[next].pairIndex, m_dataEpoch);
             updateFilterUi();
         } else {
-            // 注意:这里**不**自动退出(用户要求),只是提示
-            createFloatingLabel(this, QStringLiteral("筛选里没有剩下的可处理项了,点 finished 退出"));
+            // Note: There is no automatic exit here (user request), just a prompt
+            createFloatingLabel(this, QStringLiteral("There are no processing items left in the filter. Click finished to exit."));
         }
     }
 
-    logLine(QStringLiteral("[%1] 筛选: pair %2 移除另一侧").arg(nowStr()).arg(pairIndex));
+    logLine(QStringLiteral("[%1] Filter: pair %2 Remove the other side").arg(nowStr()).arg(pairIndex));
     return true;
 }
 
 bool ImageDeduplicateWindow::markPairSkippedUndoingOwnRemoval(const std::shared_ptr<PairInfo> &p)
 {
     /*
-     * "jump 这一对" = 这一对我不要删任何东西。
+     * "jump this pair" = I don't want to delete anything from this pair.
      *
-     * 所以先把【本对】删过的那一侧从 duplicate 搬回来(不影响锚点:锚点是别的对
-     * 删的,记在 invalidMask 里,恢复只认 ownRemovalBits),再把状态标成 Skipped。
+     * So first move the deleted side of [this pair] back from duplicate (it does not affect the anchor point: the anchor point is another pair
+     * If deleted, record it in invalidMask. When restoring, only recognize ownRemovalBits), and then mark the status as Skipped.
      *
-     * 以前筛选里的 Key_Skip 只处理 Pending:一个已经 remove B 的对按空格毫无反应,
-     * 必须先"恢复为 Pending"再按一次 —— 用户明确报的就是这条。
+     * Key_Skip in the previous filter only processed Pending: and remove B had no response to pressing the space.
+     * You must first "Restore to Pending" and click again - this is what the user clearly reported.
      */
     if (!p) return false;
 
@@ -10759,10 +10625,10 @@ bool ImageDeduplicateWindow::markPairSkippedUndoingOwnRemoval(const std::shared_
     }
 
     /*
-     * removedMask 清零:本对已经没有"删过谁"这件事了。
-     * state 固定成 Skipped —— 即便 invalidMask 里还有一侧是别的对删的,
-     * 那件事由 invalidMask 表达(列表显示成 "Skipped + InvalidA/B"),
-     * 不需要(也不应该)把它翻译成 Invalid*:用户的意思是"跳过这一对"。
+     * removedMask Clear: This pair no longer deletes anyone.
+     * state is fixed to Skipped - even if there is another side deleted in invalidMask,
+     * That thing is expressed by invalidMask (listed as "Skipped + InvalidA/B"),
+     * There is no need (and should not) be translated into Invalid*: the user means "skip this pair".
      */
     p->removedMask = 0;
     p->state = PairState::Skipped;
@@ -10782,8 +10648,8 @@ bool ImageDeduplicateWindow::filterSkipMember(int pos, bool navigate)
     if (!p) return false;
 
     if (!markPairSkippedUndoingOwnRemoval(p)) {
-        createFloatingLabel(this, QStringLiteral("跳过失败(看日志)"));
-        logLine(QStringLiteral("[%1] 筛选: pair %2 跳过失败").arg(nowStr()).arg(pairIndex), true, 3);
+        createFloatingLabel(this, QStringLiteral("Skip failure (see log)"));
+        logLine(QStringLiteral("[%1] Filter: pair %2 Skip failed").arg(nowStr()).arg(pairIndex), true, 3);
         return false;
     }
     dedupenv::playSound(DedupSound::SingleAction);
@@ -10796,11 +10662,11 @@ bool ImageDeduplicateWindow::filterSkipMember(int pos, bool navigate)
             displayPairByIndex(m_filter.members[next].pairIndex, m_dataEpoch);
             updateFilterUi();
         } else {
-            createFloatingLabel(this, QStringLiteral("筛选里没有剩下的可处理项了,点 finished 退出"));
+            createFloatingLabel(this, QStringLiteral("There are no processing items left in the filter. Click finished to exit."));
         }
     }
 
-    logLine(QStringLiteral("[%1] 筛选: pair %2 跳过(已撤销本对删过的那一侧)")
+    logLine(QStringLiteral("[%1] Filter: pair %2 Skip (the deleted side of this pair has been cancelled)")
                 .arg(nowStr()).arg(pairIndex));
     return true;
 }
@@ -10811,13 +10677,13 @@ void ImageDeduplicateWindow::filterApplyAction(ActionRecord::Type type)
 
     const int current = m_currentIndex;
     if (filterMemberPos(current) < 0) {
-        createFloatingLabel(this, QStringLiteral("当前这一对不在筛选集合里"));
+        createFloatingLabel(this, QStringLiteral("The current pair is not in the filtered set"));
         return;
     }
     /*
-     * 统一下沉到"只对某一行"的实现:按钮/快捷键和右键走同一套语义,
-     * 免得两条路对"remove both 在筛选里是什么意思"给出不同答案。
-     * navigate=true:处理完自动前进到下一个还能处理的行。
+     * Unified sinking to the implementation of "only for a certain row": buttons/shortcut keys and right keys use the same set of semantics.
+     * In order to prevent the two roads from giving different answers to "What does remove both mean in the screening".
+     * navigate=true: automatically advances to the next line that can be processed after processing.
      */
     filterPairAction(current, type);
 }
@@ -10825,20 +10691,20 @@ void ImageDeduplicateWindow::filterApplyAction(ActionRecord::Type type)
 void ImageDeduplicateWindow::filterPairAction(int pairIndex, ActionRecord::Type type)
 {
     if (!m_filter.active) return;
-    if (blockedByFolderDecision(QStringLiteral("筛选动作"))) return;
+    if (blockedByFolderDecision(QStringLiteral("filter action"))) return;
 
     const int pos = filterMemberPos(pairIndex);
     if (pos < 0) {
-        createFloatingLabel(this, QStringLiteral("这一对不在筛选集合里"));
+        createFloatingLabel(this, QStringLiteral("This pair is not in the filtered set"));
         return;
     }
 
     const bool navigate = (pairIndex == m_currentIndex);
 
     /*
-     * RemoveB / RemoveBoth 在筛选里是同一件事:锚点在进入筛选时已经删掉了,
-     * 这一行唯一还能删的就是"另一侧"(钉住后在 B 位)。
-     * 菜单里两个项都留着(和普通列表一致),但语义不再分叉。
+     * RemoveB / RemoveBoth is the same thing in the filter: the anchor point has been deleted when entering the filter,
+     * The only thing that can be deleted in this line is the "other side" (pinned at position B).
+     * Both items in the menu remain (the same as a normal list), but the semantics are no longer bifurcated.
      */
     if (type == ActionRecord::RemoveB || type == ActionRecord::RemoveBoth) {
         filterRemoveOtherSide(pos, navigate);
@@ -10850,17 +10716,17 @@ void ImageDeduplicateWindow::filterPairAction(int pairIndex, ActionRecord::Type 
     }
     if (type == ActionRecord::RemoveA) {
         /*
-         * Remove A 在筛选里等于"删锚点":它已经在进入时按用户的选择处理过了。
-         * 要改主意(比如从 remove both 改成 remove A),finished 退出后在原对上
-         * 按 d 就行 —— applyActionToPair 的 RemoveA 会自动把 B 恢复回来。
+         * Remove A is equivalent to "delete anchor point" in filtering: it has been processed according to the user's choice when entering.
+         * To change your mind (for example, change from remove both to remove A), finished will be on the original pair after exiting
+         * Just press d - RemoveA of applyActionToPair will automatically restore B.
          */
-        createFloatingLabel(this, QStringLiteral("锚点已按进入时的选择处理;要改主意请 finished 退出后在原对上改"));
+        createFloatingLabel(this, QStringLiteral("The anchor point has been processed according to the selection when entering; if you want to change your mind, please finished and change the original pair after exiting."));
         return;
     }
     if (type != ActionRecord::None)
         return;
 
-    /* ---- 恢复为 Pending ---- */
+    /* ----Restore to Pending ---- */
     std::shared_ptr<PairInfo> p;
     {
         if (pairIndex < 0 || pairIndex >= (int)m_pairs.size()) return;
@@ -10868,16 +10734,16 @@ void ImageDeduplicateWindow::filterPairAction(int pairIndex, ActionRecord::Type 
     }
     if (!p) return;
 
-    /* restorePairToPending 内部自己拿 stateMutex,这里不能先锁住 */
+    /* restorePairToPending Take stateMutex internally. You cannot lock it here first. */
     if (!restorePairToPending(p)) {
-        createFloatingLabel(this, QStringLiteral("恢复失败:这一对的图是被别的对移走的,"
-                                                "请到肇事的那一对上修改"));
+        createFloatingLabel(this, QStringLiteral("Recovery failed: The picture of this pair was moved by another pair."
+                                                "Please go to the pair that caused the accident and make corrections."));
         return;
     }
 
     /*
-     * 恢复之后这一行可能重新变成"可处理"(另一侧回来了),
-     * 也可能因为锚点已删而不再属于筛选集合 —— 整表重建最省事。
+     * After recovery this line may become "processable" again (the other side comes back),
+     * It may also be because the anchor point has been deleted and no longer belongs to the filtered collection - it is easiest to rebuild the entire table.
      */
     refreshFilterList();
     updateFilterUi();
@@ -10887,28 +10753,28 @@ void ImageDeduplicateWindow::filterPairAction(int pairIndex, ActionRecord::Type 
         if (next >= 0)
             displayPairByIndex(m_filter.members[next].pairIndex, m_dataEpoch);
     }
-    logLine(QStringLiteral("[%1] 筛选: pair %2 恢复为 Pending").arg(nowStr()).arg(pairIndex));
+    logLine(QStringLiteral("[%1] Filter: pair %2 Revert to Pending").arg(nowStr()).arg(pairIndex));
 }
 
 /*
- * 筛选状态下的批量动作(Ctrl+A 全选 -> a/s/空格,或框选多行 -> 右键)。
+ * Batch actions in filtering state (Ctrl+A select all -> a/s/ space, or box select multiple lines -> right click).
  *
- * 和单行路径同一套规则,只是:
- *   · 不在筛选集合里的目标直接跳过(批量选择可能跨到集合之外);
- *   · 失败时不出浮动提示(几十行同时弹会糊住屏幕),只累计数量写日志;
- *   · 列表只在最后重建一次 —— refreshFilterList 是整表重建,
- *     逐行调用于 35000 对的会话就是几十次 O(N)。
+ * The same set of rules as single-line paths, except:
+ * · Targets that are not in the filtered set are skipped directly (batch selection may span outside the set);
+ * · There will be no floating prompt in case of failure (dozens of lines played at the same time will obscure the screen), and only the cumulative number will be written in the log;
+ * · The list is only reconstructed once at the end - refreshFilterList is the entire table reconstruction,
+ * Calling the session line by line for 35,000 pairs is dozens of O(N).
  */
 void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
                                               ActionRecord::Type type)
 {
     if (!m_filter.active) return;
-    if (blockedByFolderDecision(QStringLiteral("筛选批量操作"))) return;
+    if (blockedByFolderDecision(QStringLiteral("Filter batch operations"))) return;
 
     if (type != ActionRecord::None && type != ActionRecord::RemoveB
         && type != ActionRecord::RemoveBoth && type != ActionRecord::Skip) {
-        createFloatingLabel(this, QStringLiteral("筛选里只能移除\"另一侧\"、跳过,或恢复为 Pending"));
-        logLine(QStringLiteral("[%1] 筛选批量:忽略不支持的动作 %2")
+        createFloatingLabel(this, QStringLiteral("In the filter, only the paired side of a removed row can be removed, skipped, or restored to Pending."));
+        logLine(QStringLiteral("[%1] Filter batch: ignore unsupported actions %2")
                     .arg(nowStr()).arg(int(type)), true);
         return;
     }
@@ -10918,11 +10784,11 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
     ordered.erase(std::unique(ordered.begin(), ordered.end()), ordered.end());
 
     /*
-     * 批量路径不像 applyActionToCurrentPair 那样自带锁:这里按标准锁序
-     * (m_mutex 共享 -> currentIndexMutex)自己拿,并在整段里登记 MMutexScope。
-     * 不拿锁的话,restorePairToPending / markRelatedPairsValidState 会一边遍历
-     * m_pairs 一边被后台线程改(注释里所有"应外部加锁"都是这个意思)。
-     * 末尾的 displayPairByIndex 依赖 MMutexScope 才不会重复加共享锁。
+     * The batch path does not have its own lock like applyActionToCurrentPair: here the standard lock order is followed
+     * (m_mutex shared -> currentIndexMutex) Get it yourself and register MMutexScope in the entire section.
+     * If the lock is not taken, restorePairToPending / markRelatedPairsValidState will traverse while
+     * m_pairs was modified by a background thread (all "should be externally locked" in the comments mean this).
+     * The displayPairByIndex at the end relies on MMutexScope so that shared locks are not added repeatedly.
      */
     std::shared_lock<std::shared_mutex> lk(m_mutex);
     MMutexScope mScope(g_iwdMMutexDepth);
@@ -10932,15 +10798,15 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
     int skipped = 0;
     for (int pairIndex : std::as_const(ordered)) {
         if (pairIndex < 0 || pairIndex >= (int)m_pairs.size()) { ++skipped; continue; }
-        if (filterMemberPos(pairIndex) < 0) { ++skipped; continue; }   // 不在筛选集合里
+        if (filterMemberPos(pairIndex) < 0) { ++skipped; continue; }   // Not in the filtered set
 
         std::shared_ptr<PairInfo> p = m_pairs[pairIndex];
         if (!p) { ++skipped; continue; }
 
         if (type == ActionRecord::None) {
             /*
-             * 恢复不再一律拒绝失效对:restorePairToPending 现在只撤销【本对】删过的图,
-             * 本对一只都没删(纯失效)时它自己会返回 false —— 交给它判断即可。
+             * Recovery no longer always rejects invalid pairs: restorePairToPending Now only the deleted pictures of [this pair] will be undoed.
+             * When none of the pairs are deleted (pure failure), it will return false - just leave it to it to judge.
              */
             if (restorePairToPending(p)) ++applied;
             else                         ++skipped;
@@ -10949,23 +10815,23 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
 
         if (type == ActionRecord::Skip) {
             /*
-             * 跳过:撤销本对删过的那一侧 + 标 Skipped。
-             * 以前这里直接拒绝 Skip(理由是"和筛选语义重叠"),于是用户想
-             * "把这个删过的对改成 jumped"只能先逐个恢复 Pending —— 已修。
+             * Skip: Undo the deleted side + mark Skipped.
+             * In the past, Skip was directly rejected here (the reason was "overlapping with filtering semantics"), so the user wanted to
+             * "Change this deleted pair to jumped" can only restore Pending one by one first - has been repaired.
              */
             if (markPairSkippedUndoingOwnRemoval(p)) ++applied;
             else                                     ++skipped;
             continue;
         }
 
-        /* RemoveB / RemoveBoth:删掉"另一侧"(钉住之后必在 B 位) */
+        /* RemoveB / RemoveBoth: delete the "other side" (it must be in the B position after pinning) */
         bool ok = false;
         {
             std::lock_guard<std::mutex> lkState(p->stateMutex);
             const int idxB = p->idxB;
             if (idxB < 0 || idxB >= (int)m_files.size()
                 || m_files[idxB].inDuplicate || m_files[idxB].currentPath.isEmpty()) {
-                ok = false;                        // 另一侧已经没了
+                ok = false;                        // The other side is gone
             } else {
                 ok = removeSideOfPair(p, /*sideA=*/false);
             }
@@ -10980,12 +10846,12 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
     refreshFilterList();
     updateFilterUi();
 
-    logLine(QStringLiteral("[%1] 筛选批量(%2):处理 %3 / %4(跳过 %5)")
+    logLine(QStringLiteral("[%1] Filter batch (%2): Process %3 / %4 (skip %5)")
                 .arg(nowStr(), actionName(type)).arg(applied).arg(ordered.size()).arg(skipped), true);
 
     /*
-     * 当前显示的那一对如果已经不在了/不可处理,走到下一个可处理项;
-     * 没有就原地不动(筛选不自动退出,和 nextActionableMember 的口径一致)。
+     * If the currently displayed pair is no longer available/cannot be processed, go to the next processable item;
+     * If not, just stay put (the filtering will not exit automatically, consistent with the caliber of nextActionableMember).
      */
     const int pos = filterMemberPos(m_currentIndex);
     if (pos < 0) {
@@ -10995,7 +10861,7 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
             updateFilterUi();
         }
     } else if (nextActionableMember(pos - 1, +1) != pos) {
-        /* 当前行自己已经不可处理了:别把一对"没东西可删"的图留在屏幕上 */
+        /* The current line can no longer be processed by itself: don’t leave a pair of “nothing to delete” images on the screen */
         const int next = nextActionableMember(pos, +1);
         if (next >= 0) {
             displayPairByIndex(m_filter.members[next].pairIndex, m_dataEpoch);
@@ -11012,7 +10878,7 @@ void ImageDeduplicateWindow::refreshFilterList()
 
 void ImageDeduplicateWindow::updateFilterUi()
 {
-    // 列表右键菜单要靠它决定"放哪些项"(筛选状态下只留 remove B/both)
+    // The right-click menu of the list depends on it to decide "which items to put" (only remove B/both is left in the filtered state)
     if (m_pairList) {
         m_pairList->setFilterMode(m_filter.active);
         m_pairList->setFilterAvailable(m_fileOpMode != FileOpMode::Deferred);
@@ -11030,8 +10896,8 @@ void ImageDeduplicateWindow::updateFilterUi()
     ui.btn_rm_a->setText(QStringLiteral("finished"));
 
     /*
-     * 标题:筛选模式必须一眼可见,否则用户会以为整个列表就剩这么几对。
-     * 剩余数量按"B 侧还在"算,和 nextActionableMember 的口径一致。
+     * Title: The filter pattern must be visible at a glance, otherwise the user will think that there are only a few pairs left in the entire list.
+     * The remaining quantity is calculated as "B side is still there", which is consistent with the caliber of nextActionableMember.
      */
     int left = 0;
     for (const FilterMember &m : m_filter.members) {
@@ -11073,8 +10939,8 @@ void ImageDeduplicateWindow::finishSimilarityFilter()
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
 
     /*
-     * 文件动作在进入筛选那一刻就做完了(原对按用户选的动作处理,成员按需删另一侧)。
-     * 退出时只剩记账:把 A/B 换回去、复位会话、回到原对或下一个待处理对。
+     * The file action is completed the moment it enters the filter (the original pair is processed according to the action selected by the user, and the member deletes the other side as needed).
+     * When exiting, only accounting is left: change A/B back, reset the session, return to the original pair or the next pending pair.
      */
     int leftToDo = 0;
     for (const FilterMember &m : m_filter.members) {
@@ -11092,22 +10958,22 @@ void ImageDeduplicateWindow::finishSimilarityFilter()
         }
     }
 
-    /* ---- 1) A/B 换回去 ---- */
+    /* ---- 1) A/B Exchange back ---- */
     for (auto it = m_filter.members.rbegin(); it != m_filter.members.rend(); ++it) {
         if (!it->swapped) continue;
         if (it->pairIndex < 0 || it->pairIndex >= (int)m_pairs.size()) continue;
         const std::shared_ptr<PairInfo> &p = m_pairs[it->pairIndex];
         if (!p) continue;
         std::lock_guard<std::mutex> lkState(p->stateMutex);
-        /* 只有锚点确实还在 A 位时才换回来(否则说明这一对已经被别的路径动过) */
+        /* Only change it back when the anchor point is indeed still at the A position (otherwise it means that this pair has been moved by other paths) */
         if (p->idxA != it->anchorFile) continue;
         swapPairSides(p);
     }
 
-    /* ---- 2) 复位会话 ---- */
+    /* ---- 2) Reset session ---- */
     const int originIndex = m_filter.originPairIndex;
     const std::shared_ptr<PairInfo> originPair = m_filter.originPair;
-    /* 记下进来的方式,退出日志里写清楚这一轮是"哪种筛选"(排查时很重要) */
+    /* Write down the way you came in, and write clearly in the exit log "what kind of screening" this round is (very important during troubleshooting) */
     const ActionRecord::Type originType =
         (m_filter.mode == FilterFromA) ? ActionRecord::RemoveA
         : (m_filter.mode == FilterFromB ? ActionRecord::RemoveB
@@ -11117,7 +10983,7 @@ void ImageDeduplicateWindow::finishSimilarityFilter()
     updateFilterUi();
     rebuildPairList();
 
-    /* ---- 3) 落点:原对(可能被改回 Pending)或它之后的下一个 Pending ---- */
+    /* ---- 3) Drop point: original pair (may be changed back to Pending) or the next Pending after it ---- */
     int target = -1;
     if (originIndex >= 0 && originIndex < (int)m_pairs.size()
         && m_pairs[originIndex] == originPair) {
@@ -11139,14 +11005,14 @@ void ImageDeduplicateWindow::finishSimilarityFilter()
     else
         showNoMorePairs();
 
-    logLine(QStringLiteral("[%1] 退出筛选(%2): 回到 pair %3, 筛选内还剩 %4 对未处理")
+    logLine(QStringLiteral("[%1] Exit filtering (%2): Return to pair %3, there are still unprocessed pairs of %4 in the filtering")
                 .arg(nowStr(), actionName(originType))
                 .arg(target).arg(leftToDo), true);
-    createFloatingLabel(this, QStringLiteral("已退出筛选"));
+    createFloatingLabel(this, QStringLiteral("Exited from filtering"));
 }
 
 /* ==========================================================================
- *  半选 internal:目录级"合集优先"判定
+ * Half selection internal: directory level "collection priority" determination
  * ========================================================================== */
 
 QString ImageDeduplicateWindow::topDirPathOfFile(int fileIdx) const
@@ -11156,17 +11022,17 @@ QString ImageDeduplicateWindow::topDirPathOfFile(int fileIdx) const
     const FileEntry &fe = m_files[fileIdx];
     const QString sub = dedup::topLevelSubDirOf(fe.rootInputFolder, fe.currentPath);
     if (sub.isEmpty())
-        return QString();   // 直接放在输入目录下的文件不属于任何顶层子目录
+        return QString();   // Files placed directly under the input directory do not belong to any top-level subdirectory
     return QDir::cleanPath(fe.rootInputFolder + QLatin1Char('/') + sub).toLower();
 }
 
 QString ImageDeduplicateWindow::parentDirPathOfFile(int fileIdx) const
 {
     /*
-     * 直属父目录(小写规范化)。原来这套写法散在 jumpForPair / 筛选 /
-     * goToNextFolderRegionPair 的 lambda 里,排序分组键改用直属父目录后
-     * 收拢成一份 —— 四处的判等必须永远一致,不然"排序聚簇的区域"和
-     * "跳转认的区域"会对不上。
+     * Immediate parent directory (lowercase normalized). It turns out that this set of writing methods is scattered in jumpForPair / filter /
+     * In goToNextFolderRegionPair and lambda, after the sorting grouping key is changed to the direct parent directory
+     * Collapsed into one - the evaluations everywhere must always be consistent, otherwise the "sorted clustered area" and
+     * "Jump recognition area" is not correct.
      */
     if (fileIdx < 0 || fileIdx >= (int)m_files.size())
         return QString();
@@ -11184,7 +11050,7 @@ bool ImageDeduplicateWindow::preferFileAsA(int ia, int ib) const
     const FileEntry &A = m_files[ia];
     const FileEntry &B = m_files[ib];
 
-    // 1) 目录级整包质量:同一套作品应当整包留在质量更高的目录里
+    // 1) Directory-level package quality: The same set of works should be kept in a directory with higher quality
     const QString dirA = topDirPathOfFile(ia);
     const QString dirB = topDirPathOfFile(ib);
     if (!dirA.isEmpty() && !dirB.isEmpty() && dirA != dirB) {
@@ -11193,7 +11059,7 @@ bool ImageDeduplicateWindow::preferFileAsA(int ia, int ib) const
         if (sa != sb) return sa > sb;
     }
 
-    // 2) 单张指标
+    // 2) Single sheet indicator
     if (A.quality != B.quality) return A.quality > B.quality;
     if (A.filesize != B.filesize) return A.filesize > B.filesize;
 
@@ -11201,25 +11067,25 @@ bool ImageDeduplicateWindow::preferFileAsA(int ia, int ib) const
     const qint64 pb = qint64(B.size.width()) * B.size.height();
     if (pa != pb) return pa > pb;
 
-    // 3) 路径深度、所属目录的递归图片数
+    // 3) Path depth, number of recursive pictures in the directory to which it belongs
     const int da = A.currentPath.count(QLatin1Char('/'));
     const int db = B.currentPath.count(QLatin1Char('/'));
-    if (da != db) return da > db;      // 更深的一侧放 A
+    if (da != db) return da > db;      // Place A on the deeper side
 
     const int ca = m_dirImageCount.value(dirA);
     const int cb = m_dirImageCount.value(dirB);
-    if (ca != cb) return ca > cb;      // 目录图片更多的一侧放 A
+    if (ca != cb) return ca > cb;      // The side with more pictures in the catalog is placed A
 
-    return ia < ib;                    // 稳定兜底
+    return ia < ib;                    // Stable bottom line
 }
 
 QString ImageDeduplicateWindow::pairDirSortKey(int fileIdxA, int fileIdxB) const
 {
     /*
-     * 分组粒度 = A、B 各自的**直属父目录**(2026-10-28 起,以前是顶层子目录)。
-     * D/fa/sub1 ↔ D/fb/sub1 和 D/fa/sub2 ↔ D/fb/sub1 由此分成两个组,
-     * "下一个目录对比区域"跳一步就能到;合集方向(m_folderKeep)仍是
-     * 顶层子目录粒度,由 folderKeepDirFor 单独按 topDir 判,互不影响。
+     * Grouping granularity = A, B's respective **immediate parent directories**.
+     * D/fa/sub1 ↔ D/fb/sub1 and D/fa/sub2 ↔ D/fb/sub1 are thus divided into two groups,
+     * "Next directory comparison area" can be reached by jumping in one step; the collection direction (m_folderKeep) is still
+     * The granularity of the top-level subdirectory is determined by folderKeepDirFor independently by topDir and does not affect each other.
      */
     return foldercompare::folderPairSortKey(parentDirPathOfFile(fileIdxA),
                                             parentDirPathOfFile(fileIdxB));
@@ -11237,13 +11103,13 @@ QHash<QString, foldergroup::Stat> ImageDeduplicateWindow::folderGroupStats() con
     th.orb   = m_orbMinInlierRatio;
 
     /*
-     * 先按"目录对"把原始记录攒起来。分组键与排序用的 dirKey 同一种规范化
-     * (粒度 = A、B 各自的直属父目录,与 pairDirSortKey 一致),
-     * 分桶本身(哪张图属于哪一侧、参照侧是谁)在 foldergroup::summarizeDirPair 里,
-     * 那是纯函数、有单测 —— 这里只负责从窗口状态里取数。
+     * First click "Directory Pair" to save the original records. The grouping key is the same normalization as dirKey used for sorting
+     * (Granularity = A, B's respective direct parent directories, consistent with pairDirSortKey),
+     * The bucketing itself (which picture belongs to which side and who is the reference side) is in foldergroup::summarizeDirPair,
+     * It is a pure function with a single test - it is only responsible for getting the number from the window state.
      */
     QHash<QString, QVector<foldergroup::RawPair>> grouped;
-    QHash<QString, QString> keepOf;   // 目录对键 -> 合集侧目录
+    QHash<QString, QString> keepOf;   // Directory key -> Collection side directory
     grouped.reserve(int(m_pairs.size() / 4) + 8);
     keepOf.reserve(int(m_pairs.size() / 8) + 8);
 
@@ -11264,7 +11130,7 @@ QHash<QString, foldergroup::Stat> ImageDeduplicateWindow::folderGroupStats() con
         const QString da = parentDirPathOfFile(ia);
         const QString db = parentDirPathOfFile(ib);
         if (da.isEmpty() || db.isEmpty() || da == db)
-            continue;   // 同一直属目录内的对(或拿不到路径)不参与组间排序
+            continue;   // Pairs in the same direct directory (or the path cannot be obtained) do not participate in inter-group sorting
 
         const QString key = foldercompare::folderPairSortKey(da, db);
         if (key.isEmpty())
@@ -11273,12 +11139,12 @@ QHash<QString, foldergroup::Stat> ImageDeduplicateWindow::folderGroupStats() con
         grouped[key].push_back(foldergroup::RawPair{da, db, ia, ib, ph, dh, orb});
         if (!keepOf.contains(key)) {
             /*
-             * m_folderKeep 是**顶层子目录**粒度(FolderCompare 比的就是顶层目录),
-             * 而组的侧目录现在是直属父目录 —— summarizeDirPair 里是拿
-             * keepDir == 组侧目录 判方向的,必须把顶层粒度的 keep 落到
-             * 本组的具体侧上:哪个直属父目录在 keep 目录之下,那一侧就是合集侧。
-             * 同一细分组里两个直属父目录必然分属两个不同顶层子目录
-             * (同顶层的话 dirPairKeyOf 是空串,根本不会有 keep),不会两边都命中。
+             * m_folderKeep is the **top-level subdirectory** granularity (FolderCompare is the top-level directory),
+             * The group's side directory is now the direct parent directory - summarizeDirPair is the
+             * keepDir == Group side directory To determine the direction, the top-level granularity keep must be dropped to
+             * On the specific side of this group: which direct parent directory is under the keep directory, that side is the collection side.
+             * Two direct parent directories in the same subdivision group must belong to two different top-level subdirectories.
+             * (If it is the same as the top layer, dirPairKeyOf is an empty string, and there will be no keep at all), and it will not hit both sides.
              */
             const QString keepTop = folderKeepDirFor(ia, ib);
             if (!keepTop.isEmpty()) {
@@ -11321,10 +11187,10 @@ int ImageDeduplicateWindow::dropPairsBetweenJumpedFolders()
         return 0;
 
     /*
-     * 记下当前显示的那一对:它有可能正好落在被剔掉的组里。
-     * 直接 erase 之后 m_currentIndex 会指向"下一对"或越界,后面那次
-     * sortPairsFromIndex 按 shared_ptr 找 curPair 也找不到(它已经不在表里),
-     * 于是 m_currentIndex 会保留一个错位值。
+     * Make a note of the currently displayed pair: it might just fall into the eliminated group.
+     * Directly erase and then m_currentIndex will point to the "next pair" or cross the boundary, the next time
+     * sortPairsFromIndex Press shared_ptr to search for curPair but cannot find it (it is no longer in the table),
+     * So m_currentIndex will retain an offset value.
      */
     std::shared_ptr<PairInfo> curPair;
     if (m_currentIndex >= 0 && m_currentIndex < (int)m_pairs.size())
@@ -11354,8 +11220,8 @@ int ImageDeduplicateWindow::dropPairsBetweenJumpedFolders()
     if (!curStillThere) {
         std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
         /*
-         * 当前这一对正好被剔掉了(它属于被 jump 的那两个目录之间),
-         * 只能退回表头 —— 这是唯一一种"必须换位置"的情况。
+         * The current pair has just been deleted (it belongs between the two directories jump),
+         * Only the header can be returned - this is the only situation where "the position must be changed".
          */
         m_currentIndex = 0;
     }
@@ -11365,15 +11231,15 @@ int ImageDeduplicateWindow::dropPairsBetweenJumpedFolders()
 void ImageDeduplicateWindow::startPixelDiffPhaseForFolderMode(int epoch)
 {
     /*
-     * 半选 internal 的特殊之处:建 pair 是在 FolderCompareWidget 之后才发生的
-     * (目录方向没定之前不能摆 A/B,否则用户选什么都白选),所以 pix diff
-     * 在扫描阶段一对都还没算。
+     * The special thing about half-selected internal: pair is built after FolderCompareWidget
+     * (A/B cannot be placed before the directory direction is determined, otherwise everything the user selects will be in vain), so pix diff
+     * Not even one pair was counted during the scanning phase.
      *
-     * 这就意味着"算完 pix diff 再整体重排"在半选模式下是第一次、也是唯一一次
-     * 按相似度细化排序的机会:排序键的第一位是目录对,重排只会在组内调整,
-     * 不会把用户已经开始处理的分组打乱。
+     * This means that "after calculating pix diff and then rearranging the whole" is the first and only time in half-selection mode
+     * Opportunity to refine sorting by similarity: the first position of the sorting key is the directory pair, and the rearrangement will only be adjusted within the group.
+     * It will not disrupt the grouping that the user has already started processing.
      *
-     * 和普通路径一样放到后台线程里做,避免几十对 32MP 图片把 UI 卡死。
+     * Put it in the background thread like a normal path to avoid dozens of pairs of 32MP pictures from blocking UI.
      */
     if (!isFolderCompareMode() || m_pixDiffPhaseStarted)
         return;
@@ -11429,7 +11295,7 @@ void ImageDeduplicateWindow::clearFolderDecision(const QString &dirA, const QStr
     if (key.isEmpty())
         return;
     if (m_folderKeep.remove(key))
-        logLine(QStringLiteral("[%1] 目录方向已撤销: %2 vs %3")
+        logLine(QStringLiteral("[%1] Directory direction withdrawn: %2 vs %3")
                     .arg(nowStr(), QFileInfo(dirA).fileName(), QFileInfo(dirB).fileName()));
 }
 
@@ -11441,7 +11307,7 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
     m_folderManualSkipped.clear();
     m_folderManualIndex = 0;
 
-    // 只有半勾选(AcrossTopDirs)的输入目录才做合集判定
+    // Only the input directory with half check (AcrossTopDirs) can be judged as a collection.
     QStringList roots;
     for (const FileEntry &fe : std::as_const(m_files)) {
         if (fe.internalMode != static_cast<int>(InternalDedup::AcrossTopDirs)) continue;
@@ -11449,22 +11315,22 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
             roots << fe.rootInputFolder;
     }
     if (roots.isEmpty()) {
-        logLine(QStringLiteral("[%1] 目录级合集判定: 没有半勾选(cb_internal 半选)的输入目录,跳过")
+        logLine(QStringLiteral("[%1] Directory-level collection judgment: If there is no input directory with half check (cb_internal half check), skip it")
                     .arg(nowStr()));
         return;
     }
-    logLine(QStringLiteral("[%1] 目录级合集判定: %2 个半勾选输入目录")
+    logLine(QStringLiteral("[%1] Directory-level collection determination: %2 half-checked input directory")
                 .arg(nowStr()).arg(roots.size()));
 
     const QStringList exts = dedup::supportedExtensions();
     int cmpCount = 0;
 
     /*
-     * ORB 匹配率的会话级缓存。
-     * analyze() 里每对目录都要跑两遍贪心匹配(n*m 次相似度打分),同一对图片会被
-     * 反复问到;而 verifyOrbPair 每次都是一次完整的 BFMatcher::knnMatch + RANSAC。
-     * 目录多、图片多时这里不缓存就是纯浪费 —— 提示词 §8 明确要求"不要重复计算同一特征"。
-     * key = 两个文件下标(无序)打包成 64 位,所以一次扫描里每对图片最多算一次。
+     * ORB Session-level cache of match rates.
+     * Each pair of directories in analyze() must be run twice for greedy matching (n*m similarity scores), and the same pair of images will be
+     * Asked repeatedly; while verifyOrbPair is a complete BFMatcher::knnMatch + RANSAC every time.
+     * When there are many directories and pictures, not caching here is a waste - the prompt §8 clearly requires "do not count the same feature twice".
+     * key = Two file subscripts (unordered) packed into 64 bits, so each pair of images in a scan is counted once at most.
      */
     QHash<quint64, foldercompare::OrbMatch> orbCache;
     int orbComputed = 0, orbRequested = 0;
@@ -11474,10 +11340,10 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
 
     for (int i = 0; i < (int)m_files.size(); ++i) {
         const FileEntry &fe = m_files[i];
-        // 只有半勾选的输入目录参与(其它输入目录按各自的 internal 规则走)
+        // Only half-checked input directories participate (other input directories follow their respective internal rules)
         if (fe.internalMode != static_cast<int>(InternalDedup::AcrossTopDirs)) continue;
 
-        // 只让图片参与(PSD/ZIP/GIF/MP4 等资源文件不进入目录相似度统计)
+        // Only pictures are allowed to participate (resource files such as PSD/ZIP/GIF/MP4 do not enter the directory similarity statistics)
         const QString sfx = QFileInfo(fe.currentPath).suffix().toLower();
         if (!exts.contains(sfx)) continue;
 
@@ -11490,21 +11356,21 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
         it.pHash = fe.pHash;
         it.dHash = fe.dHash;
         it.sha = QByteArray(fe.SHA256, sizeof(fe.SHA256));
-        // 共享描述子指纹 = "值得算 ORB"的第二条证据,哈希不再一票否决。
+        // The second piece of evidence that the shared descriptor fingerprint = "Worth counting ORB" is that the hash is no longer a one-vote veto.
         it.orbFingerprints = dedup::orbFingerprintKeys(fe.orbDescriptors);
 
         items << it;
         fileIdxOfItem << i;
     }
     if (items.size() < 2) {
-        logLine(QStringLiteral("[%1] 目录级合集判定: 参与比较的图片不足 2 张,跳过").arg(nowStr()));
+        logLine(QStringLiteral("[%1] Directory-level collection judgment: less than 2 pictures participate in the comparison, skip").arg(nowStr()));
         return;
     }
 
     foldercompare::Options opt;
     opt.pHashThreshold = m_pHashThreshold;
     opt.dHashThreshold = m_dHashThreshold;
-    opt.orbMinInliers  = m_orbMinInliers;    // 与 buildPairsFromFiles 完全一致
+    opt.orbMinInliers  = m_orbMinInliers;    // Exactly the same as buildPairsFromFiles
     opt.orbMinRatio    = m_orbMinInlierRatio;
     opt.orbMatch = [this, fileIdxOfItem, &orbCache, &orbComputed, &orbRequested]
                    (int a, int b) -> foldercompare::OrbMatch {
@@ -11531,7 +11397,7 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
                 m_files[fb].orbDescriptors, m_files[fb].orbPoints, vopt);
             r.inliers     = v.inliers;
             r.inlierRatio = v.inlierRatio;
-            /* 紧接着的 buildPairsFromFiles 会问同一对,别让它再算一遍 */
+            /* The next buildPairsFromFiles will ask the same pair, don't let it count again. */
             m_orbVerifyCache.insert(key, v);
         }
         orbCache.insert(key, r);
@@ -11553,20 +11419,20 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
             const QString keepDir = keepA ? A.path : B.path;
             const QString subDir  = keepA ? B.path : A.path;
             recordFolderDecision(keepDir, subDir);
-            logLine(QStringLiteral("[%1] 合集判定: 保留 %2 / 子集 %3 (%4)")
+            logLine(QStringLiteral("[%1] Collection judgment: Reserve %2 / Subset %3 (%4)")
                         .arg(nowStr(), QFileInfo(keepDir).fileName(),
                              QFileInfo(subDir).fileName(), cmp.note));
             break;
         }
         case foldercompare::Decision::None:
-            logLine(QStringLiteral("[%1] 目录对 %2 vs %3: 无合集关系(相似 %4/%5)")
+            logLine(QStringLiteral("[%1] Directory pair %2 vs %3: no collection relationship (similar to %4/%5)")
                         .arg(nowStr(), QFileInfo(A.path).fileName(), QFileInfo(B.path).fileName())
                         .arg(cmp.bToA.matched).arg(cmp.bToA.nB));
             break;
         case foldercompare::Decision::Manual:
             m_folderManualViews << foldercompare::makeView(cmp, A, B, an);
             m_folderManualDirs << qMakePair(A.path, B.path);
-            logLine(QStringLiteral("[%1] 合集判定需要人工: %2 vs %3 (%4)")
+            logLine(QStringLiteral("[%1] Collection determination requires manual labor: %2 vs %3 (%4)")
                         .arg(nowStr(), QFileInfo(A.path).fileName(),
                              QFileInfo(B.path).fileName(), cmp.note));
             break;
@@ -11574,9 +11440,9 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
             break;
         }
     }
-    logLine(QStringLiteral("[%1] 目录级合集判定完成: 共 %2 个目录对, 自动定方向 %3 个, 需要人工 %4 个")
+    logLine(QStringLiteral("[%1] Directory-level collection determination completed: %2 directory pairs in total, %3 are automatically oriented, %4 are required manually")
                 .arg(nowStr()).arg(cmpCount).arg(m_folderKeep.size()).arg(m_folderManualViews.size()));
-    logLine(QStringLiteral("[%1] ORB 匹配: 请求 %2 次, 实际计算 %3 次(命中缓存 %4 次)")
+    logLine(QStringLiteral("[%1] ORB matching: request %2 times, actual calculation %3 times (hit cache %4 times)")
                 .arg(nowStr()).arg(orbRequested).arg(orbComputed)
                 .arg(orbRequested - orbComputed));
 }
@@ -11586,8 +11452,8 @@ void ImageDeduplicateWindow::applyFolderOrdering()
     if (m_folderKeep.isEmpty())
         return;
     /*
-     * Deferred(导入整理)里 A/B 有"结构基准/整理目标"的含义,不能为了排序对调;
-     * remove cover 的 loadPairSession 也是 Deferred。
+     * In Deferred (import sorting), A/B has the meaning of "structural basis/sorting target" and cannot be swapped for sorting;
+     * remove loadPairSession of cover is also Deferred.
      */
     if (m_fileOpMode != FileOpMode::Immediate || m_importSessionActive)
         return;
@@ -11608,7 +11474,7 @@ void ImageDeduplicateWindow::applyFolderOrdering()
         const QString topB = topDirPathOfFile(p->idxB);
         if (topA == keep || topB != keep) continue;
 
-        // 让合集侧排在 A 位:remove B(= 保留 A)才是"保留合集"
+        // Let the collection side be ranked at A: remove B (= reserved A) is the "reserved collection"
         std::swap(p->idxA, p->idxB);
         p->displayPairReady = false;
         p->displayPairA = QImage();
@@ -11617,7 +11483,7 @@ void ImageDeduplicateWindow::applyFolderOrdering()
     }
 
     if (swapped > 0) {
-        logLine(QStringLiteral("[%1] 合集优先: %2 对按合集方向重排").arg(nowStr()).arg(swapped));
+        logLine(QStringLiteral("[%1] Collection priority: %2 pairs are rearranged according to collection direction").arg(nowStr()).arg(swapped));
         rebuildPairList();
     }
 }
@@ -11640,25 +11506,25 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
         if (epoch != m_dataEpoch)
             return;
         /*
-         * 这里**不再重建**图片对:扫描阶段就已经建好了(见 onWorkerScanFinished 的注释)。
-         * 目录方向只决定两件事 —— A/B 谁在左、完全重复归谁,不改变"哪些对算相似"。
+         * Here **no more rebuilding** the image pair: the scan phase has already been built (see the note of onWorkerScanFinished).
+         * The directory direction only determines two things - who is A/B on the left, and who belongs to the complete duplicate, and does not change "which pairs are similar".
          *
-         * 例外:被 jump 的目录对。用户按 jump 的意思是"这两个目录之间别比了",
-         * 所以这一组的对要整个剔掉,而不是像以前那样尾插成"散图对"让用户逐对决定。
-         * 必须在 applyFolderOrdering / autoMoveExactDuplicates 之前做 ——
-         * 否则它们会被摆位、被当成完全重复的候选去搬文件。
+         * Exception: directory pair by jump. The user presses jump, which means "There is no comparison between these two directories."
+         * Therefore, the pairs in this group should be deleted entirely, instead of being inserted into "scattered pairs" as before and allowing the user to decide one by one.
+         * Must be done before applyFolderOrdering / autoMoveExactDuplicates——
+         * Otherwise they will be positioned and used as complete duplicate candidates to move files.
          */
         const int dropped = dropPairsBetweenJumpedFolders();
         if (dropped > 0) {
-            logLine(QStringLiteral("[%1] 已跳过 %2 对目录: 剔除它们之间的 %3 对相似图片")
+            logLine(QStringLiteral("[%1] The %2 pair directory has been skipped: remove the %3 pair similar pictures between them")
                         .arg(nowStr()).arg(m_folderManualSkipped.size()).arg(dropped));
         }
     }
 
     /*
-     * 顺序不能反(和 onWorkerScanFinished 里同一套理由):
-     * 先把用户刚定的合集方向摆到 A 位,再移完全重复 ——
-     * autoMoveExactDuplicates 只在"A 就是合集侧"时才动手。
+     * The order cannot be reversed (the same reason as in onWorkerScanFinished):
+     * First move the collection direction just set by the user to the A position, then move it and repeat completely -
+     * autoMoveExactDuplicates only starts when "A is the collection side".
      */
     applyFolderOrdering();
 
@@ -11667,38 +11533,38 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
         std::unique_lock<std::shared_mutex> lk(m_mutex);
         MMutexScope mScope(g_iwdMMutexDepth);
         autoMoveExactDuplicates();
-        // 人工选完方向后,那些"建对时还没方向"的字节相同对要在这里剔掉并搬走
+        // After manually selecting the direction, those pairs with the same bytes that "have no direction when creating the pair" need to be removed here and moved away.
         pruneDirectedExactDuplicates();
         resMoved = dedupeResourceFiles();
     }
     /*
-     * 像素完全相同(pix==0)但字节不同的对,这里【不再】自动搬。
+     * Pairs with exactly the same pixels (pix==0) but different bytes will be moved here [no longer] automatically.
      *
-     * 以前这一段会调 autoRemovePixelIdenticalPairs(),按合集方向把 pix==0 的对
-     * 搬进 duplicate —— 于是这批对既不进比较列表,也没机会按新规则(留小的)处理。
-     * 现在留给用户的 auto remove:用户按一下,按文件大小留小的那份;想保住合集
-     * 就勾 Ignore Size(固定删 B)。用户没按就一直留在列表里,不会凭空消失。
+     * In the past, this section would adjust autoRemovePixelIdenticalPairs(), and align pix==0 according to the collection direction.
+     * Moved into duplicate - so this batch of pairs neither entered the comparison list nor had the opportunity to be processed according to the new rules (leaving the small ones).
+     * Now left to the user auto remove: The user clicks and keeps the smaller copy according to the file size; wants to keep the collection
+     * Just check Ignore Size (fixed deletion B). The user will remain in the list without clicking and will not disappear out of thin air.
      *
-     * 为什么不在自动阶段替用户决定:这批对的"该留哪一侧"和合集方向可能相反
-     * (合集那份如果是重编码出来的大文件),程序搬错了既没提示也没法回看。
+     * Why not decide for the user in the automatic phase: "Which side of the batch should be kept" and the collection direction may be opposite
+     * (If the collection is a large re-encoded file), if the program is moved incorrectly, there will be no prompt and no way to review it.
      */
     if (resMoved > 0) {
-        logLine(QStringLiteral("[%1] 资源文件: %2 个重复已移入 duplicate")
+        logLine(QStringLiteral("[%1] Resource file: %2 duplicates moved into duplicate")
                     .arg(nowStr()).arg(resMoved));
     }
 
-    // 摆位之后整表重排一次:目录对键与方向无关,但组内 A/B 变了要在列表里体现
+    // After the placement, the entire table is rearranged: the directory key has nothing to do with the direction, but the change of A/B in the group must be reflected in the list
     {
         /*
-         * 这一步是 UI 线程上的 O(N log N)(35000 对要跑几十万次比较),
-         * 一旦超过 500ms 就写一行,免得"选完目录界面像死了"又变成无头案。
+         * This step is O(N log N) on the UI thread (35000 pairs need to be compared hundreds of thousands of times),
+         * Once it exceeds 500ms, write a line to avoid "the interface seems to be dead after selecting the directory" and become a no-brainer.
          */
         QElapsedTimer sortTimer;
         sortTimer.start();
         sortPairsFromIndex(/*startIndex=*/0, epoch);
         const qint64 sortMs = sortTimer.elapsed();
         if (sortMs > 500) {
-            logLine(QStringLiteral("[慢操作] 目录摆位后重排 %1 对耗时 %2ms")
+            logLine(QStringLiteral("[Slow operation] Rearrangement after directory placement %1 takes time %2ms")
                         .arg(m_pairs.size()).arg(sortMs), true);
         }
     }
@@ -11707,29 +11573,29 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
 
     if (!m_pairs.empty()) {
         /*
-         * 锁序约定(见 displayPairByIndex 内部注释):后台 pix diff 收尾的
-         * sortPairsFromIndex 是"先 m_mutex(排他)再 currentIndexMutex";
-         * displayPairByIndex 内部要拿 m_mutex 共享锁 —— 所以它【必须】在
-         * currentIndexMutex 之外调用,持 currentIndexMutex 去等 m_mutex
-         * 就是锁序反转。半选模式里用户选方向期间 pix diff 一直在后台跑,
-         * 选完最后一个方向的收尾恰好和后台重排相撞 -> 双线程永久互等,
-         * 界面彻底卡死(2026-12-13 定位的"文件夹方向选择后卡死"根因)。
+         * Lock order convention (see displayPairByIndex internal notes): background pix diff final
+         * sortPairsFromIndex is "first m_mutex (exclusive) then currentIndexMutex";
+         * displayPairByIndex needs to take the m_mutex shared lock internally - so it [must] be in
+         * Called outside currentIndexMutex, hold currentIndexMutex to wait for m_mutex
+         * It's lock order reversal. In the half-selection mode, pix diff is always running in the background while the user is selecting the direction.
+         * After selecting the last direction, the ending happens to collide with the background rearrangement -> the two threads are permanently equal to each other,
+         * The interface is completely stuck.
          *
-         * 这里只把"读当前下标 + 兜底找 Pending"放进短作用域,
-         * displayPairByIndex 本身拿到锁外去。
+         * Here we only put "read current subscript + search for Pending" into the short scope.
+         * displayPairByIndex itself is taken out of the lock.
          */
         int start = -1;
         {
             std::lock_guard<std::mutex> lk(currentIndexMutex);
             start = m_currentIndex;
             if (start < 0 || start >= (int)m_pairs.size()) {
-                start = findNextPending();   // 还没有当前对(理论上不会发生)
+                start = findNextPending();   // There is no current pair yet (theoretically it won't happen)
                 if (start < 0 || start >= (int)m_pairs.size())
                     start = 0;
             }
         }
         displayPairByIndex(start, epoch);
-        logLine(QStringLiteral("[%1] 目录方向已应用: %2 个目录对,仍定位在 pair %3")
+        logLine(QStringLiteral("[%1] Directory direction applied: %2 directory pairs, still positioned at pair %3")
                     .arg(nowStr()).arg(m_folderKeep.size()).arg(start));
     } else {
         showNoMorePairs();
@@ -11738,19 +11604,19 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
     if (!m_pixDiffPhaseStarted && !m_pairs.empty())
         startPixelDiffPhaseForFolderMode(epoch);
 
-    createFloatingLabel(this, QStringLiteral("目录方向已应用: %1 对").arg(m_folderKeep.size()));
+    createFloatingLabel(this, QStringLiteral("Directory direction applied: %1 pair").arg(m_folderKeep.size()));
 
     if (finishTimer.elapsed() > 1000) {
-        logLine(QStringLiteral("[慢操作] 目录选择收尾耗时 %1ms(含摆位/移重复/重排/重建列表)")
+        logLine(QStringLiteral("[Slow operation] Directory selection ending time takes %1ms (including positioning/shifting repetition/rearrangement/rebuilding list)")
                     .arg(finishTimer.elapsed()), true);
     }
 
     /*
-     * 人工选择全部结束 -> 弹一个确认窗口。
+     * All manual selections are completed -> a confirmation window pops up.
      *
-     * 非模态(show 而不是 exec):这里刚做完文件移动/建对,后面还有 pix diff 要跑,
-     * 用模态框会把整个流程卡住等用户点确定。用户看到"选了什么、移走了多少",
-     * 点关闭即可。
+     * Non-modal (show instead of exec): The file movement/pairing has just been completed here, and there are pix diff to run later.
+     * Using a modal box will block the entire process until the user clicks OK. The user sees "what was selected and how much was moved",
+     * Click Close.
      */
     {
         int manualCount = 0;
@@ -11760,12 +11626,12 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
         }
         const int skippedCount = m_folderManualSkipped.size();
 
-        QString text = QStringLiteral("目录选择已完成。\n\n"
-                                      "· 目录对总数: %1\n"
-                                      "· 已指定保留方向: %2\n"
-                                      "· 已跳过(jump): %3\n"
-                                      "· 参与比较的图片对: %4\n"
-                                      "· 本次自动移入 duplicate: %5 张(完全重复)\n")
+        QString text = QStringLiteral("Directory selection is complete. \n\n"
+                                      "· Total number of directory pairs: %1\n"
+                                      "· Reserved direction specified: %2\n"
+                                      "· Skipped (jump): %3\n"
+                                      "· Picture pairs participating in comparison: %4\n"
+                                      "· This time, duplicate: %5 is automatically moved (completely repeated) \n")
                            .arg(m_folderManualDirs.size())
                            .arg(manualCount)
                            .arg(skippedCount)
@@ -11773,13 +11639,13 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
                            .arg(m_exactDupMoves.size());
 
         if (skippedCount > 0) {
-            text += QStringLiteral("\n被跳过的目录对之间**不做任何比较**:"
-                                   "它们之间的相似图片不会进入列表,也不会搬动任何文件。");
+            text += QStringLiteral("\n **No comparison** is made between the skipped directory pairs:"
+                                   "Similar pictures between them will not be entered into the list, and no files will be moved.");
         }
-        text += QStringLiteral("\n\n点 OK 进入图片比较。");
+        text += QStringLiteral("\n\n points OK Enter picture comparison.");
 
         auto *box = new QMessageBox(QMessageBox::Information,
-                                    QStringLiteral("Folder Compare 完成"),
+                                    QStringLiteral("Folder Compare Complete"),
                                     text, QMessageBox::Ok, this);
         box->setAttribute(Qt::WA_DeleteOnClose);
         box->setModal(false);
@@ -11787,7 +11653,7 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
     }
 }
 
-/* 把人工队列翻译成 FolderCompareWidget 左侧列表要显示的内容 */
+/* Translate the manual queue into FolderCompareWidget The content to be displayed in the left list */
 static QVector<FolderCompareWidget::QueueEntry> makeFolderQueue(
     const QVector<QPair<QString, QString>> &dirs,
     const QVector<foldercompare::CompareView> &views,
@@ -11803,7 +11669,7 @@ static QVector<FolderCompareWidget::QueueEntry> makeFolderQueue(
         if (i < views.size()) {
             e.countA = views[i].countA;
             e.countB = views[i].countB;
-            // 队列行两侧各画 2x2 四张(首/中二/末),就是需求里要的"每侧最多 4 张"
+            // Draw 2x2 four pictures on each side of the queue line (first/middle/second/last), which is the "maximum 4 pictures on each side" required in the requirement.
             e.previewA = views[i].previewA;
             e.previewB = views[i].previewB;
         }
@@ -11855,11 +11721,11 @@ void ImageDeduplicateWindow::presentNextFolderCompare()
             presentNextFolderCompare();
         });
         /*
-         * jump:这一对不比了 —— 既不留旧结论,也不给新方向。
+         * jump: is an incomparable pair - it neither retains old conclusions nor gives new directions.
          *
-         * 这里只是记下来;真正剔掉"这两个目录之间的图片对"是在收尾时
+         * I just write it down here; the actual elimination of "picture pairs between these two directories" is at the end.
          * (finishFolderDecisionsAndBuildPairs -> dropPairsBetweenJumpedFolders),
-         * 因为建对发生在目录决策之前,那时还不知道谁会按 jump。
+         * Because the pairing occurs before the directory decision is made, it is not known who will press jump at that time.
          */
         connect(m_folderCompareWidget, &FolderCompareWidget::skip, this, [this]() {
             const int i = m_folderManualIndex;
@@ -11876,8 +11742,8 @@ void ImageDeduplicateWindow::presentNextFolderCompare()
                 return;
             --m_folderManualIndex;
             /*
-             * 回退就要把这一对上一轮的结论撤掉:否则用户改主意按了 jump,
-             * 旧方向还留在 m_folderKeep 里继续影响摆位和 auto remove。
+             * To roll back, the conclusion of the previous round must be removed: otherwise the user changes his mind and presses jump,
+             * The old direction remains in m_folderKeep and continues to affect the placement and auto remove.
              */
             if (m_folderManualIndex < m_folderManualDirs.size()) {
                 const auto &pair = m_folderManualDirs[m_folderManualIndex];
@@ -11886,7 +11752,7 @@ void ImageDeduplicateWindow::presentNextFolderCompare()
             }
             presentNextFolderCompare();
         });
-        // 列表里点某一对:直接跳过去(同样撤销它的旧结论,让用户重新决定)
+        // Click on a certain pair in the list: jump directly to it (also revoke its old conclusion and let the user make a new decision)
         connect(m_folderCompareWidget, &FolderCompareWidget::selectIndex, this, [this](int index) {
             if (index < 0 || index >= m_folderManualViews.size())
                 return;
@@ -11899,16 +11765,16 @@ void ImageDeduplicateWindow::presentNextFolderCompare()
             presentNextFolderCompare();
         });
         /*
-         * 用户用 X 关窗:剩下的目录对全部按 jump 收尾并继续流程。
-         * 不这么做的话 m_waitingFolderDecision 永远是 true,图片对一直不建,
-         * 界面停在"没有任何可比较对象"的状态,只能关整个窗口。
+         * The user uses X to close the window: all remaining directory pairs press jump to end the process and continue the process.
+         * If you don't do this, m_waitingFolderDecision will always be true, and the picture pair will never be created.
+         * The interface stops in the "no comparable object" state, and the entire window can only be closed.
          */
         connect(m_folderCompareWidget, &FolderCompareWidget::closedByUser, this, [this]() {
             if (!m_waitingFolderDecision)
                 return;
             const int left = int(m_folderManualViews.size()) - m_folderManualIndex;
             if (left > 0) {
-                logLine(QStringLiteral("[%1] Folder Compare 被关闭: 剩余 %2 对目录按 jump 处理")
+                logLine(QStringLiteral("[%1] Folder Compare is closed: remaining %2 processes the directory as jump")
                             .arg(nowStr()).arg(left));
             }
             for (int k = m_folderManualIndex; k < m_folderManualDirs.size(); ++k) {

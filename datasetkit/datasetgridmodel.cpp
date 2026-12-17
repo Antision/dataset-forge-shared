@@ -91,8 +91,8 @@ bool DatasetGridModel::matchesFilter(const DatasetEntry& entry) const
     case AllImages:
         return true;
     case NoCaptionFilter:
-        // Missing and empty captions used to be two entries in the filter
-        // combo; both mean "there is no caption text to show".
+        // Missing and empty captions share one filter entry: in both cases
+        // there is no caption text to show.
         return entry.captionPath.isEmpty() || entry.captionEmpty;
     case HasCaptionFilter:
         return entry.hasCaption() && !entry.captionEmpty;

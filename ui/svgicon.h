@@ -3,17 +3,17 @@
 
 /**
  * @file svgicon.h
- * @brief Lucide(ISC 许可)线条 SVG 图标的运行时着色渲染。
+ * @brief Lucide (licensed by ISC) Runtime shading rendering of line SVG icon.
  *
- * 资源是 24x24 viewBox 的线条图标(fill:none,stroke:currentColor)。
- * QtSvg 不支持运行时改 currentColor,所以渲染前把源文本里的 "currentColor"
- * 换成目标色——文件只有几百字节,读资源的开销可以忽略;渲染结果缓存在
- * QPixmapCache 里,同一图标反复构建菜单时不会重复渲染。
+ * The resource is the line icon of 24x24 viewBox (fill:none,stroke:currentColor).
+ * QtSvg does not support runtime modification to currentColor, so change "currentColor" in the source text before rendering.
+ * Change to the target color - the file is only a few hundred bytes, and the overhead of reading the resource is negligible; the rendering results are cached in
+ * In QPixmapCache, the same icon will not be rendered repeatedly when the menu is built repeatedly.
  *
- * glow > 0 时在图标底下叠几圈低透明度的重影,得到柔和外发光
- * (快速添加窗的 对勾/加号/关闭 三颗按钮用)。
+ * When glow > 0, stack a few circles of low-transparency ghosting under the icon to obtain a soft outer glow.
+ * (The check mark/plus sign/close buttons in the quick add window are used).
  *
- * 需要 `QT += svg`(common.pri 已经带上,消费方不用重复加)。
+ * `QT += svg` is required (common.pri has already been brought, the consumer does not need to add it again).
  */
 
 #include <QColor>
@@ -30,9 +30,9 @@
 
 namespace svgicon {
 
-/// 图标在资源里的路径(":/icons/check.svg")到 QColor 的着色渲染。
-/// `glow` 是每圈重影的半径(px);0 表示不发光。结果按参数缓存。
-/// 发光时画布按 glow 放大留边(否则光晕会被裁掉),图标本身仍是 `size`。
+/// The path of the icon in the resource (":/icons/check.svg") to the shader rendering of QColor.
+/// `glow` is the radius of the ghost in each circle (px); 0 means no light. Results are cached by parameter.
+/// When the canvas is illuminated, press glow to enlarge the edges (otherwise the halo will be cropped), and the icon itself is still `size`.
 inline QPixmap tinted(const QString& path,const QColor& color,
                       const QSize& size=QSize(16,16),qreal glow=0.0)
 {
@@ -49,7 +49,7 @@ inline QPixmap tinted(const QString& path,const QColor& color,
     if(!source.isEmpty())
         source.replace(QLatin1String("currentColor"),color.name(QColor::HexRgb));
 
-    // 光晕最多画到 3*glow,画布四周留出同样的边。
+    // The halo can be painted up to 3*glow, leaving the same margin around the canvas.
     const int margin = glow>0 ? int(std::ceil(glow*3.0)) : 0;
     QSvgRenderer renderer(source.toUtf8());
     QPixmap pixmap(size+QSize(margin*2,margin*2));
@@ -59,9 +59,9 @@ inline QPixmap tinted(const QString& path,const QColor& color,
         painter.setRenderHint(QPainter::Antialiasing,true);
         const QRectF area(margin,margin,size.width(),size.height());
         if(glow>0){
-            // 三圈 × 12 方位的低透明度重影:叠加后是柔和的光晕,比
-            // QGraphicsBlurEffect(需要 scene)轻得多。0.12 而不是 0.08:
-            // 常态下也要看得出来(只在 hover 才亮的那版被当成"没有发光")。
+            // Three circles
+            // QGraphicsBlurEffect (requires scene) is much lighter. 0.12 instead of 0.08:
+            // It can also be seen under normal conditions (the version that only lights up in hover is regarded as "not glowing").
             for(int ring=1;ring<=3;++ring){
                 const qreal radius=ring*glow;
                 for(int step=0;step<12;++step){
@@ -79,14 +79,14 @@ inline QPixmap tinted(const QString& path,const QColor& color,
     return pixmap;
 }
 
-/// 同 tinted(),包成 QIcon(菜单动作用)。
+/// Same as tinted(), packaged as QIcon (for menu action).
 inline QIcon icon(const QString& path,const QColor& color,
                   const QSize& size=QSize(16,16),qreal glow=0.0)
 {
     return QIcon(tinted(path,color,size,glow));
 }
 
-/// 菜单图标的默认灰白色。
+/// The default gray and white color of menu icons.
 inline QIcon menuIcon(const QString& path,const QSize& size=QSize(15,15))
 {
     return icon(path,QColor(200,200,210),size);

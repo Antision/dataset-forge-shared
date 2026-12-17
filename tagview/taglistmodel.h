@@ -117,10 +117,9 @@ private:
      * is consistent again, and an editor (the clothes or hair control) may merge
      * while doing so - which erases another tag. Such a nested structural change
      * inside beginRemoveRows()/endRemoveRows() corrupts Qt's persistent index
-     * bookkeeping: it used to end in
-     * "Q_ASSERT_X(removed == 1, ...persistent model indexes corrupted)" as soon
-     * as a tag was deleted after a merge. The nested request is queued here and
-     * run by flushPendingMutations() once the outermost change has finished.
+     * bookkeeping (Q_ASSERT_X "persistent model indexes corrupted" after a merge).
+     * The nested request is queued here and run by flushPendingMutations() once
+     * the outermost change has finished.
      */
     int m_mutationDepth=0;
     bool m_pendingReset=false;

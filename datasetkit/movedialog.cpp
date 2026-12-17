@@ -70,9 +70,9 @@ void MoveDialog::buildUi()
     m_tree->setUniformRowHeights(true);
     m_tree->setAnimated(false);
     /*
-     * 目录树只有一列，横向滚动毫无意义；选到三级/更深的目录时，Qt 为了让
-     * 带缩进的 item 整块可见会把横向滚动条往右拉，视图看着像"自己跑偏"。
-     * 直接关掉横向滚动条 + 让唯一一列拉开到视口宽度（长名字自己省略显示）。
+     * The directory tree has only one column, and horizontal scrolling is meaningless; when selecting a third-level/deeper directory, Qt
+     * If the entire item with indentation is visible, the horizontal scroll bar will be pulled to the right, and the view will look like "it is wandering off by itself".
+     * Directly turn off the horizontal scroll bar + let the only column expand to the width of the viewport (long names will be omitted from display).
      */
     m_tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);

@@ -19,15 +19,15 @@
 namespace {
 
 /*
- * 和 preview 窗口同一份配置文件(exe 同目录 config.ini,方便用户直接改)。
- * preview 的音量在 [preview] volume,主音量放 [app] masterVolume。
+ * The same configuration file as the preview window (exe is in the same directory as config.ini, which is convenient for users to modify directly).
+ * The volume of preview is [preview] volume, and the master volume is [app] masterVolume.
  */
 QString configFilePath()
 {
     return QCoreApplication::applicationDirPath() + QStringLiteral("/config.ini");
 }
 
-/* -1 = 还没从配置里加载过 */
+/* -1 = Not loaded from configuration yet */
 std::atomic<int> g_masterVolume{-1};
 
 int loadMasterFromConfig()
@@ -37,25 +37,24 @@ int loadMasterFromConfig()
 }
 
 /*
- * 每个 Sound 一条通路:懒创建、常驻。不同声音用不同的播放器,互不打断
- * (日志的 Warning 响到一半又来一条,就重播同一条;去重的批量音效
- *  不会把日志的警告音顶掉)。
+ * Each Sound has a path: lazy creation, resident. Use different players for different sounds without interrupting each other
+ * (Warning of the log. Another one comes in the middle of the sound, so the same one is replayed; batch sound effects with deduplication
+ * The log warning sound will not be suppressed).
  *
- * 播放不再走 QMediaPlayer:它的音量上限是 unity(1.0),而素材本身都带
- * 余量(提示音的峰值比别的程序的小一截),于是"拉到 100%"听起来仍然偏轻。
- * 现在第一次用到某条声音时用 QAudioDecoder 解成 PCM,按峰值归一化到接近
- * 满刻度(最多 +6dB),再直接喂 QAudioSink —— 主音量仍然是 0..100% 的线性
- * 缩放,但 100% 至少和别的程序一样响。
+ * Playback uses QAudioDecoder decomposed into PCM, normalized by peak value to close to full scale (up to +6dB),
+ * Then feed QAudioSink directly - the master volume is still linearly scaled from 0..100%, but 100% with the rest
+ * The program is the same. The upper limit of the volume of QMediaPlayer is unity (1.0), and the material itself has a margin.
+ * Pulled to 100% it will still be on the lighter side.
  */
 struct SoundPlayer {
-    /* 解码出来的 PCM(已做增益,float 交错格式即 decodeFormat) */
+    /* Decoded PCM (gained, float interleaved format is decodeFormat) */
     QByteArray pcm;
     QAudioFormat decodeFormat;
     bool decoding = false;
     bool ready = false;
-    /* 解码过程中有人要听:解完立刻播一次(只播最新的一次请求) */
+    /* Someone wants to listen during the decoding process: play it once immediately after decoding (only the latest request will be played) */
     bool playWhenReady = false;
-    /* sink 不常驻:每次播放各起各的,播完自己回收(见 playDecoded) */
+    /* sink is not permanent: each time it is played, it will be played separately, and it will be recycled after playing (see playDecoded) */
 };
 
 struct SoundEntry {
@@ -63,7 +62,7 @@ struct SoundEntry {
     const char *file;
 };
 
-/* 声音表:一种 Sound 一行。 */
+/* Sound table: one Sound one line. */
 const SoundEntry kSoundTable[] = {
     { appaudio::Sound::DatasetSuccess, "vadim_makes_sound-modern-success-confirmation-notification-566072.mp3" },
     { appaudio::Sound::DatasetWarning, "vadim_makes_sound-soft-ui-warning-alert-1-614153.mp3" },
@@ -77,9 +76,9 @@ const SoundEntry kSoundTable[] = {
 constexpr int kSoundCount = int(appaudio::Sound::Count);
 
 /*
- * 归一化的目标峰值与增益上限。+6dB(2.0)实测仍然偏轻:短促音效峰值高、
- * 能量(RMS)低,峰值归一化救不了"听起来轻"。提到 +12dB(4.0)让安静素材
- * 也顶到目标峰值 —— 增益按峰值算,结果永远 <= kTargetPeak,不会削波。
+ * Normalized target peak and gain ceiling. +6dB (2.0) is still too light in actual measurement: the peak value of the short sound effect is high,
+ * The energy (RMS) is low, and peak normalization cannot save the "sounding light". Mention +12dB(4.0) to make quiet material
+ * It also reaches the target peak value - the gain is calculated based on the peak value, and the result will always be <= kTargetPeak, without clipping.
  */
 constexpr qreal kTargetPeak = 0.98;
 constexpr qreal kMaxGain = 4.0;
@@ -97,8 +96,8 @@ SoundPlayer &soundPlayer(appaudio::Sound kind)
 }
 
 /*
- * 素材位置:先 exe 目录的 sounds\(用户可以替换同名文件换音效,这是 gi 一直
- * 保留的用法),再回落到编进 exe 的 qrc(没有素材目录也不会只剩 beep)。
+ * Material location: sounds in the exe directory first (the user can replace the file with the same name to change the sound effect, this is gi
+ * reserved usage), and then fall back to qrc compiled into exe (there will not be only beep left without the material directory).
  */
 QString soundSource(appaudio::Sound kind)
 {
@@ -110,7 +109,7 @@ QString soundSource(appaudio::Sound kind)
     return QStringLiteral("qrc:/audio/sounds/") + QString::fromLatin1(kSoundTable[i].file);
 }
 
-/* 把解码器给出的一块数据追加成 float 交错样本(decodeFormat 取自第一块) */
+/* Append the block of data given by the decoder into float interleaved samples (decodeFormat is taken from the first block) */
 void appendBufferAsFloat(QByteArray &out, const QAudioBuffer &buf)
 {
     const QAudioFormat f = buf.format();
@@ -143,7 +142,7 @@ void appendBufferAsFloat(QByteArray &out, const QAudioBuffer &buf)
             dst[i] = float(in[i]) / 2147483648.0f;
         return;
     }
-    /* UInt8 等其它格式:按中点折算 */
+    /* UInt8 and other formats: converted according to the midpoint */
     if (f.sampleFormat() == QAudioFormat::UInt8) {
         const auto *in = reinterpret_cast<const quint8 *>(data);
         const int oldSize = out.size();
@@ -155,7 +154,7 @@ void appendBufferAsFloat(QByteArray &out, const QAudioBuffer &buf)
     }
 }
 
-/* 按峰值归一化(最多 kMaxGain 倍),返回是否处理过 */
+/* Normalize by peak value (up to kMaxGain times), return whether it has been processed */
 void normalizeInPlace(QByteArray &pcm)
 {
     auto *samples = reinterpret_cast<float *>(pcm.data());
@@ -171,7 +170,7 @@ void normalizeInPlace(QByteArray &pcm)
 
     float gain = float(kTargetPeak / qreal(peak));
     if (gain > float(kMaxGain)) gain = float(kMaxGain);
-    if (gain <= 1.001f) return;          // 本来就够响:不动,免得放大底噪
+    if (gain <= 1.001f) return;          // It’s already loud enough: don’t move to avoid amplifying the background noise
 
     for (qsizetype i = 0; i < count; ++i) {
         float v = samples[i] * gain;
@@ -183,7 +182,7 @@ void normalizeInPlace(QByteArray &pcm)
 
 void playDecoded(appaudio::Sound kind);
 
-/* 懒解码:一条声音只解一次,解完常驻内存(几十 KB 一条) */
+/* Lazy decoding: a sound is only decoded once, and the decoding remains in the permanent memory (dozens of KB) */
 void ensureDecoded(appaudio::Sound kind)
 {
     SoundPlayer &sp = soundPlayer(kind);
@@ -192,7 +191,7 @@ void ensureDecoded(appaudio::Sound kind)
 
     const QString source = soundSource(kind);
     if (!QFileInfo::exists(source)) {
-        QApplication::beep();            // 素材不在:至少还有个响
+        QApplication::beep();            // The material is not there: at least there is still a sound
         return;
     }
 
@@ -244,14 +243,10 @@ void playDecoded(appaudio::Sound kind)
         return;
 
     /*
-     * 每次播放各起各的 sink,让它自然播完(IdleState)自己回收。
-     * 绝不打断正在响的 sink —— 2026-12-07 01:31 实测:拖图入队的提示音
-     * "stop 旧的 + deleteLater + 建新的"这条路径,在旧 sink 还被 WASAPI
-     * 后端消化时同步 stop 会把进程直接带崩(abort_trace.log 里
-     * playNotifySound -> playDecoded -> Qt Multimedia 的 0xC0000005,
-     * 表现就是程序静默消失,连崩溃框都没有)。
-     * 连续快速播放时新声音会叠在旧声音上一小截,OS 混音,短音效无感;
-     * 换来的是不再有任何"销毁播放中的音频对象"的风险路径。
+     * Each time you play sink, let it play (IdleState) naturally and then recycle it.
+     * Do not sync stop playing sink: old sink sync while still held by WASAPI backend
+     * stop triggers the Qt Multimedia crash (0xC0000005). New sounds when played in rapid succession
+     * It will briefly overlap with the old sound, and will be mixed and processed by the system, and will be insensitive to short sound effects.
      */
     auto *buffer = new QBuffer(QCoreApplication::instance());
     buffer->setData(sp.pcm);
@@ -264,7 +259,7 @@ void playDecoded(appaudio::Sound kind)
     QObject::connect(sink, &QAudioSink::stateChanged, sink,
                      [sink, buffer](QAudio::State state) {
         if (state == QAudio::IdleState || state == QAudio::StoppedState) {
-            // 播完了:回收本条(此时后端已经不再消费它,删除是安全的)
+            // Finished broadcasting: Recycle this article (at this time the backend no longer consumes it, it is safe to delete it)
             sink->deleteLater();
             buffer->deleteLater();
         }
@@ -277,7 +272,7 @@ namespace appaudio {
 
 int masterVolume()
 {
-    // 两个线程同时首读也只是各算一遍,写进去的都是有效值,不值得为此上锁
+    // The first read by two threads at the same time only counts it once, and all written in are valid values, so it is not worth locking for this.
     int v = g_masterVolume.load(std::memory_order_acquire);
     if (v < 0) {
         v = loadMasterFromConfig();
@@ -301,7 +296,7 @@ void playSound(Sound kind)
         playDecoded(kind);
         return;
     }
-    // 还没解过:记一个"解完就播",解码很快(几十 KB 的短 mp3)
+    // Haven't solved it yet: remember "play as soon as you solve it", the decoding is very fast (short mp3 of dozens of KB)
     sp.playWhenReady = true;
     ensureDecoded(kind);
 }

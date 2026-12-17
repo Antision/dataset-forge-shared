@@ -2,16 +2,16 @@
 #define FOLDERSCOPE_H
 
 /*
- * 目录级操作的作用域判定(纯函数,单测覆盖)。
+ * Scope determination of directory-level operations (pure functions, single test coverage).
  *
- * "这两个目录"= 两张图各自的**直接父目录**。Jump These Folders 和
- * Remove A/B/Both(目录级)共用同一套范围定义:
- *   · 方向无关:一对 (dirA, dirB) 与 (dirB, dirA) 是同一个目录对;
- *   · 只认同层关系:嵌套一层的子目录、同层其它子目录都不算。
+ * "These two directories" = the **direct parent directories** of each of the two images. Jump These Folders and
+ * Remove A/B/Both (directory level) share the same set of range definitions:
+ * · Direction-independent: a pair (dirA, dirB) and (dirB, dirA) are the same directory pair;
+ * · Only recognize layer relationships: subdirectories nested one level and other subdirectories on the same level are not counted.
  *
- * 之所以单独拿出来:按"每对的 A/B 位"删文件是错的 —— 摆位(合集优先)
- * 会让同一张图在不同对里出现在 A 或 B 位,按位删会删错边。
- * 正确的口径是"删掉这些对里落在某个**目录**里的那一张"。
+ * The reason for taking it out separately: It is wrong to delete files by "A/B bit of each pair" - positioning (collection priority)
+ * The same picture will appear in A or B in different pairs. Bitwise deletion will delete the wrong edge.
+ * The correct approach is "delete the one of these pairs that falls in a certain **directory**".
  */
 
 #include <QDir>
@@ -23,11 +23,11 @@
 namespace folderscope {
 
 /*
- * 目录对的规范化键:方向无关、大小写无关、分隔符无关。
+ * Normalized keys for directory pairs: direction-independent, case-independent, delimiter-independent.
  *
- * 全工程只有这一份实现(窗口里原来的 dirPairKeyOf 也转调它),因为
- * m_folderKeep 的键、目录级 remove/jump 的键、"被 jump 的目录对"的键
- * 必须是同一个东西 —— 一旦有两套写法,就会出现"明明 jump 了却还在列表里"。
+ * There is only this implementation in the whole project (dirPairKeyOf in the window also transposes it), because
+ * The key of m_folderKeep, the key of directory level remove/jump, the key of "directory pair by jump"
+ * It must be the same thing - once there are two sets of writing methods, "jump is obviously there but it is still in the list" will appear.
  */
 inline QString pairKey(const QString &a, const QString &b)
 {
@@ -42,7 +42,7 @@ inline QString pairKey(const QString &a, const QString &b)
     return k1 + QLatin1Char('|') + k2;
 }
 
-/* 这一对是否落在"这两个目录"之间(方向无关) */
+/* Whether this pair falls between "these two directories" (regardless of direction) */
 inline bool inFolderPair(const QString &dirA, const QString &dirB,
                          const QString &pairDirA, const QString &pairDirB)
 {
@@ -55,11 +55,11 @@ inline bool inFolderPair(const QString &dirA, const QString &dirB,
 }
 
 /*
- * 这一对(两个顶层子目录)是不是被 jump 掉的目录对之一。
+ * Is this pair (two top-level subdirectories) one of the directory pairs dropped by jump.
  *
- * jump = 这两个目录之间**不比**,所以它们之间的相似对要整个剔掉,
- * 而不是留成"没有合集方向的散图对"。键的写法由 pairKey 统一,避免出现
- * "jump 了却还在列表里"这种键对不上的问题。
+ * jump = There is no comparison between these two directories, so the similar pairs between them must be deleted entirely.
+ * Instead of leaving it as "scatter pair without collection direction". The key writing method is unified by pairKey to avoid appearing
+ * "jump is in the list but is still in the list" is a problem of mismatched keys.
  */
 inline bool isJumpedPair(const QSet<QString> &jumped, const QString &dirA, const QString &dirB)
 {
@@ -68,9 +68,9 @@ inline bool isJumpedPair(const QSet<QString> &jumped, const QString &dirA, const
 }
 
 /*
- * 该删这一对的哪一侧。返回 0=A 位、1=B 位、2=两侧。
- * side:     0 = 删"目标目录 A 里的图",1 = 删"目标目录 B 里的图",2 = 两侧都删
- * pairDirA: 这一对的 A 位文件所在目录
+ * Which side of the pair should be deleted. Return 0=A bit, 1=B bit, 2=both sides.
+ * side: 0 = delete "the pictures in the target directory A", 1 = delete "the pictures in the target directory B", 2 = delete both sides
+ * pairDirA: The directory where the A bit files of this pair are located
  */
 inline int removeSideFor(const QString &targetDirA, const QString &targetDirB,
                          const QString &pairDirA, int side)

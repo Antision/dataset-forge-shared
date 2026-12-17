@@ -1,4 +1,4 @@
-# 构建产物（qmake / MSVC / jom）
+# Build products (qmake/MSVC/jom)
 build/
 debug/
 release/
@@ -16,12 +16,12 @@ Makefile.*
 *.sln
 .qmake.stash
 
-# Qt Creator 个人配置
+# Qt Creator Personal configuration
 *.pro.user
 *.pro.user.*
 CMakeLists.txt.user*
 
-# 编辑器 / 系统
+# Editor/System
 .vs/
 .vscode/
 .idea/

@@ -81,7 +81,7 @@ struct TagRowLayout {
  *
  * `rowRect` is the delegate's item rectangle. Chips are 18px high, padded 6px
  * left/right, and the text starts after the last one; without chips the text
- * keeps the old 4px inset.
+ * uses a 4px inset.
  */
 TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
                           const QFontMetrics& metrics);
@@ -98,10 +98,9 @@ TagRowLayout layoutTagRow(const QRect& rowRect,const TagVisual& visual,
 /**
  * @brief One word of a tag row: where it is drawn and which characters it covers.
  *
- * The old widget based list had one widget per word, so hovering and
- * double-click-to-select were free. With one row drawn as a whole, words are
- * geometry instead: layoutTagWords() is the single place that decides where a
- * word is, and both the hover frame and the double-click selection use it.
+ * With one row drawn as a whole, words are geometry instead of separate widgets:
+ * layoutTagWords() decides where a word is, and both the hover frame and the
+ * double-click selection use it.
  */
 struct TagWord {
     QRect rect;      ///< viewport coordinates, vertically centred in the row
