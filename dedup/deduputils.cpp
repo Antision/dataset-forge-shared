@@ -7,6 +7,7 @@
 #include <QFileInfo>
 
 #include <climits>
+#include <setjmp.h>
 
 #include <QDir>
 #include <QSet>
@@ -174,6 +175,23 @@ QString dedup::detectImageFormat(const QByteArray &data)
     if (n >= 12 && data.mid(0, 4) == "RIFF" && data.mid(8, 4) == "WEBP")
         return QStringLiteral("webp");
 
+    /*
+     * ISO-BMFF container (HEIC/HEIF/AVIF): 4-byte box size, "ftyp", major brand.
+     * These files are saved under a .jpg name often enough. Without recognizing
+     * them the caller falls back to the file extension ("jpg") and hands raw
+     * HEIC bytes to libjpeg, which bails out with exit() on "Not a JPEG file".
+     * The bundled OpenCV cannot decode them either, so they are recorded as
+     * an unreadable format instead of crashing the scan.
+     */
+    if (data.mid(4, 4) == "ftyp") {
+        const QByteArray brand = data.mid(8, 4);
+        if (brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx"
+            || brand == "heim" || brand == "heis" || brand == "mif1" || brand == "msf1")
+            return QStringLiteral("heic");
+        if (brand == "avif" || brand == "avis")
+            return QStringLiteral("avif");
+    }
+
     return QString();
 }
 
@@ -189,6 +207,29 @@ QString dedup::detectImageFormat(const QByteArray &data)
 static_assert(kLosslessQuality == webpquality::kLosslessQuality,
               "dedup::kLosslessQuality and webpquality::kLosslessQuality must be consistent");
 
+namespace {
+
+/*
+ * libjpeg's default error handler (installed by jpeg_std_error) calls exit()
+ * on any fatal decode error such as "Not a JPEG file" or a bogus marker length.
+ * That terminates the whole process and cannot be caught by try/catch, so one
+ * mislabeled or corrupt file would take the entire feature scan down with it.
+ * Install an error manager that jumps back to the caller instead, letting
+ * estimateImageQuality() return -1 and the scan continue with the next file.
+ */
+struct JpegErrorCatcher {
+    jpeg_error_mgr pub;
+    jmp_buf jump;
+};
+
+void jpegErrorExit(j_common_ptr cinfo)
+{
+    auto *err = reinterpret_cast<JpegErrorCatcher *>(cinfo->err);
+    longjmp(err->jump, 1);
+}
+
+} // namespace
+
 int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHint)
 {
     if (data.isEmpty()) return -1;
@@ -203,21 +244,27 @@ int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHin
     }
 
     if (fmt == QLatin1String("jpg")) {
-        try {
-            jpeg_decompress_struct cinfo{};
-            jpeg_error_mgr jerr{};
-            cinfo.err = jpeg_std_error(&jerr);
-            jpeg_create_decompress(&cinfo);
-            jpeg_mem_src(&cinfo,
-                         reinterpret_cast<const unsigned char*>(data.constData()),
-                         static_cast<unsigned long>(data.size()));
-            jpeg_read_header(&cinfo, TRUE);
-            const int q = estimateJpegQuality(&cinfo).quality;
-            jpeg_destroy_decompress(&cinfo);
-            return q;
-        } catch (...) {
+        jpeg_decompress_struct cinfo{};
+        JpegErrorCatcher jerr{};
+        cinfo.err = jpeg_std_error(&jerr.pub);
+        jerr.pub.error_exit = jpegErrorExit;
+
+        volatile bool created = false;
+        if (setjmp(jerr.jump)) {
+            if (created)
+                jpeg_destroy_decompress(&cinfo);
             return -1;
         }
+
+        jpeg_create_decompress(&cinfo);
+        created = true;
+        jpeg_mem_src(&cinfo,
+                     reinterpret_cast<const unsigned char*>(data.constData()),
+                     static_cast<unsigned long>(data.size()));
+        jpeg_read_header(&cinfo, TRUE);
+        const int q = estimateJpegQuality(&cinfo).quality;
+        jpeg_destroy_decompress(&cinfo);
+        return q;
     }
 
     if (fmt == QLatin1String("png"))
@@ -538,12 +585,17 @@ int dedup::hammingDistance(uint64_t a, uint64_t b) {
 
 cv::Mat dedup::loadMat(const QByteArray &bytes) {
     if (bytes.isEmpty()) return cv::Mat();
-    // copy into std::vector<uchar> for cv::imdecode
-    std::vector<uchar> buf;
-    buf.assign((uchar*)bytes.constData(), (uchar*)bytes.constData() + bytes.size());
+    try {
+        // copy into std::vector<uchar> for cv::imdecode
+        std::vector<uchar> buf;
+        buf.assign((uchar*)bytes.constData(), (uchar*)bytes.constData() + bytes.size());
 
-    cv::Mat img = cv::imdecode(buf, cv::IMREAD_UNCHANGED);
-    return img;
+        cv::Mat img = cv::imdecode(buf, cv::IMREAD_UNCHANGED);
+        return img;
+    } catch (...) {
+        // Malformed or unsupported data: behave like an undecodable image instead of throwing.
+        return cv::Mat();
+    }
 }
 QByteArray dedup::readDataFromPath(const QString &path){
     QFile f(path);
@@ -559,14 +611,18 @@ QByteArray dedup::readDataFromPath(const QString &path){
 }
 
 cv::Mat dedup::readImageBGR(const QByteArray &bytes) {
-    cv::Mat img = loadMat(bytes);
-    if (img.empty()) return img;
-    if (img.channels() == 4) {
-        cv::Mat bgr;
-        cv::cvtColor(img, bgr, cv::COLOR_BGRA2BGR);
-        return bgr;
+    try {
+        cv::Mat img = loadMat(bytes);
+        if (img.empty()) return img;
+        if (img.channels() == 4) {
+            cv::Mat bgr;
+            cv::cvtColor(img, bgr, cv::COLOR_BGRA2BGR);
+            return bgr;
+        }
+        return img;
+    } catch (...) {
+        return cv::Mat();
     }
-    return img;
 }
 
 // Auxiliary function for estimating quality (based on libjpeg standard table least squares matching)

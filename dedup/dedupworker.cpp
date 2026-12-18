@@ -184,6 +184,11 @@ QStringList collectImageFiles(const QString &folder,
 bool computeFileFeatures(FileEntry &entry, const QString &path,
                          const ScanOptions &options)
 {
+    /*
+     * Isolate each file: a failure here must only skip this one file, never
+     * abort the batch (callers treat false as "could not compute").
+     */
+    try {
     entry = FileEntry();
 
     const QFileInfo fi(path);
@@ -292,6 +297,11 @@ bool computeFileFeatures(FileEntry &entry, const QString &path,
     }
 
     return true;
+    } catch (...) {
+        qWarning() << "[computeFileFeatures] failed:" << path;
+        entry = FileEntry();
+        return false;
+    }
 }
 
 /*
