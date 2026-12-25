@@ -1,6 +1,7 @@
 #include "datasetthumbnailcache.h"
 
 #include "task_runner.h"
+#include "imageio.h"
 
 #include <QImageReader>
 #include <QMetaObject>
@@ -18,6 +19,7 @@ QString cacheKey(const QString& path, int size)
 QImage decodeThumbnail(const QString& path, int size)
 {
     QImageReader reader(path);
+    imageio::configureReader(reader, path);
     reader.setAutoTransform(true);
     const QSize original = reader.size();
     if (original.isValid() && (original.width() > size || original.height() > size)) {

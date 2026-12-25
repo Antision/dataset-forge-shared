@@ -83,7 +83,7 @@ constexpr int kUnknownQualityRank = 60;
 
 /*
  * Determine the real image format through the file header (more reliable than the extension).
- * Return the name in lowercase format: "jpg" / "png" / "webp" / "gif" / "bmp" / "tif". If it cannot be determined, an empty string is returned.
+ * Return the name in lowercase format: "jpg" / "png" / "webp" / "gif" / "bmp" / "tif" / "heic" / "avif". If it cannot be determined, an empty string is returned.
  */
 QString detectImageFormat(const QByteArray &data);
 

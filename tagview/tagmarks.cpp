@@ -175,7 +175,8 @@ bool TagIconSpec::isImage() const
 {
     const QString lower=value.trimmed().toLower();
     return lower.endsWith(QLatin1String(".png"))||lower.endsWith(QLatin1String(".ico"))
-           ||lower.endsWith(QLatin1String(".jpg"))||lower.endsWith(QLatin1String(".jpeg"));
+           ||lower.endsWith(QLatin1String(".jpg"))||lower.endsWith(QLatin1String(".jpeg"))
+           ||lower.endsWith(QLatin1String(".heic"))||lower.endsWith(QLatin1String(".heif"));
 }
 
 TagMarkRegistry& TagMarkRegistry::instance()

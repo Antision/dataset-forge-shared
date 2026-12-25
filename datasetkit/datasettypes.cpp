@@ -13,7 +13,7 @@ const QStringList& imageExtensions()
         QStringLiteral("jfif"), QStringLiteral("jif"), QStringLiteral("jfi"),
         QStringLiteral("png"), QStringLiteral("webp"), QStringLiteral("bmp"),
         QStringLiteral("gif"), QStringLiteral("tif"), QStringLiteral("tiff"),
-        QStringLiteral("avif")
+        QStringLiteral("avif"), QStringLiteral("heic"), QStringLiteral("heif")
     };
     return list;
 }

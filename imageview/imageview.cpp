@@ -1,4 +1,5 @@
 #include "imageview.h"
+#include "imageio.h"
 
 #include <QFileInfo>
 #include <QVBoxLayout>
@@ -101,6 +102,7 @@ void ImageViewCanvas::loadImageAt(int idx)
     if (idx < 0 || idx >= m_images.size()) return;
 
     QImageReader reader(m_images[idx]);
+    imageio::configureReader(reader, m_images[idx]);
     reader.setAutoTransform(true);
     QImage img = reader.read();
     m_image = img.isNull() ? QImage() : img;

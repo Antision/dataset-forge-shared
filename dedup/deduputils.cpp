@@ -1,6 +1,8 @@
 #include "deduputils.h"
 #include "dedupenv.h"
 #include "webpquality.h"
+#include "imageio.h"
+#include "heifimage.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -117,6 +119,7 @@ QImage dedup::makeThumbnailFromFile(const QString &path, int maxSize)
      */
     {
         QImageReader reader(path);
+        imageio::configureReader(reader, path);
         reader.setAutoTransform(true);   // Respect the EXIF direction, which is consistent with what you see in "Open Image"
         if (reader.canRead()) {
             const QSize src = reader.size();
@@ -182,14 +185,12 @@ QString dedup::detectImageFormat(const QByteArray &data)
      * HEIC bytes to libjpeg, which bails out with exit() on "Not a JPEG file".
      * The bundled OpenCV cannot decode them either, so they are recorded as
      * an unreadable format instead of crashing the scan.
+     * containerFormat() checks the compatible brands before the generic
+     * mif1/msf1 brand so an AVIF file is not reported as HEIC.
      */
     if (data.mid(4, 4) == "ftyp") {
-        const QByteArray brand = data.mid(8, 4);
-        if (brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx"
-            || brand == "heim" || brand == "heis" || brand == "mif1" || brand == "msf1")
-            return QStringLiteral("heic");
-        if (brand == "avif" || brand == "avis")
-            return QStringLiteral("avif");
+        const QByteArray container = imageio::containerFormat(data.left(64));
+        if (!container.isEmpty()) return QString::fromLatin1(container);
     }
 
     return QString();
@@ -273,6 +274,9 @@ int dedup::estimateImageQuality(const QByteArray &data, const QString &formatHin
     if (fmt == QLatin1String("webp"))
         return webpquality::estimate(reinterpret_cast<const uchar*>(data.constData()),
                                      static_cast<size_t>(data.size())); // Lossless->101, lossy->estimated value
+
+    if (fmt == QLatin1String("heic"))
+        return imageio::estimateHeifQuality(data);
 
     return -1;
 }
@@ -583,8 +587,28 @@ int dedup::hammingDistance(uint64_t a, uint64_t b) {
 #endif
 }
 
+namespace {
+/* OpenCV cannot decode HEIC; go through libheif and convert to BGR for hashing/features. */
+cv::Mat heifBytesToBgr(const QByteArray &bytes)
+{
+    QImage qimg = imageio::decodeHeif(bytes);
+    if (qimg.isNull()) return cv::Mat();
+    const bool hasAlpha = qimg.hasAlphaChannel();
+    qimg = qimg.convertToFormat(hasAlpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    const int channels = hasAlpha ? 4 : 3;
+    cv::Mat src(qimg.height(), qimg.width(), CV_8UC(channels),
+                const_cast<uchar *>(qimg.constBits()), static_cast<size_t>(qimg.bytesPerLine()));
+    cv::Mat bgr;
+    cv::cvtColor(src, bgr, hasAlpha ? cv::COLOR_RGBA2BGR : cv::COLOR_RGB2BGR);
+    return bgr;
+}
+} // namespace
+
 cv::Mat dedup::loadMat(const QByteArray &bytes) {
     if (bytes.isEmpty()) return cv::Mat();
+    if (imageio::isHeifHeader(bytes)) {
+        try { return heifBytesToBgr(bytes); } catch (...) { return cv::Mat(); }
+    }
     try {
         // copy into std::vector<uchar> for cv::imdecode
         std::vector<uchar> buf;
@@ -997,7 +1021,7 @@ void dedup::alignPairToCommonSize(const cv::Mat &A, const cv::Mat &B, cv::Mat &o
 }
 
 QStringList dedup::supportedExtensions() {
-    return QStringList{ "png","jpe","jpeg","jpg","bmp","webp" };
+    return QStringList{ "png","jpe","jpeg","jpg","bmp","webp","heic","heif" };
 }
 
 bool dedup::isUnderOrEqual(const QString &path, const QString &dir)

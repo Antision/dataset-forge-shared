@@ -3,6 +3,7 @@
 
 #include "dedupenv.h"
 #include "fonts.h"          // appFontFamily()
+#include "imageio.h"
 
 #include <QCloseEvent>
 #include <QCursor>
@@ -62,6 +63,7 @@ QPixmap loadThumb(const QString &path, const QSize &box, qreal dpr)
     const QSize px(qCeil(box.width() * ratio), qCeil(box.height() * ratio));
 
     QImageReader reader(path);
+    imageio::configureReader(reader, path);
     reader.setAutoTransform(true);
     const QSize src = reader.size();
     if (src.isValid() && !src.isEmpty()
@@ -221,6 +223,7 @@ QImage FolderCompareWidget::loadQueueThumb(const QString &path)
         return it.value();
 
     QImageReader reader(path);
+    imageio::configureReader(reader, path);
     reader.setAutoTransform(true);
     const QSize orig = reader.size();
     if (orig.isValid()) {

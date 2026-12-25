@@ -148,6 +148,11 @@ static int qualityRank(const FileEntry& file) {
         if (file.quality < 0) return kUnknownQualityRank;
         return file.quality;
     }
+    if (fmtStr == "heic") {
+        // HEVC has no DQT; quality is a bits-per-pixel estimate (see estimateHeifQuality).
+        if (file.quality < 0) return kUnknownQualityRank;
+        return file.quality;
+    }
     return 0;
 }
 // small helper to wrap a std::function into QRunnable

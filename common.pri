@@ -140,3 +140,7 @@ HEADERS     += $$PWD/widgets/saveflash.h
 # Shared by two programs: dataset manage window and tqe's picture list right-click to access it.
 # Does not depend on OpenCV; go to IFileOperation in the recycle bin (ole32/shell32 is in .pri of the module).
 include($$PWD/datasetkit/datasetkit.pri)
+
+# --- imageio: HEIC/HEIF decoding via libheif + Qt image plugin ---
+# Consumers set HEIF_ROOT in their .pro; the static plugin is imported in main.cpp.
+include($$PWD/imageio/imageio.pri)
