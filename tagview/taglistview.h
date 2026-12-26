@@ -359,6 +359,19 @@ private:
     void clearHoverWord();
     /// Erases every selected row.
     void eraseSelectedRows();
+    /**
+     * @brief Returns the viewport to `scroll` after a row change, keeping the
+     *        current row visible with the least possible movement.
+     *
+     * Qt's currentChanged() calls scrollTo() with EnsureVisible whenever the
+     * current row is reassigned, including the transient row a selection model
+     * picks while a row is being removed and the row a snapshot re-selects
+     * after an undo. Those calls run against a half-rebuilt layout and can
+     * leave the view scrolled to the current row even though the user deleted
+     * a tag at an unrelated offset. Restoring the offset first and then only
+     * moving as far as the current row needs keeps deletion/undo in place.
+     */
+    void settleScrollToCurrent(int scroll);
     /// Repaints one row (delegate row-state changes do not repaint themselves).
     void repaintRow(int row);
     /// Drops a row that was left empty by the inline editor.

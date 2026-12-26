@@ -201,6 +201,29 @@ void TagListView::setSelectCurrentCore(std::shared_ptr<teTag> core,bool ifclear)
     this->scrollTo(index,QAbstractItemView::EnsureVisible);
 }
 
+void TagListView::settleScrollToCurrent(int scroll)
+{
+    if(!this||!verticalScrollBar())
+        return;
+    const QModelIndex index=currentIndex();
+    if(!index.isValid())
+        return;
+    QScrollBar* bar=verticalScrollBar();
+    bar->setValue(qBound(bar->minimum(),scroll,bar->maximum()));
+    // visualRect() executes a pending items layout, so the rect describes the
+    // list as it is now (after the removal/insertion/reorder) at this offset.
+    const QRect rect=visualRect(index);
+    if(!rect.isValid())
+        return;
+    const QRect area=viewport()->rect();
+    int target=bar->value();
+    if(rect.top()<area.top())
+        target+=rect.top()-area.top();
+    else if(rect.bottom()>area.bottom())
+        target+=rect.bottom()-area.bottom()+1;
+    bar->setValue(qBound(bar->minimum(),target,bar->maximum()));
+}
+
 void TagListView::setSelectCore(std::shared_ptr<teTag> core)
 {
     if(!m_model||!this)
@@ -311,6 +334,7 @@ void TagListView::tagErase(int index){    hideTagDisplay();
         return;
     }
     // The view keeps the current row on a neighbour of the erased one.
+    const int scroll = verticalScrollBar()?verticalScrollBar()->value():0;
     const int current = this->currentIndex().isValid()?this->currentIndex().row():-1;
     if(!m_model->eraseTag(index))
         return;
@@ -319,6 +343,7 @@ void TagListView::tagErase(int index){    hideTagDisplay();
         const int next = index<rows?index:rows-1;
         setSelectCurrentCore(showing_list->shareAt(next));
     }
+    settleScrollToCurrent(scroll);
     // No scrollToTop() here: deleting a tag must not throw the list back to the
     // first row, which makes cleaning up a long caption impossible (the row the
     // user is working on is gone after every delete). The model removes its rows
@@ -330,6 +355,7 @@ void TagListView::tagErase(int index){    hideTagDisplay();
 void TagListView::tagErase(std::shared_ptr<teTag>tag){
     if(!showing_list||!m_model)
         return;
+    const int scroll = verticalScrollBar()?verticalScrollBar()->value():0;
     const int current = this->currentIndex().isValid()?this->currentIndex().row():-1;
     if(tag==nullptr&&m_model->rowCount()==0)
         return;
@@ -360,6 +386,7 @@ void TagListView::tagErase(std::shared_ptr<teTag>tag){
             setSelectCurrentCore(showing_list->shareAt(std::clamp(current<0?0:current,0,left-1)));
         }
         // The viewport keeps its offset (see tagErase(int)).
+        settleScrollToCurrent(scroll);
         return;
     }
     const int pos = showing_list->find(tag);
@@ -374,6 +401,7 @@ void TagListView::tagErase(std::shared_ptr<teTag>tag){
         setSelectCurrentCore(showing_list->shareAt(pos<left?pos:left-1));
     // No scrollToTop() here either: the caller is deleting one tag, not loading a
     // new caption (MainWindow does that explicitly).
+    settleScrollToCurrent(scroll);
 }
 
 
@@ -868,6 +896,7 @@ void TagListView::applySnapshot(const teTagSnapshotList& snapshot)
     // The selection is a property of the view, not of the state being restored:
     // keep it on the same tag when that tag survives the step.
     const std::shared_ptr<teTag> selected=currentCore();
+    const int scroll = verticalScrollBar()?verticalScrollBar()->value():0;
 
     // Only what differs is touched. A snapshot that differs in one tag - which is
     // what an undo almost always is - costs one erase and one insert, instead of
@@ -943,6 +972,7 @@ void TagListView::applySnapshot(const teTagSnapshotList& snapshot)
     }
     if(selected&&showing_list->find(selected)>=0)
         setSelectCurrentCore(selected);
+    settleScrollToCurrent(scroll);
     // The state the next step starts from is what is on screen now.
     showing_list->syncUndoBaseline();
     showing_list->isSaved=false;
