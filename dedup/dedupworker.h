@@ -1297,6 +1297,25 @@ public:
                                           QFileInfo::exists(cacheio::cacheFilePathForFolder(job.folder)),
                                           jobOptions.cache);
 
+            /*
+             * 分站目录结构(推荐):画师根目录下每个图站文件夹各有一个 tscch
+             * (a/pixiv/image_features.tscch、a/fanbox/image_features.tscch…),
+             * 根目录自己没有 tscch。只要某个一级子目录已有 tscch,就认定这是
+             * 分站布局:之后所有一级子目录都按"自己的 tscch"对待 —— 没有缓存
+             * 的图站目录新建一份,而不是让它的记录落进根目录 tscch(那样会
+             * 把原本分开的缓存又合并回根下,目录改名/移动后记录全失效)。
+             */
+            const QString jobFolderNorm = QDir::cleanPath(QDir::fromNativeSeparators(job.folder));
+            bool splitLayout = false;
+            for (const QString &d : std::as_const(job.subCacheDirs)) {
+                const QString nd = QDir::cleanPath(QDir::fromNativeSeparators(d));
+                const QString parent = QDir::cleanPath(QFileInfo(nd).absolutePath());
+                if (parent.compare(jobFolderNorm, Qt::CaseInsensitive) == 0) {
+                    splitLayout = true;
+                    break;
+                }
+            }
+
             if (jobOptions.useNestedCaches && useExistingCache) {
                 for (const QString &d : std::as_const(job.subCacheDirs)) {
                     // This directory has been added as localSlot, and it cannot be overwritten here with writable=true.
@@ -1330,6 +1349,16 @@ public:
                     if (QDir::cleanPath(d).compare(job.folder, Qt::CaseInsensitive) == 0)
                         continue;
                     addSlot(d, true, /*writable=*/jobOptions.cache);
+                }
+            }
+            if (splitLayout && jobOptions.cache) {
+                // 分站布局:每个一级子目录都是一个独立缓存槽(不存在则按需新建)
+                const QStringList subDirs = QDir(job.folder).entryList(
+                    QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
+                for (const QString &name : subDirs) {
+                    const QString sub = QDir(job.folder).filePath(name);
+                    addSlot(sub, QFileInfo::exists(cacheio::cacheFilePathForFolder(sub)),
+                            /*writable=*/true);
                 }
             }
 
@@ -1480,7 +1509,15 @@ public:
                     const auto hit = slotByDir.constFind(dir.toLower());
                     if (hit != slotByDir.constEnd()) {
                         const int si = hit.value();
-                        if (cacheSlots[si].exists && useExistingCache)
+                        /*
+                         * 读链只认已有缓存;写链还要包含"可写但尚未创建"的槽
+                         * (分站布局下新建图站 tscch、以及根自己的 tscch)。
+                         * 这些槽 byPath 为空,不会影响读取命中判断。
+                         */
+                        const bool readable = cacheSlots[si].exists && useExistingCache;
+                        const bool writableNow =
+                            cacheSlots[si].writable && !cacheSlots[si].unreadable;
+                        if (readable || writableNow)
                             chain.push_back(si);
                     }
                     const QString up = QDir::cleanPath(
