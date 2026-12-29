@@ -51,6 +51,25 @@ void liteCenterOnFirstShow(QWidget* window);
  */
 void liteRaiseOnTop(QWidget* window, bool activate = true);
 
+/**
+ * @brief Whether Qt considers `window` visible *and* the native window is really shown.
+ *
+ * Qt's own visibility state and the native window can get out of sync: a
+ * frameless LiteWindow closed from the taskbar can keep WA_WState_Visible set
+ * while the HWND is hidden. QWidget::show() is a no-op in that state, so a
+ * caller that has to bring a window back must detect it and reset the Qt side.
+ */
+bool liteWindowReallyShown(const QWidget* window);
+
+/**
+ * @brief Shows `window` for real and brings it to the front.
+ *
+ * Unlike a bare show(), this also recovers from the "Qt says visible, native
+ * window hidden" state: hide() resets Qt's visibility state first so show()
+ * runs the normal show path (ShowWindow + showEvent geometry restore).
+ */
+void liteShowWindow(QWidget* window, bool activate = true);
+
 class LiteWidget : public QWidget
 {
     Q_OBJECT

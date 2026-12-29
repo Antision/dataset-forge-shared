@@ -395,8 +395,23 @@ bool LiteWindow::event(QEvent* event)
     // window): one deferred raise makes the click bring it to the front.
     if (event && event->type() == QEvent::WindowActivate) {
         QTimer::singleShot(0, this, [this] {
-            if (isVisible())
-                raise();
+            if (!isVisible())
+                return;
+            // Qt says visible but the native window is hidden (stale visibility
+            // after the taskbar closed it): activation alone cannot show a
+            // hidden HWND. Reset the Qt state so show() really brings it back.
+            if (!liteWindowReallyShown(this)) {
+                if (width() <= 1 || height() <= 1) {
+                    QSize sane = sizeHint();
+                    if (!sane.isValid() || sane.isEmpty())
+                        sane = minimumSizeHint();
+                    if (sane.isValid() && !sane.isEmpty())
+                        resize(sane);
+                }
+                hide();
+                show();
+            }
+            raise();
         });
     }
     return handled;

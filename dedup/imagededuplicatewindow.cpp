@@ -314,8 +314,7 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
             return;
         }
         if (!runCloseSequence()) {
-            show();
-            raise();
+            showAndRaise();
         }
     });
 
@@ -539,6 +538,11 @@ ImageDeduplicateWindow::~ImageDeduplicateWindow()
         m_fileOpPool->waitForDone();
     }
 }
+void ImageDeduplicateWindow::showAndRaise()
+{
+    liteShowWindow(this, true);
+}
+
 void ImageDeduplicateWindow::setEnablePixelDiff(bool enable) {
     m_enablePixelDiff.store(enable);
     // Optional: When closing pixel diff, clear the queue to be calculated to release memory/cancel work

@@ -165,6 +165,16 @@ public:
     bool sessionActive() const { return m_sessionActive; }
 
     /*
+     * Show the window and bring it to the front reliably.
+     *
+     * A bare show() is a no-op when Qt still believes the window is visible
+     * (WA_WState_Visible set) while the native window has been hidden - e.g.
+     * after closing the window from the taskbar. Use this for every "summon the
+     * window" path (the deduplicate button menu, queued sessions, etc.).
+     */
+    void showAndRaise();
+
+    /*
      * At the end of the import sorting session, the "final judgment for each pair of images" is exported.
      * It only makes sense in Deferred mode: the files are still in place, and pathA/pathB is the path during scanning.
      * state is the integer value of PairState; decisionSeq see PairInfo::decisionSeq.

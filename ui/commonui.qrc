@@ -3,6 +3,17 @@
          · scroll-chevron-*: The scroll bars of datasetkit should use the four scroll bars of TagListView;
            tqe was originally placed under :/icons/, but gi is not there, so here is a copy of :/common/.
          · The rest are used for the toolbar/right-click menu/folder card of the training set window. -->
+    <!-- Shared embedded fonts (Ubuntu Light/Regular/Bold + ShareTechMono for the
+         tqe console). Both programs include this qrc through common.pri, so the
+         font files live in common instead of a copy in every program. UFL.txt is
+         bundled alongside because the UFL requires the licence with a binary. -->
+    <qresource prefix="/common/fonts">
+        <file alias="Ubuntu-Light.ttf">fonts/Ubuntu-Light.ttf</file>
+        <file alias="Ubuntu-Regular.ttf">fonts/Ubuntu-Regular.ttf</file>
+        <file alias="Ubuntu-Bold.ttf">fonts/Ubuntu-Bold.ttf</file>
+        <file alias="ShareTechMono-Regular.ttf">fonts/ShareTechMono-Regular.ttf</file>
+        <file alias="UFL.txt">fonts/UFL.txt</file>
+    </qresource>
     <qresource prefix="/common">
         <file alias="scroll-chevron-up.svg">icons/scroll-chevron-up.svg</file>
         <file alias="scroll-chevron-down.svg">icons/scroll-chevron-down.svg</file>

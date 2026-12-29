@@ -8,6 +8,10 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace {
 const QColor kBorderColor(74, 74, 82);     // dark gray border
 /*
@@ -100,6 +104,20 @@ void raiseAfterPopups(QPointer<QWidget> guard, bool activate, int popupWaits, bo
 }
 }
 
+bool liteWindowReallyShown(const QWidget* window)
+{
+    if (!window || !window->isVisible())
+        return false;
+#ifdef Q_OS_WIN
+    const WId wid = window->internalWinId();
+    if (!wid)
+        return false;
+    return ::IsWindowVisible(reinterpret_cast<HWND>(wid)) != FALSE;
+#else
+    return true;
+#endif
+}
+
 void liteRaiseOnTop(QWidget* window, bool activate)
 {
     if (!window)
@@ -122,6 +140,35 @@ void liteRaiseOnTop(QWidget* window, bool activate)
     QTimer::singleShot(0, guard.data(), [guard, activate] {
         raiseAfterPopups(guard, activate, 0, true);
     });
+}
+
+void liteShowWindow(QWidget* window, bool activate)
+{
+    if (!window)
+        return;
+#ifdef Q_OS_WIN
+    /*
+     * Qt can keep WA_WState_Visible set while the native window is hidden
+     * (e.g. a frameless window closed from the taskbar). QWidget::show() is a
+     * no-op in that state, so reset the Qt-side visibility first and let
+     * show() run the real show path (ShowWindow + showEvent geometry).
+     */
+    if (window->isVisible() && !liteWindowReallyShown(window)) {
+        // Restore a sane size *before* hide(): hideEvent remembers the geometry,
+        // and an empty/0x0 one must not be stored.
+        if (window->width() <= 1 || window->height() <= 1) {
+            QSize sane = window->sizeHint();
+            if (!sane.isValid() || sane.isEmpty())
+                sane = window->minimumSizeHint();
+            if (sane.isValid() && !sane.isEmpty())
+                window->resize(sane);
+        }
+        window->hide();
+    }
+#endif
+    if (window->isHidden())
+        window->show();
+    liteRaiseOnTop(window, activate);
 }
 
 void LiteWidget::setContentWidget(QWidget* widget)
