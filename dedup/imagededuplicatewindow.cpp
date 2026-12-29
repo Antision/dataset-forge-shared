@@ -17,12 +17,34 @@
 #include <QDir>
 #include <QStandardPaths>
 #include <QThread>
+#include <QWindow>
+#include <QFile>
+#include <QRegularExpression>
+#include <QTime>
+#include <QMutexLocker>
 
 #include <cstdio>
 #include <chrono>
 
 using namespace std;
 using namespace cv;
+
+namespace {
+/*
+ * Panel line cleanup: drop the per-line "[yyyy-MM-dd HH:mm:ss]" wall-clock stamp
+ * (the detailed file already has its own [HH:mm:ss.zzz][level] prefix) and the
+ * "[auto] " marker, so the built-in log stays short and readable.
+ */
+QString sanitizePanelLogLine(QString line)
+{
+    static const QRegularExpression rxStamp(
+        QStringLiteral("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\]\\s*"));
+    line.remove(rxStamp);
+    if (line.startsWith(QStringLiteral("[auto] ")))
+        line.remove(0, 7);
+    return line;
+}
+}   // namespace
 using namespace dedup;
 
 // small BK-tree for uint64_t with hammingDistance metric
@@ -370,6 +392,15 @@ ImageDeduplicateWindow::ImageDeduplicateWindow(QWidget *parent)
     }
     /* Filter for large picture control: Navigation keys (Ctrl+A / ← / →) must have nothing to do with focus, see handleNavigationShortcut */
     if (m_display) m_display->installEventFilter(this);
+    /*
+     * Application-level filter: in filter mode Tab must exit the filter no matter
+     * which child has focus. Widgets intercept Tab for focus traversal before
+     * their keyPressEvent runs, so a window key handler alone can never see it.
+     * The handler only acts while m_filter.active and the receiver belongs to
+     * this window (see eventFilter).
+     */
+    if (QCoreApplication *app = QCoreApplication::instance())
+        app->installEventFilter(this);
 
     // The right-click menu of the operation button (each button only gives its own range variant), the left-click semantics remain unchanged
     setupActionButtonContextMenus();
@@ -545,11 +576,32 @@ void ImageDeduplicateWindow::keyPressEvent(QKeyEvent *event)
     const bool plain = (mods == Qt::NoModifier);
 
     /*
+     * Tab in filter state = exit the filter (same as the "finished" button).
+     * Must be handled here: the default Tab behavior is focus traversal and never
+     * leaves the filter; focus may also sit on the list/picture/log (their event
+     * filters forward this key too, see eventFilter).
+     */
+    if (event->key() == Qt::Key_Tab && mods == Qt::NoModifier) {
+        if (m_filter.active) {
+            finishSimilarityFilter();
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
+        return;
+    }
+
+    /*
      * Shift + a/s/d = Use the current pair as the anchor point to enter the filter (see startFilterFromCurrentPair):
      * Shift+A -> filter B (the anchor point is the picture B)
      * Shift+S -> filter both (A, B are all anchor points)
      * Shift+D -> filter A (the anchor point is the picture A)
      * Corresponds to a/s/d (remove B / remove both / remove A), just enter the screening first.
+     *
+     * In filter state the keys mean something different (see filterPairAction):
+     * a / s = remove the other side; d = undo the "remove other side" of the
+     * current row (restore the deleted pair) and keep filtering - d must NOT exit
+     * the filter (exit is Tab / finished).
      */
     if (event->key() == Qt::Key_Space && plain)
     {
@@ -563,7 +615,10 @@ void ImageDeduplicateWindow::keyPressEvent(QKeyEvent *event)
     else if (event->key() == Qt::Key_D)
     {
         if (shift)      startFilterFromCurrentPair(FilterEntryMode::FilterFromA);
-        else if (plain) on_btn_rm_a_clicked();
+        else if (plain) {
+            if (m_filter.active) filterRestoreRemovedB();
+            else                 on_btn_rm_a_clicked();
+        }
     }
     else if (event->key() == Qt::Key_S)
     {
@@ -659,7 +714,7 @@ void ImageDeduplicateWindow::selectAllPairsInList()
      * The big picture still shows the current pair. When pressing s/a, dispatchPairAction will see "Multiple Selection"
      * Thus taking the batch route.
      */
-    logLine(QStringLiteral("[%1] Ctrl+A: Select list all %2 Row %3")
+    logDetail(QStringLiteral("[%1] Ctrl+A: Select list all %2 Row %3")
                 .arg(nowStr()).arg(rows)
                 .arg(m_filter.active ? QStringLiteral("(filter results)") : QString()));
 }
@@ -1089,7 +1144,7 @@ bool ImageDeduplicateWindow::appendPairsIncremental(
     if (newPaths.size() > 50)
         return false;
     if (!newPaths.isEmpty() && !scanNewFilesSync(newPaths, &scanned)) {
-        logLine(QStringLiteral("[%1] Incremental pair update: scanning the new files failed")
+        logDetail(QStringLiteral("[%1] Incremental pair update: scanning the new files failed")
                     .arg(nowStr()), true);
         return false;
     }
@@ -1157,7 +1212,7 @@ bool ImageDeduplicateWindow::appendPairsIncremental(
     m_explicitStates = states;
     const int epoch = m_dataEpoch.load(std::memory_order_relaxed);
     rebuildPairList();
-    logLine(QStringLiteral("[%1] Incremental pair update: +%2 pairs, +%3 files")
+    logDetail(QStringLiteral("[%1] Incremental pair update: +%2 pairs, +%3 files")
                 .arg(nowStr()).arg(added).arg(scanned.size()));
     lk.unlock();
     // computeAllPixelDiffsAndResort() takes m_mutex itself; never call it while
@@ -1181,8 +1236,8 @@ void ImageDeduplicateWindow::loadPairSessionWithStates(
         m_importSessionActive = true;
         m_importScanDone.store(true, std::memory_order_relaxed);
         m_fileOpMode = FileOpMode::Deferred;
-        logLine(QString("[%1] Reusing the loaded %2-pair batch (no rescan, no pix diff)")
-                    .arg(nowStr()).arg(pairs.size()));
+        openSessionLog(QStringLiteral("pairs_reuse"));
+        logLine(QStringLiteral("Reuse loaded batch: %1 pair(s)").arg(pairs.size()));
         return;
     }
 
@@ -1195,6 +1250,7 @@ void ImageDeduplicateWindow::loadPairSessionWithStates(
         m_importSessionActive = true;
         m_importScanDone.store(true, std::memory_order_relaxed);
         m_fileOpMode = FileOpMode::Deferred;
+        openSessionLog(QStringLiteral("pairs_append"));
         return;
     }
 
@@ -1219,14 +1275,13 @@ void ImageDeduplicateWindow::loadPairSessionWithStates(
     std::unique_lock<std::shared_mutex> lk(m_mutex);
     m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
     clearState();
+    openSessionLog(QStringLiteral("pairs"));
 
     // clearState After setting: at the end of the scan onWorkerScanFinished To use it to build pair
     m_explicitPairs = pairs;
     m_explicitStates = states;
 
-    logLine(QString("[%1] Starting tag-merge compare session: %2 pairs / %3 files "
-                    "[all file operations deferred]")
-                .arg(nowStr()).arg(pairs.size()).arg(paths.size()));
+    logLine(QStringLiteral("Compare %1 pair(s) / %2 file(s)").arg(pairs.size()).arg(paths.size()));
     setProgressPhaseScanning();
 
     m_worker->startScanFiles(paths, m_dataEpoch.load(std::memory_order_relaxed));
@@ -1249,6 +1304,7 @@ void ImageDeduplicateWindow::loadZipCompareSession(const QVector<ZipCompareFolde
     std::unique_lock<std::shared_mutex> lk(m_mutex);
     m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
     clearState();
+    openSessionLog(QStringLiteral("zip"));
     /*
      * clearState will reset m_zipCompareMode (it belongs to the "last round of data set" state),
      * So it must be opened again here.
@@ -1261,9 +1317,7 @@ void ImageDeduplicateWindow::loadZipCompareSession(const QVector<ZipCompareFolde
         else                    ++dirsB;
     }
 
-    logLine(QStringLiteral("[%1] clear file Session: A (compressed package content) %2 directories / B (scattered images) %3 directories"
-                           "[all file operations deferred]")
-                .arg(nowStr()).arg(dirsA).arg(dirsB));
+    logLine(QStringLiteral("clear file compare: A %1 dir(s) / B %2 dir(s)").arg(dirsA).arg(dirsB));
     setProgressPhaseScanning();
 
     m_worker->startScan(folders, m_dataEpoch.load(std::memory_order_relaxed));
@@ -1345,7 +1399,7 @@ void ImageDeduplicateWindow::clearState()
      * That wait ensures that the execution is actually completed.
      */
     if (!m_exactDupMoves.isEmpty() && !m_autoDupFinalized) {
-        logLine(QStringLiteral("[%1] A new round begins: Completely repeat the attribution according to the manual decision-making of the previous round.")
+        logDetail(QStringLiteral("[%1] A new round begins: Completely repeat the attribution according to the manual decision-making of the previous round.")
                     .arg(nowStr()));
         finalizeExactDuplicateOwnership(/*uiRefresh=*/false);
     }
@@ -1373,7 +1427,7 @@ void ImageDeduplicateWindow::clearState()
      * But the button copy and the filter mark of the list must be reset, otherwise when the new data set comes in, remove A will still read finished.
      */
     if (m_filter.active) {
-        logLine(QStringLiteral("[%1] Dataset reset: Abandoning ongoing filtering").arg(nowStr()), true);
+        logLine(QStringLiteral("[%1] Dataset reset").arg(nowStr()), true);
         m_filter = PairFilterSession();
     }
     updateFilterUi();
@@ -1503,13 +1557,16 @@ void ImageDeduplicateWindow::on_btn_stop_clicked()
 void ImageDeduplicateWindow::onWorkerScanProgress(int done, int total)
 {
     requestProgressRefresh(/*scanning=*/true, done, total);
-    if (done == total || done % 10 == 0)
-        ui.pte_log->appendPlainText(QString("Scan: %1 / %2").arg(done).arg(total));
+    // Progress is shown by the progress bar; per-10-file lines flooded pte_log.
 }
 
 void ImageDeduplicateWindow::onWorkerLog(const QString &msg)
 {
-    ui.pte_log->appendPlainText(msg);
+    writeDetailedLog(msg, 0);
+    // Detailed scan statistics stay in the log file; the window already shows
+    // the concise "Scan done: N files" summary. Exceptions still surface.
+    if (msg.contains(QStringLiteral("exception")) || msg.contains(QStringLiteral("Exception")))
+        appendPanelLog(sanitizePanelLogLine(msg));
 }
 
 void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
@@ -1643,7 +1700,7 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
         std::min<size_t>({ tasks.size(), cpuCap, memCap, kPixDiffMaxWorkers })
         );
 
-    logLine(QString("[%1] Pixel comparison: %2 tasks, maximum image %3 MP%4, single task about %5 MB,"
+    logDetail(QString("[%1] Pixel comparison: %2 tasks, maximum image %3 MP%4, single task about %5 MB,"
                     "Concurrency %6 (CPU upper limit %7 / memory budget %8 MB)")
                 .arg(nowStr()).arg(tasks.size())
                 .arg(maxPixels / 1000000.0, 0, 'f', 1)
@@ -1715,7 +1772,7 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
          * clear file There is an additional record in the log that looks like an error.
          */
         if (epoch == m_dataEpoch.load(std::memory_order_relaxed)) {
-            logLine(QString("[%1] Pixel comparison concurrent phase completed: %2 pair, taking %3 seconds, concurrent %4%5")
+            logDetail(QString("[%1] Pixel comparison concurrent phase completed: %2 pair, taking %3 seconds, concurrent %4%5")
                         .arg(nowStr()).arg(done).arg(bulkTimer.elapsed() / 1000.0, 0, 'f', 1)
                         .arg(workerCount)
                         .arg(notTicked > 0
@@ -1755,7 +1812,7 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
             }
         }
         if (!retry.empty() && epoch == m_dataEpoch) {
-            logLine(QString("[%1] There is %2, the pixel comparison of the picture is not calculated, single-thread computation (up to %3 pairs / %4 seconds)")
+            logDetail(QString("[%1] There is %2, the pixel comparison of the picture is not calculated, single-thread computation (up to %3 pairs / %4 seconds)")
                         .arg(nowStr()).arg(retry.size()).arg(kPixelDiffMaxSerialRetries)
                         .arg(kPixelDiffRepairBudgetMs / 1000));
             QElapsedTimer repairTimer;
@@ -1773,7 +1830,7 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
                 ++done;
             }
             if (skipped > 0) {
-                logLine(QString("[%1] Compensation is closed in advance: %2 pairs have been compensated, and %3 pairs are left to be calculated."
+                logDetail(QString("[%1] Compensation is closed in advance: %2 pairs have been compensated, and %3 pairs are left to be calculated."
                                 "(It will be automatically compensated when switching to those pictures)")
                             .arg(nowStr()).arg(done).arg(skipped));
             }
@@ -1788,10 +1845,10 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
     sortTimer.start();
     sortPairsFromIndex(/*startIndex=*/-1, epoch);
     if (epoch == m_dataEpoch) {
-        logLine(QString("[%1] Pixel comparison sorting completed: %2 seconds (total time %3 seconds)")
+        logDetail(QString("[%1] Pixel comparison sorting completed: %2 seconds (total time %3 seconds)")
                     .arg(nowStr()).arg(sortTimer.elapsed() / 1000.0, 0, 'f', 2)
                     .arg(bulkTimer.elapsed() / 1000.0, 0, 'f', 1));
-        logLine("All pixels have been calculated and sorted");
+        logDetail("All pixels have been calculated and sorted");
     }
 
     // pixel diff After calculation and rearrangement, the position of each item in m_pairs may have changed;
@@ -1849,12 +1906,12 @@ void ImageDeduplicateWindow::computeAllPixelDiffsAndResort(int epoch)
              * displayPairByIndex is **intentionally not cut** when the display image is not ready (see its comments),
              * It will wait until the background is loaded before calling back. Therefore, it is necessary to distinguish whether "no jump" means not calling or waiting for the picture.
              */
-            self->logLine(QString("[%1] Return to the first one after rearrangement Pending: pair %2").arg(nowStr()).arg(target));
+            self->logDetail(QString("[%1] Return to the first one after rearrangement Pending: pair %2").arg(nowStr()).arg(target));
             // displayPairByIndex will take the shared lock, cut currentIndex, select the synchronization list and prefetch the window
             self->displayPairByIndex(target, epoch);
             return;
         }
-        self->logLine(QString("[%1] There is no Pending after rearrangement (keep the current pair)").arg(nowStr()));
+        self->logDetail(QString("[%1] There is no Pending after rearrangement (keep the current pair)").arg(nowStr()));
 
         // None Pending (all processed): Rebuild the display window according to the current index
         int center = -1;
@@ -1905,10 +1962,10 @@ void ImageDeduplicateWindow::writeShaSnapshotsFromScan()
         QString err;
         const int n = dedup::writeShaRecords(i.key(), i.value(), &err);
         if (n >= 0)
-            logLine(QStringLiteral("[%1] [Cache] current_sha256.json Update %2 Article: %3")
+            logDetail(QStringLiteral("[%1] [Cache] current_sha256.json Update %2 Article: %3")
                         .arg(nowStr()).arg(n).arg(QDir::toNativeSeparators(i.key())), true);
         else
-            logLine(QStringLiteral("[%1] [Cache] current_sha256.json Writeback failed: %2")
+            logDetail(QStringLiteral("[%1] [Cache] current_sha256.json Writeback failed: %2")
                         .arg(nowStr()).arg(err), true);
     }
 }
@@ -1941,7 +1998,7 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
                 if (fe.currentPath.isEmpty()) fe.currentPath = fe.originalPath;
             }
         }
-        logLine(QString("[%1] Scan finished: %2 files").arg(nowStr()).arg(m_files.size()));
+        logLine(QStringLiteral("[%1] Scan done: %2 file(s)").arg(nowStr()).arg(m_files.size()));
 
         /*
          * remove cover gives explicit A/B. Right: pair must be built as it is.
@@ -2007,7 +2064,7 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
             resMoved = dedupeResourceFiles();
         }
         if (resMoved > 0) {
-            logLine(QStringLiteral("[%1] Resource file: %2 duplicates moved into duplicate")
+            logDetail(QStringLiteral("[%1] Resource file: %2 duplicates moved into duplicate")
                         .arg(nowStr()).arg(resMoved));
         }
     }
@@ -2046,7 +2103,7 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
      * · Rebuild List Large -> List Model Build/First Display
      */
     if (tAnalyzeMs + tBuildMs + tPostMs + tRebuildMs > 500) {
-        logLine(QStringLiteral("[%1] [Time consuming] Post-scan processing %2ms (catalog-level determination %3 / build pair %4 / position + shift repetition %5 / rebuild list %6)")
+        logDetail(QStringLiteral("[%1] [Time consuming] Post-scan processing %2ms (catalog-level determination %3 / build pair %4 / position + shift repetition %5 / rebuild list %6)")
                     .arg(nowStr())
                     .arg(tAnalyzeMs + tBuildMs + tPostMs + tRebuildMs)
                     .arg(tAnalyzeMs).arg(tBuildMs).arg(tPostMs).arg(tRebuildMs), true);
@@ -2054,7 +2111,7 @@ void ImageDeduplicateWindow::onWorkerScanFinished(const QVector<FileEntry>& file
 
     // There are directory pairs that require manual direction determination -> pop up the FolderCompareWidget queue after the scan is completed
     if (m_waitingFolderDecision) {
-        logLine(QStringLiteral("[%1] Directory direction is not determined: already built %2 For similar pictures, waiting for Folder Compare to select")
+        logDetail(QStringLiteral("[%1] Directory direction is not determined: already built %2 For similar pictures, waiting for Folder Compare to select")
                     .arg(nowStr()).arg(m_pairs.size()));
         /*
          * When the user selects in FolderCompare, pix diff runs in the background.
@@ -2150,7 +2207,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
      * Skip directly when you arrive in the middle of filtering (it will not be supplemented after exiting filtering, and sorting only affects the browsing order).
      */
     if (m_filter.active) {
-        logLine(QStringLiteral("[%1] Filtering in progress, skip this entire table rearrangement").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Filtering in progress, skip this entire table rearrangement").arg(nowStr()));
         return;
     }
 
@@ -2336,7 +2393,7 @@ void ImageDeduplicateWindow::sortPairsFromIndex(int startIndex, int epoch)
             }
             if (rank.size() > show)
                 parts << QStringLiteral("…a total of %1 groups").arg(rank.size());
-            logLine(QStringLiteral("[%1] Directory group sorting: %2")
+            logDetail(QStringLiteral("[%1] Directory group sorting: %2")
                         .arg(nowStr(), parts.join(QStringLiteral(", "))));
         }
     }
@@ -3122,7 +3179,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                 QStringList parts;
                 for (auto it = m_dirScore.constBegin(); it != m_dirScore.constEnd(); ++it)
                     parts << QStringLiteral("%1=%2").arg(QFileInfo(it.key()).fileName()).arg(it.value());
-                logLine(QStringLiteral("[%1] Directory quality score (by duplicate pairs): %2")
+                logDetail(QStringLiteral("[%1] Directory quality score (by duplicate pairs): %2")
                             .arg(nowStr(), parts.join(QStringLiteral(", "))));
             }
 
@@ -3149,7 +3206,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
                 }
             }
             if (swapped)
-                logLine(QStringLiteral("[%1] Image pair placement: %2 Pair adjustment according to quality/collection direction A/B")
+                logDetail(QStringLiteral("[%1] Image pair placement: %2 Pair adjustment according to quality/collection direction A/B")
                             .arg(nowStr()).arg(swapped));
         }
     }
@@ -3233,7 +3290,7 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
     };
     std::sort(m_pairs.begin(), m_pairs.end(), cmpFilePath);
     if (folderModeForSort)
-        logLine(QStringLiteral("[%1] Picture pair sorting: Group by directory pair (%2 group)")
+        logDetail(QStringLiteral("[%1] Picture pair sorting: Group by directory pair (%2 group)")
                     .arg(nowStr())
                     .arg([this]() {
                         QSet<QString> keys;
@@ -3249,12 +3306,14 @@ void ImageDeduplicateWindow::buildPairsFromFiles(int epoch)
      * "Geometric pre-screening skip" and "ORB exclusive hit" are used to determine whether this pre-screening has any damage recall
      * (Exclusive hits = pHash/dHash are not close, only ORB is right).
      */
-    logLine(QStringLiteral("[%1] Create pairs: %2 files -> %3 pairs of similar pictures (completely duplicate candidate %4 pairs);"
+    logDetail(QStringLiteral("[%1] Create pairs: %2 files -> %3 pairs of similar pictures (completely duplicate candidate %4 pairs);"
                            "Candidate pairs %5, ORB is more accurate than %6 times + multiplexed %7 times (stage time consumption %8ms, parallel),"
                            "Geometric prescreen skipped %9 times, ORB exclusively hit %10 pair")
                 .arg(nowStr()).arg(nFiles).arg(m_pairs.size()).arg(m_exactDupCandidates.size())
                 .arg(candTotal).arg(orbCompareCount).arg(orbCacheReuse).arg(orbCompareMs)
                 .arg(orbSkippedByGeometry).arg(orbOnlyHits));
+    logLine(QStringLiteral("[%1] Similar pairs: %2 file(s) -> %3 pair(s)")
+                .arg(nowStr()).arg(nFiles).arg(m_pairs.size()));
 
 }
 
@@ -3632,7 +3691,7 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
              */
             if (m_displayNotReadyLoggedIndex != index) {
                 m_displayNotReadyLoggedIndex = index;
-                logLine(QString("[%1] The display picture of pair %2 is not ready yet, and the switching is suspended (to avoid inconsistency between the picture and the operation object)")
+                logDetail(QString("[%1] The display picture of pair %2 is not ready yet, and the switching is suspended (to avoid inconsistency between the picture and the operation object)")
                             .arg(nowStr()).arg(index));
             }
 
@@ -3655,7 +3714,7 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
                  * Be careful not to manually pick up the lock here and update the sidebar: displayPairByIndex will go through the complete process.
                  * (List selection, prefetching, file cache synchronization), if you copy half of it manually, it is easy to miss.
                  */
-                logLine(QString("[%1] pair %2 The display image is not loaded within 8 seconds. Process as loading failure (display blank) \n %3")
+                logDetail(QString("[%1] pair %2 The display image is not loaded within 8 seconds. Process as loading failure (display blank) \n %3")
                             .arg(nowStr()).arg(index)
                             .arg(displayPairPathsForLog(index)), true, 3);
                 /*
@@ -3777,7 +3836,7 @@ void ImageDeduplicateWindow::displayPairByIndex(int index,int epoch,
             }
             m_switchInfoPending = false;
             setPairActionButtonsEnabled(true);
-            logLine(QString("[%1] The display diagram of pair %2 has not been drawn within 3 seconds and has been forced to end (this pair is already in the control)")
+            logDetail(QString("[%1] The display diagram of pair %2 has not been drawn within 3 seconds and has been forced to end (this pair is already in the control)")
                         .arg(nowStr()).arg(index), true, 1);
         });
     }
@@ -4008,7 +4067,7 @@ void ImageDeduplicateWindow::advanceToNextPendingIfOn(const std::shared_ptr<Pair
     const int nextIndex = findNextPending();
     if (nextIndex >= 0 && nextIndex < (int)m_pairs.size()) {
         displayPairByIndex(nextIndex, m_dataEpoch);
-        logLine(QString("[%1] Successful placement, advance to pair %2").arg(nowStr()).arg(nextIndex));
+        logDetail(QString("[%1] Successful placement, advance to pair %2").arg(nowStr()).arg(nextIndex));
     } else {
         showNoMorePairs();
     }
@@ -4577,7 +4636,7 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
         if (pairptr->state == PairState::Skipped) {
             pairptr->state = invalidStateFromMask(pairptr->invalidMask);
             pairptr->removedMask = 0;
-            logLine(QStringLiteral("[%1] The skipped pair has been restored (ending status %2; no files need to be moved back)")
+            logDetail(QStringLiteral("[%1] The skipped pair has been restored (ending status %2; no files need to be moved back)")
                         .arg(nowStr(), QString::fromUtf8(pairStateName(pairptr->state))), true);
             return true;
         }
@@ -4585,7 +4644,7 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
         const int causeA = pairptr->invalidCauseForA - 1;
         const int causeB = pairptr->invalidCauseForB - 1;
         const int cause = (causeA >= 0) ? causeA : causeB;
-        logLine(QStringLiteral("[%1] Refuse to restore the invalid pair to Pending (it does not have the deleted pictures of this pair,"
+        logDetail(QStringLiteral("[%1] Refuse to restore the invalid pair to Pending (it does not have the deleted pictures of this pair,"
                                "It failed due to being implicated by other pairs); please go to pair %2 to modify it.")
                     .arg(nowStr()).arg(cause >= 0 ? QString::number(cause)
                                                   : QStringLiteral("(unknown)")), true);
@@ -4622,6 +4681,81 @@ bool ImageDeduplicateWindow::restorePairToPending(std::shared_ptr<PairInfo> pair
     return true;
 }
 
+void ImageDeduplicateWindow::restoreRemovedSide(int pairIndex, bool sideA)
+{
+    if (blockedByFolderDecision(QStringLiteral("Restore side")))
+        return;
+
+    std::shared_lock<std::shared_mutex> lk(m_mutex);
+    MMutexScope mScope(g_iwdMMutexDepth);
+    std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
+
+    if (pairIndex < 0 || pairIndex >= (int)m_pairs.size())
+        return;
+    std::shared_ptr<PairInfo> p = m_pairs[pairIndex];
+    if (!p) return;
+
+    const quint8 bit = sideA ? SideBitA : SideBitB;
+    bool ok = false;
+    QString failWhy;
+    {
+        std::lock_guard<std::mutex> lkState(p->stateMutex);
+        const quint8 own = ownRemovalBits(p->state, p->removedMask);
+        if (!(own & bit)) {
+            failWhy = sideA ? QStringLiteral("A was not removed by this pair")
+                            : QStringLiteral("B was not removed by this pair");
+        } else {
+            const int idx = sideA ? p->idxA : p->idxB;
+            if (idx < 0 || idx >= (int)m_files.size()) {
+                failWhy = QStringLiteral("Invalid picture index");
+            } else {
+                bool fileOk = true;
+                if (m_files[idx].inDuplicate)
+                    fileOk = restoreFromDuplicate(idx, p);
+                if (!fileOk) {
+                    failWhy = QStringLiteral("Failed to move the picture back from duplicate");
+                } else {
+                    markRelatedPairsValidState(m_files[idx], p, true);
+                    const quint8 rest = quint8(own & ~bit);
+                    if (isInvalidPairState(p->state)) {
+                        /* Still invalid because of the other side; only clear this side's own-removal bit */
+                        p->removedMask = rest;
+                    } else {
+                        p->removedMask = 0;
+                        if (rest == 0)             p->state = PairState::Pending;
+                        else if (rest == SideBitA) p->state = PairState::RemovedA;
+                        else if (rest == SideBitB) p->state = PairState::RemovedB;
+                        else                       p->state = PairState::RemovedBoth;
+                    }
+                    ++p->decisionSeq;
+                    ok = true;
+                }
+            }
+        }
+    }
+
+    if (!ok) {
+        createFloatingLabel(this, failWhy);
+        logDetail(QStringLiteral("[%1] Restore %2 failed for pair %3: %4")
+                      .arg(nowStr(), sideA ? QStringLiteral("A") : QStringLiteral("B"))
+                      .arg(pairIndex).arg(failWhy), true, 3);
+        return;
+    }
+
+    /*
+     * Restoring a file flips sibling pairs referencing it back from Invalid to valid
+     * (markRelatedPairsValidState above), so rebuild the whole table like the other
+     * multi-row state changes.
+     */
+    finalizePairStateChange(DuplicatePairListView::ScrollNever);
+    dedupenv::playSound(DedupSound::SingleAction);
+    createFloatingLabel(this, sideA ? QStringLiteral("Restored A") : QStringLiteral("Restored B"));
+    logLine(QStringLiteral("[%1] Restore %2: pair %3")
+                .arg(nowStr(), sideA ? QStringLiteral("A") : QStringLiteral("B")).arg(pairIndex));
+    if (m_currentIndex == pairIndex)
+        displayPairByIndex(pairIndex, m_dataEpoch, DuplicatePairListView::ScrollNever);
+}
+
 void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                                               ActionRecord::Type type)
 {
@@ -4630,7 +4764,7 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
     if (m_filter.active) {
         // The batch will extend beyond the filter list, conflicting with the semantics of "only sort these pairs"
         createFloatingLabel(this, QStringLiteral("Batch operations cannot be used in filtering state"));
-        logLine(QStringLiteral("[%1] Ignore batch operations in filtering state").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Ignore batch operations in filtering state").arg(nowStr()));
         return;
     }
 
@@ -4743,7 +4877,7 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
                                 p->removedMask = 0;
                             }
 
-                            logLine(QStringLiteral("[%1] Batch modification: restore the reserved side first %2 (pair %3)")
+                            logDetail(QStringLiteral("[%1] Batch modification: restore the reserved side first %2 (pair %3)")
                                         .arg(nowStr(),
                                              QDir::toNativeSeparators(
                                                  m_files[keepIdx].currentPath),
@@ -4813,7 +4947,7 @@ void ImageDeduplicateWindow::applyBatchAction(const QVector<int> &pairIndices,
         advanceToNextPendingAfterBatch();
     }
 
-    logLine(QString("[%1] Batch operation completed, a total of %2 / %3 pair processed")
+    logLine(QStringLiteral("[%1] Batch: %2/%3 pair(s) processed")
                 .arg(nowStr()).arg(applied).arg(ordered.size()), true);
     if (skippedInvalid > 0) {
         logLine(QStringLiteral("[%1] Batch operation skips %2 pairs (the side to be deleted is no longer there,"
@@ -5381,7 +5515,7 @@ void ImageDeduplicateWindow::onDisplayPairLoadFailed(int pairIndex, int epoch,
 
     // Neighbors in the prefetch window failed: it does not affect the screen, just record one line for the first time, do not refresh the screen
     if (firstFailure) {
-        logLine(QString("[%1] pair %2 Prefetch failed (current display is not affected): %3")
+        logDetail(QString("[%1] pair %2 Prefetch failed (current display is not affected): %3")
                     .arg(nowStr()).arg(pairIndex).arg(detail), false, 1);
     }
 }
@@ -5427,7 +5561,7 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
              * The normal process cannot reach this point, so keep a log:
              * Next time "information box blacked out" appears, read this first instead of guessing from the interface.
              */
-            logLine(QString("[%1] The sidebar information of pair %2 cannot be calculated (idxA=%3 idxB=%4 files=%5)")
+            logDetail(QString("[%1] The sidebar information of pair %2 cannot be calculated (idxA=%3 idxB=%4 files=%5)")
                         .arg(nowStr()).arg(pairIndex)
                         .arg(PairPtr ? PairPtr->idxA : -1)
                         .arg(PairPtr ? PairPtr->idxB : -1)
@@ -5497,7 +5631,7 @@ void ImageDeduplicateWindow::displayPair(shared_ptr<PairInfo> PairPtr,int epoch)
                     QString("[%1] The picture of pair %2 cannot be loaded, the display area has been cleared (the previous pair is no longer displayed)")
                         .arg(nowStr()).arg(pairIndex));
             } else {
-                logLine(QString("[%1] pair %2 The display image misses the cache and has been transferred to background loading")
+                logDetail(QString("[%1] pair %2 The display image misses the cache and has been transferred to background loading")
                             .arg(nowStr()).arg(pairIndex));
             }
         } else {
@@ -5671,11 +5805,11 @@ void ImageDeduplicateWindow::computePixelForPairCore(std::shared_ptr<PairInfo> p
                  * pix diff = 1 but there is no way to check.
                  */
                 m = cv::Mat();
-                logLine(QString("[%1] Pixel comparison: Conversion to BGR failed: %2")
+                logDetail(QString("[%1] Pixel comparison: Conversion to BGR failed: %2")
                             .arg(nowStr()).arg(QString::fromUtf8(e.what())), false, 3);
             } catch (...) {
                 m = cv::Mat();
-                logLine(QString("[%1] Pixel comparison: conversion to BGR failed (unknown exception, probably insufficient memory)").arg(nowStr()), false, 3);
+                logDetail(QString("[%1] Pixel comparison: conversion to BGR failed (unknown exception, probably insufficient memory)").arg(nowStr()), false, 3);
             }
         };
 
@@ -5958,7 +6092,7 @@ bool ImageDeduplicateWindow::handlePixelDiffFailure(std::shared_ptr<PairInfo> pa
      * · The upper limit has been reached -> Warning(3): This pair will never be calculated, the user should know.
      * In the past, it was always Info, and it was mixed with "real faults" and the severity was not clear.
      */
-    logLine(QString("[%1] Pixel comparison failed (%2 time): %3 —— %4")
+    logDetail(QString("[%1] Pixel comparison failed (%2 time): %3 —— %4")
                 .arg(nowStr()).arg(fails).arg(reason)
                 .arg(latched ? QStringLiteral("Retry limit reached, marked as calculated (=1)")
                              : QStringLiteral("Will try again later")),
@@ -6367,8 +6501,20 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
         if (blockedByFolderDecision(QStringLiteral("Ctrl+ click")))
             return;
         if (m_filter.active) {
-            // The anchor point in the filter is always nailed to A, and "delete the other side" is RemoveB
-            filterApplyAction(ActionRecord::RemoveB);
+            /*
+             * Ctrl+left-click = keep the picture currently on screen (same rule as
+             * the normal mode below).
+             *   · Showing A: A is the anchor (removed when entering the filter),
+             *     keeping it deletes the other side B -> RemoveB.
+             *   · Showing B: B is the only live side left in this row; keeping B
+             *     must NOT delete B. The "other side" is the anchor which is
+             *     already gone, so this row is resolved as kept -> Skip (which
+             *     also undoes any own removal of B if it had been deleted before).
+             */
+            if (m_showingA)
+                filterApplyAction(ActionRecord::RemoveB);
+            else
+                filterApplyAction(ActionRecord::Skip);
             return;
         }
 
@@ -6383,7 +6529,7 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
                 m_awaitFileOpPair.reset();
             else if (pairPtr == m_awaitFileOpPair) {
                 createFloatingLabel(this, QStringLiteral("This pair is still waiting for the results of the disk operation. Please wait a moment."));
-                logLine(QString("[%1] Ignore Ctrl+ click: The last operation is still waiting for placement.").arg(nowStr()));
+                logDetail(QString("[%1] Ignore Ctrl+ click: The last operation is still waiting for placement.").arg(nowStr()));
                 return;
             }
         }
@@ -6392,6 +6538,10 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
 
         {
             std::lock_guard<std::mutex> lkState(pairPtr->stateMutex);
+            if (pairLooksInvalid(pairPtr->state, pairPtr->invalidMask)) {
+                createFloatingLabel(this, QStringLiteral("This pair is invalid; use its right-click menu (Restore / Jump / Remove)"));
+                return;
+            }
             applyActionToPair(pairPtr, type);
         }
         /*
@@ -6405,14 +6555,14 @@ void ImageDeduplicateWindow::onDisplayLeftClicked()
         refreshPairListRow(m_currentIndex);
         finalizePairStateChange(DuplicatePairListView::ScrollNever);
 
-        logLine(QString("[%1] Ctrl+click performed remove (%2)").arg(nowStr()).arg((type==ActionRecord::RemoveA) ? "RemoveA" : "RemoveB"));
+        logDetail(QString("[%1] Ctrl+click performed remove (%2)").arg(nowStr()).arg((type==ActionRecord::RemoveA) ? "RemoveA" : "RemoveB"));
 
         /*
          * The same set of buttons as a/s/d/: this step is really joining the team. Don’t move forward yet. rename.
          * Success -> advance in handleFileOpResult; failure -> status rollback, stay in this pair and prompt to retry/skip.
          */
         if (holdAdvanceUntilFileOpsSettle(pairPtr)) {
-            logLine(QString("[%1] Ctrl+click: pair %2 The disk operation has been submitted, wait until the disk is placed before moving forward")
+            logDetail(QString("[%1] Ctrl+click: pair %2 The disk operation has been submitted, wait until the disk is placed before moving forward")
                         .arg(nowStr()).arg(m_currentIndex));
             return;
         }
@@ -6455,7 +6605,7 @@ void ImageDeduplicateWindow::applyActionToPair(shared_ptr<PairInfo> pairptr, Act
      */
     if (idxA < 0 || idxA >= (int)m_files.size()
         || idxB < 0 || idxB >= (int)m_files.size()) {
-        logLine(QString("[%1] applyActionToPair Skip: File subscript out of bounds idxA=%2 idxB=%3 files=%4")
+        logDetail(QString("[%1] applyActionToPair Skip: File subscript out of bounds idxA=%2 idxB=%3 files=%4")
                     .arg(nowStr()).arg(idxA).arg(idxB).arg(m_files.size()), true, 3);
         return;
     }
@@ -6933,7 +7083,7 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
     }
 
     for (const QString &n : std::as_const(notes))
-        logLine(QString("[%1] %2").arg(nowStr()).arg(n));
+        logDetail(QString("[%1] %2").arg(nowStr()).arg(n));
 
     /*
      * ===== Have the operations of this pair been finalized =====
@@ -6999,7 +7149,7 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
 
     if (ok) {
         if (op.restore)
-            logLine(QString("[%1] Restored from duplicate: %2 → %3")
+            logDetail(QString("[%1] Restored from duplicate: %2 → %3")
                         .arg(nowStr()).arg(op.from).arg(op.to), true);
 
         /*
@@ -7021,7 +7171,7 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         if (awaitSettled && stillOnAwaitPair)
             advanceToNextPendingIfOn(op.pair);
         else if (awaitSettled)
-            logLine(QString("[%1] The file operation of this pair has been completed (the user is no longer in that pair and will not automatically advance)")
+            logDetail(QString("[%1] The file operation of this pair has been completed (the user is no longer in that pair and will not automatically advance)")
                         .arg(nowStr()));
 
         int cur = -1, pending = -1;
@@ -7062,10 +7212,10 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
                 if (keepIdx >= 0 && keepIdx < (int)m_files.size()
                     && !m_files[keepIdx].inDuplicate) {
                     if (moveToDuplicate(keepIdx, nullptr)) {
-                        logLine(QStringLiteral("[%1] Full duplicate ownership change: %2 -> duplicate")
+                        logDetail(QStringLiteral("[%1] Full duplicate ownership change: %2 -> duplicate")
                                     .arg(nowStr(), m_files[keepIdx].originalPath));
                     } else {
-                        logLine(QStringLiteral("[%1] Complete duplicate ownership change failed (leave the status quo): %2")
+                        logDetail(QStringLiteral("[%1] Complete duplicate ownership change failed (leave the status quo): %2")
                                     .arg(nowStr(), m_files[keepIdx].originalPath), true, 3);
                     }
                 }
@@ -7167,7 +7317,7 @@ void ImageDeduplicateWindow::handleFileOpResult(const PendingFileOp &op, bool ok
         }
         markRelatedPairsValidState(file, op.pair, op.restore ? false : true);
         if (stateRolled)
-            logLine(QString("[%1] The pair state has been rolled back (the move has not taken effect)").arg(nowStr()), true);
+            logDetail(QString("[%1] The pair state has been rolled back (the move has not taken effect)").arg(nowStr()), true);
     }
 
     // Let the list immediately display the status after rollback (the depth has been registered by the macro above, here it is shared holding)
@@ -7318,26 +7468,96 @@ bool ImageDeduplicateWindow::restoreFromDuplicate(int fileIdx, std::shared_ptr<P
     return true;
 }
 
-void ImageDeduplicateWindow::logLine(const QString &s, bool isAuto, int level)
+void ImageDeduplicateWindow::writeDetailedLog(const QString &line, int level)
 {
-    QString line = s;
-    if (isAuto) line = QString("[auto] %1").arg(s);
-
-    if (QThread::currentThread() != this->thread()) {
-        QMetaObject::invokeMethod(this, [this, line, isAuto, level]() { logLine(line, isAuto, level); }, Qt::QueuedConnection);
+    if (m_sessionLogPath.isEmpty())
         return;
-    }
+    QMutexLocker lock(&m_sessionLogMutex);
+    QFile f(m_sessionLogPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Append))
+        return;
+    if (f.size() > 64 * 1024 * 1024)
+        return;   // do not fill the RAM disk
+    const QString stamp = QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz"));
+    f.write(QStringLiteral("[%1][%2] %3\n").arg(stamp).arg(level).arg(line).toUtf8());
+}
 
+void ImageDeduplicateWindow::appendPanelLog(const QString &line)
+{
+    if (!ui.pte_log)
+        return;
     ui.pte_log->appendPlainText(line);
     QScrollBar *bar = ui.pte_log->verticalScrollBar();
-    if (bar) bar->setValue(bar->maximum());
+    if (bar)
+        bar->setValue(bar->maximum());
+}
 
+void ImageDeduplicateWindow::openSessionLog(const QString &tag)
+{
+    const QString base = dedupenv::logDir();
+    QString path;
+    if (!base.isEmpty()) {
+        const QString dir = base + QStringLiteral("/dedup_window");
+        if (QDir().mkpath(dir)) {
+            path = dir + QStringLiteral("/dedup_%1_%2.log")
+                            .arg(tag, QDateTime::currentDateTime().toString(
+                                          QStringLiteral("yyyyMMdd_HHmmss_zzz")));
+        }
+    }
+    {
+        QMutexLocker lock(&m_sessionLogMutex);
+        m_sessionLogPath = path;
+        if (!path.isEmpty()) {
+            QFile f(path);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                f.write(QStringLiteral("=== image deduplicate window log  %1  (%2) ===\n")
+                            .arg(QDateTime::currentDateTime().toString(
+                                     QStringLiteral("yyyy-MM-dd HH:mm:ss")), tag)
+                            .toUtf8());
+            }
+        }
+    }
+    if (ui.pte_log)
+        ui.pte_log->clear();
+    if (!path.isEmpty())
+        appendPanelLog(QStringLiteral("Detailed log: %1").arg(QDir::toNativeSeparators(path)));
+}
+
+void ImageDeduplicateWindow::logLine(const QString &s, bool isAuto, int level)
+{
+    QString line = isAuto ? QStringLiteral("[auto] %1").arg(s) : s;
+    if (QThread::currentThread() != this->thread()) {
+        QMetaObject::invokeMethod(this, [this, line, level]() {
+            writeDetailedLog(line, level);
+            appendPanelLog(sanitizePanelLogLine(line));
+            emit logMessage(line, level);
+        }, Qt::QueuedConnection);
+        return;
+    }
+    writeDetailedLog(line, level);
+    appendPanelLog(sanitizePanelLogLine(line));
     /*
-     * LogWidget synchronized to the main window. level is LogWidget::Level:
-     *   0 Info / 1 Detail / 2 Good / 3 Warning / 4 Error。
-     * Only 3 and 4 will cause the log window to pop up + sound the beep, so here it must be "whoever really fails will pass 3/4",
-     * You can no longer press isAuto to cut it into Warning (in this case, the automatic shift and repetition will also become an alarm).
+     * Detailed line still emitted for external consumers; level is aligned with
+     * LogWidget::Level: 0 Info / 1 Detail / 2 Good / 3 Warning / 4 Error.
      */
+    emit logMessage(line, level);
+}
+
+void ImageDeduplicateWindow::logDetail(const QString &s, bool isAuto, int level)
+{
+    QString line = isAuto ? QStringLiteral("[auto] %1").arg(s) : s;
+    if (QThread::currentThread() != this->thread()) {
+        QMetaObject::invokeMethod(this, [this, line, level]() {
+            writeDetailedLog(line, level);
+            if (level >= 3)
+                appendPanelLog(sanitizePanelLogLine(line));
+            emit logMessage(line, level);
+        }, Qt::QueuedConnection);
+        return;
+    }
+    writeDetailedLog(line, level);
+    if (level >= 3)   // warnings/errors always surface in the panel
+        appendPanelLog(sanitizePanelLogLine(line));
     emit logMessage(line, level);
 }
 
@@ -7411,7 +7631,7 @@ bool ImageDeduplicateWindow::blockedByFolderDecision(const QString &what)
     if (!m_waitingFolderDecision)
         return false;
     createFloatingLabel(this, QStringLiteral("Please complete the directory selection first (Folder Compare)"));
-    logLine(QStringLiteral("[%1] Directory direction is not determined, ignore %2 (please select Folder Compare first)")
+    logDetail(QStringLiteral("[%1] Directory direction is not determined, ignore %2 (please select Folder Compare first)")
                 .arg(nowStr(), what));
     return true;
 }
@@ -7504,9 +7724,15 @@ ImageDeduplicateWindow::collectPairMenuCtx(int pairIndex, const QVector<int> &mu
          * Pure failure (one's own superposition bit is 0) recovery is equivalent to taking the decision for other pairs, and they are all rejected.
          * Must be counted in the lock - removedMask and state are a pair of fields protected by the same lock.
          */
-        c.canRestore = (ownRemovalBits(p->state, p->removedMask) != 0)
-                       || !isInvalidPairState(p->state);
+        const quint8 own = ownRemovalBits(p->state, p->removedMask);
+        c.ownRemovedA = (own & SideBitA) != 0;
+        c.ownRemovedB = (own & SideBitB) != 0;
+        c.causeA = (p->invalidCauseForA > 0) ? p->invalidCauseForA - 1 : -1;
+        c.causeB = (p->invalidCauseForB > 0) ? p->invalidCauseForB - 1 : -1;
+        c.canRestore = (own != 0) || !isInvalidPairState(p->state);
     }
+    if (c.causeA < 0 || c.causeA >= (int)m_pairs.size()) c.causeA = -1;
+    if (c.causeB < 0 || c.causeB >= (int)m_pairs.size()) c.causeB = -1;
 
     auto dirOf = [](const QString &path) -> QString {
         if (path.isEmpty()) return QString();
@@ -7890,7 +8116,7 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
                     createFloatingLabel(this,
                         QStringLiteral("The list has changed (only the %2 pair remains in the %1 pair), and the operation has been cancelled.")
                             .arg(tPtrs.size()).arg(rows.size()));
-                    logLine(QStringLiteral("[%1] Right-click batch action cancellation: pair was removed from the list while the menu was open")
+                    logDetail(QStringLiteral("[%1] Right-click batch action cancellation: pair was removed from the list while the menu was open")
                                 .arg(nowStr()), true);
                     return;
                 }
@@ -7941,10 +8167,62 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         sec.push_back(e);
     };
 
-    /* ---- 1) Remove A ---- */
+    /* ---- 1) Side A: Remove A / Restore A / Jump to the pair that invalidated A ---- */
     {
         pairmenu::Section s;
-        addPairAction(s, QStringLiteral("Remove A"), PairBatchAction::SetRemovedA, removeAWhy);
+        if (c.ownRemovedA) {
+            /*
+             * A was removed by THIS pair (valid RemovedA or composite InvalidB+RemovedA):
+             * the menu slot becomes "Restore A" (brings this pair's own removal back).
+             */
+            pairmenu::Entry e;
+            e.text = withWhy(QStringLiteral("Restore A") + scope, baseBlocked);
+            e.enabled = baseBlocked.isEmpty();
+            const QVector<std::shared_ptr<PairInfo>> tPtrs = c.pairTargets;
+            const bool multi = c.multi;
+            e.trigger = [this, tPtrs, multi]() {
+                const QVector<int> rows = indicesOfPairPointers(tPtrs);
+                if (rows.size() != tPtrs.size()) {
+                    createFloatingLabel(this, QStringLiteral("The list has changed; the restore was cancelled."));
+                    return;
+                }
+                if (multi) {
+                    for (int row : rows) restoreRemovedSide(row, true);
+                } else {
+                    restoreRemovedSide(rows.first(), true);
+                }
+            };
+            s.push_back(e);
+        } else if ((c.invalidMask & SideBitA) != 0) {
+            /*
+             * A was invalidated by another pair: the menu slot becomes "Jump to the
+             * pair that invalidated A". Only shown for sides actually invalidated this way.
+             */
+            pairmenu::Entry e;
+            const bool hasCause = (c.causeA >= 0);
+            const bool multiBlocked = c.multi;
+            QString why = baseBlocked;
+            if (why.isEmpty() && !hasCause)
+                why = QStringLiteral("the pair that removed A cannot be found");
+            if (why.isEmpty() && multiBlocked)
+                why = QStringLiteral("single pair only");
+            e.text = withWhy(hasCause
+                                 ? QStringLiteral("Jump to the pair that invalidated A (pair %1)").arg(c.causeA)
+                                 : QStringLiteral("Jump to the pair that invalidated A"),
+                             why);
+            e.enabled = why.isEmpty();
+            const int k = c.causeA;
+            e.trigger = [this, k]() {
+                if (k < 0 || k >= (int)m_pairs.size()) return;
+                std::shared_lock<std::shared_mutex> lk(m_mutex);
+                std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
+                if (k >= (int)m_pairs.size()) return;
+                displayPairByIndex(k, m_dataEpoch);
+            };
+            s.push_back(e);
+        } else {
+            addPairAction(s, QStringLiteral("Remove A"), PairBatchAction::SetRemovedA, removeAWhy);
+        }
         /* The anchor point is on the A side, so only A is required to have valid files (needA, needB) */
         addFilter(s, QStringLiteral("Filter: All pairs similar to the picture A"),
                   FilterEntryMode::FilterFromA, true, false);
@@ -7969,10 +8247,54 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         sections.push_back(s);
     }
 
-    /* ---- 2) Remove B ---- */
+    /* ---- 2) Side B: Remove B / Restore B / Jump to the pair that invalidated B ---- */
     {
         pairmenu::Section s;
-        addPairAction(s, QStringLiteral("Remove B"), PairBatchAction::SetRemovedB, removeBWhy);
+        if (c.ownRemovedB) {
+            pairmenu::Entry e;
+            e.text = withWhy(QStringLiteral("Restore B") + scope, baseBlocked);
+            e.enabled = baseBlocked.isEmpty();
+            const QVector<std::shared_ptr<PairInfo>> tPtrs = c.pairTargets;
+            const bool multi = c.multi;
+            e.trigger = [this, tPtrs, multi]() {
+                const QVector<int> rows = indicesOfPairPointers(tPtrs);
+                if (rows.size() != tPtrs.size()) {
+                    createFloatingLabel(this, QStringLiteral("The list has changed; the restore was cancelled."));
+                    return;
+                }
+                if (multi) {
+                    for (int row : rows) restoreRemovedSide(row, false);
+                } else {
+                    restoreRemovedSide(rows.first(), false);
+                }
+            };
+            s.push_back(e);
+        } else if ((c.invalidMask & SideBitB) != 0) {
+            pairmenu::Entry e;
+            const bool hasCause = (c.causeB >= 0);
+            const bool multiBlocked = c.multi;
+            QString why = baseBlocked;
+            if (why.isEmpty() && !hasCause)
+                why = QStringLiteral("the pair that removed B cannot be found");
+            if (why.isEmpty() && multiBlocked)
+                why = QStringLiteral("single pair only");
+            e.text = withWhy(hasCause
+                                 ? QStringLiteral("Jump to the pair that invalidated B (pair %1)").arg(c.causeB)
+                                 : QStringLiteral("Jump to the pair that invalidated B"),
+                             why);
+            e.enabled = why.isEmpty();
+            const int k = c.causeB;
+            e.trigger = [this, k]() {
+                if (k < 0 || k >= (int)m_pairs.size()) return;
+                std::shared_lock<std::shared_mutex> lk(m_mutex);
+                std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
+                if (k >= (int)m_pairs.size()) return;
+                displayPairByIndex(k, m_dataEpoch);
+            };
+            s.push_back(e);
+        } else {
+            addPairAction(s, QStringLiteral("Remove B"), PairBatchAction::SetRemovedB, removeBWhy);
+        }
         /* The anchor point is on the B side */
         addFilter(s, QStringLiteral("Filter: All pairs similar to the picture B"),
                   FilterEntryMode::FilterFromB, false, true);
@@ -8153,31 +8475,6 @@ void ImageDeduplicateWindow::showPairActionsMenu(int pairIndex, const QVector<in
         sections.push_back(s);
     }
 
-    /* ---- 7) Failure pair: jump to the pair that caused the accident (unique to list row) ---- */
-    if (c.invalid) {
-        pairmenu::Section s;
-        pairmenu::Entry e;
-        const bool hasCause = (c.cause >= 0 && c.cause < (int)m_pairs.size());
-        e.text = withWhy(QStringLiteral("Jump to the pair that caused it to fail"),
-                         hasCause ? QStringLiteral("pair %1").arg(c.cause)
-                                  : QStringLiteral("The couple responsible for the accident could not be found"));
-        e.enabled = hasCause;
-        {
-            const int k = c.cause;
-            e.trigger = [this, k]() {
-                if (k < 0 || k >= (int)m_pairs.size()) return;
-                /*
-                 * Lock sequence agreement: displayPairByIndex internally takes the m_mutex shared lock, which must be
-                 * Called outside currentIndexMutex (background sorting thread "first m_mutex and then
-                 * currentIndexMutex", holding it backward is a lock sequence reversal deadlock).
-                 */
-                displayPairByIndex(k, m_dataEpoch);
-            };
-        }
-        s.push_back(e);
-        sections.push_back(s);
-    }
-
     pairmenu::exec(anchor ? anchor : this, globalPos, sections);
 }
 void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
@@ -8201,7 +8498,7 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
      */
     if (m_pairActionButtonsLocked) {
         createFloatingLabel(this, QStringLiteral("The picture is not on the screen yet, please wait until the pair is displayed before proceeding."));
-        logLine(QString("[%1] Ignore %2: The display picture has not yet been displayed on the screen, and the screen content is inconsistent with the current pair")
+        logDetail(QString("[%1] Ignore %2: The display picture has not yet been displayed on the screen, and the screen content is inconsistent with the current pair")
                     .arg(nowStr(), actionName(type)));
         return;
     }
@@ -8229,7 +8526,7 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
             m_awaitFileOpPair.reset();
         } else if (m_pairs[m_currentIndex] == m_awaitFileOpPair) {
             createFloatingLabel(this, QStringLiteral("This pair is still waiting for the results of the disk operation. Please wait a moment."));
-            logLine(QString("[%1] Ignore %2: The last operation is still waiting for the disk to be placed.")
+            logDetail(QString("[%1] Ignore %2: The last operation is still waiting for the disk to be placed.")
                         .arg(nowStr(), actionName(type)));
             return;
         }
@@ -8252,6 +8549,22 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
     if (m_filter.active) {
         filterApplyAction(type);
         return;
+    }
+
+    /*
+     * Invalid rows are viewable now; do not let a/s/d/space apply destructive actions
+     * to them through the generic path (use the row context menu: Remove/Restore/Jump).
+     */
+    if (m_currentIndex >= 0 && m_currentIndex < (int)m_pairs.size()) {
+        bool invalid = false;
+        {
+            std::lock_guard<std::mutex> lkState(m_pairs[m_currentIndex]->stateMutex);
+            invalid = pairLooksInvalid(m_pairs[m_currentIndex]->state, m_pairs[m_currentIndex]->invalidMask);
+        }
+        if (invalid) {
+            createFloatingLabel(this, QStringLiteral("This pair is invalid; use its right-click menu (Restore / Jump / Remove)"));
+            return;
+        }
     }
 
     const int actedIndex = m_currentIndex;
@@ -8289,11 +8602,11 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
      * Not affected, just move forward immediately.
      */
     if (holdAdvanceUntilFileOpsSettle(currentPair)) {
-        logLine(QString("[%1] User %2 (button), pair %3: The disk operation has been submitted, wait until the disk is placed before moving forward")
+        logDetail(QString("[%1] User %2 (button), pair %3: The disk operation has been submitted, wait until the disk is placed before moving forward")
                     .arg(nowStr(), actionName(type)).arg(actedIndex));
         const qint64 total2 = tm.elapsed();
         if (total2 > 150) {
-            logLine(QStringLiteral("[Slow operation] %1 pair=%2 Total %3ms | Apply %4 list refresh %5 (waiting for disk)")
+            logDetail(QStringLiteral("[Slow operation] %1 pair=%2 Total %3ms | Apply %4 list refresh %5 (waiting for disk)")
                         .arg(actionName(type)).arg(actedIndex).arg(total2)
                         .arg(tApply).arg(tList - tApply), true);
         }
@@ -8309,12 +8622,12 @@ void ImageDeduplicateWindow::applyActionToCurrentPair(ActionRecord::Type type)
         showNoMorePairs();
     const qint64 tDisplay = tm.elapsed() - tFind;
 
-    logLine(QString("[%1] User %2 (button), pair %3 -> %4")
+    logDetail(QString("[%1] User %2 (button), pair %3 -> %4")
                 .arg(nowStr(), actionName(type)).arg(actedIndex).arg(nextIndex));
 
     const qint64 total = tm.elapsed();
     if (total > 150) {
-        logLine(QStringLiteral("[Slow operation] %1 pair=%2 Total %3ms | Apply %4 List refresh %5 Find next %6 Cut picture %7")
+        logDetail(QStringLiteral("[Slow operation] %1 pair=%2 Total %3ms | Apply %4 List refresh %5 Find next %6 Cut picture %7")
                     .arg(actionName(type)).arg(actedIndex).arg(total)
                     .arg(tApply).arg(tList - tApply).arg(tFind - tList)
                     .arg(tDisplay), true);
@@ -8408,12 +8721,12 @@ void ImageDeduplicateWindow::goToNextPair()
     }
 
     if (i >= (int)m_pairs.size()) {
-        logLine(QString("[%1] next: There is no pending (pending) later, right").arg(nowStr()));
+        logDetail(QString("[%1] next: There is no pending (pending) later, right").arg(nowStr()));
         createFloatingLabel(this, QStringLiteral("There are no pending pairs later"));
         return;
     }
     displayPairByIndex(i, m_dataEpoch);
-    logLine(QString("[%1] next -> pair %2(pending)").arg(nowStr()).arg(i));
+    logDetail(QString("[%1] next -> pair %2(pending)").arg(nowStr()).arg(i));
 }
 
 void ImageDeduplicateWindow::goToNextFolderRegionPair()
@@ -8465,12 +8778,12 @@ void ImageDeduplicateWindow::goToNextFolderRegionPair()
     const int i = folderregion::nextPendingRow((int)m_pairs.size(), rowAt, m_currentIndex);
 
     if (i < 0) {
-        logLine(QString("[%1] There is no other directory comparison area behind next-folder:.").arg(nowStr()));
+        logLine(QStringLiteral("[%1] No next folder area").arg(nowStr()));
         createFloatingLabel(this, QStringLiteral("There is no other directory comparison area at the back."));
         return;
     }
     displayPairByIndex(i, m_dataEpoch);
-    logLine(QString("[%1] next-folder -> pair %2 (next directory comparison area)").arg(nowStr()).arg(i));
+    logDetail(QString("[%1] next-folder -> pair %2 (next directory comparison area)").arg(nowStr()).arg(i));
 }
 
 void ImageDeduplicateWindow::goToLastFolderRegionPair()
@@ -8523,14 +8836,14 @@ void ImageDeduplicateWindow::goToLastFolderRegionPair()
     const int target = folderregion::lastValidRowOfPreviousRegion((int)m_pairs.size(),
                                                                  rowAt, m_currentIndex);
     if (target < 0) {
-        logLine(QString("[%1] last-folder: There is no other directory comparison area in front of it").arg(nowStr()));
+        logDetail(QString("[%1] last-folder: There is no other directory comparison area in front of it").arg(nowStr()));
         createFloatingLabel(this, QStringLiteral("There is no other directory comparison area in front."));
         return;
     }
 
     const folderregion::Row landed = rowAt(target);
     displayPairByIndex(target, m_dataEpoch);
-    logLine(QString("[%1] last-folder -> pair %2 (the last %3 in the previous area)")
+    logDetail(QString("[%1] last-folder -> pair %2 (the last %3 in the previous area)")
                 .arg(nowStr()).arg(target)
                 .arg(pairLooksInvalid(landed.state, landed.invalidMask)
                          ? QStringLiteral("pair (no valid pair in this area)")
@@ -8559,11 +8872,11 @@ void ImageDeduplicateWindow::goToPreviousPair()
     }
 
     if (m_currentIndex == 0) {
-        logLine(QString("[%1] No previous pair available").arg(nowStr()));
+        logDetail(QString("[%1] No previous pair available").arg(nowStr()));
         return;
     }
     if (m_currentIndex < 0) {
-        logLine(QString("[%1] No previous pair available").arg(nowStr()));
+        logDetail(QString("[%1] No previous pair available").arg(nowStr()));
         return;
     }
 
@@ -8576,11 +8889,11 @@ void ImageDeduplicateWindow::goToPreviousPair()
     }
 
     if (i < 0) {
-        logLine(QString("[%1] No valid previous pair found").arg(nowStr()));
+        logDetail(QString("[%1] No valid previous pair found").arg(nowStr()));
         return;
     }
     displayPairByIndex(i, m_dataEpoch);
-    logLine(QString("[%1] Previous: returned to pair %2").arg(nowStr()).arg(i));
+    logDetail(QString("[%1] Previous: returned to pair %2").arg(nowStr()).arg(i));
 }
 
 void ImageDeduplicateWindow::on_btn_rm_a_clicked()
@@ -8619,7 +8932,7 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
         return;
     if (m_filter.active) {
         createFloatingLabel(this, QStringLiteral("Cannot be used in filtering state auto remove"));
-        logLine(QStringLiteral("[%1] Ignore auto remove in filtering state").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Ignore auto remove in filtering state").arg(nowStr()));
         return;
     }
 
@@ -8669,7 +8982,7 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
          */
         if (p->idxA < 0 || p->idxA >= (int)m_files.size()
             || p->idxB < 0 || p->idxB >= (int)m_files.size()) {
-            logLine(QString("[%1] skipping pair: File subscript out of bounds idxA=%2 idxB=%3 files=%4")
+            logDetail(QString("[%1] skipping pair: File subscript out of bounds idxA=%2 idxB=%3 files=%4")
                         .arg(nowStr()).arg(p->idxA).arg(p->idxB).arg(m_files.size()), true, 1);
             continue;
         }
@@ -8692,12 +9005,12 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
         const bool missingA = !hasPendingFileOp(p->idxA) && !fiA.exists();
         const bool missingB = !hasPendingFileOp(p->idxB) && !fiB.exists();
         if (missingA || missingB) {
-            logLine(QString("[%1] skipping pair %2/%3 because one file no longer exists")
+            logDetail(QString("[%1] skipping pair %2/%3 because one file no longer exists")
                         .arg(nowStr()).arg(A.currentPath).arg(B.currentPath), true, 1);
             continue;
         }
         if (A.inDuplicate || B.inDuplicate) {
-            logLine(QString("[%1] skipping pair %2/%3 because one side already in duplicate")
+            logDetail(QString("[%1] skipping pair %2/%3 because one side already in duplicate")
                         .arg(nowStr()).arg(A.currentPath).arg(B.currentPath), true, 1);
             continue;
         }
@@ -8739,7 +9052,7 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
             if (ignoreSizeOption) {
                 pixMode = PixIdenticalMode::FixedB;
                 if (!folderKeep.isEmpty() && dedup::isUnderOrEqual(B.currentPath, folderKeep)) {
-                    logLine(QString("[%1] The pixels are exactly the same: Ignore Size is fixed to delete B, and B is under %2 on the collection side - press the switch to delete as intended")
+                    logDetail(QString("[%1] The pixels are exactly the same: Ignore Size is fixed to delete B, and B is under %2 on the collection side - press the switch to delete as intended")
                                 .arg(nowStr()).arg(folderKeep), true);
                 }
             } else if (A.filesize != B.filesize) {
@@ -8801,18 +9114,18 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
 
             // If the user does not check Ignore file size, the original "skip if file size is larger" logic is retained.
             if (!ignoreSizeOption && remove->filesize > keep->filesize) {
-                logLine(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate larger filesize (%4 > %5)")
+                logDetail(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate larger filesize (%4 > %5)")
                             .arg(nowStr()).arg(A.currentPath).arg(B.currentPath)
                             .arg(remove->filesize).arg(keep->filesize), true);
                 shouldSkip = true;
             } else if (removeArea > keepArea) {
-                logLine(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate larger pixel dimensions (%4x%5 > %6x%7)")
+                logDetail(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate larger pixel dimensions (%4x%5 > %6x%7)")
                             .arg(nowStr()).arg(A.currentPath).arg(B.currentPath)
                             .arg(remove->size.width()).arg(remove->size.height())
                             .arg(keep->size.width()).arg(keep->size.height()), true);
                 shouldSkip = true;
             } else if (qualityRank(*remove) > qualityRank(*keep)) {
-                logLine(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate has higher format rank (%4 > %5)")
+                logDetail(QString("[%1] skipping auto-remove pair (%2 vs %3): remove candidate has higher format rank (%4 > %5)")
                             .arg(nowStr()).arg(A.currentPath).arg(B.currentPath)
                             .arg(qualityRank(*remove)).arg(qualityRank(*keep)), true);
                 shouldSkip = true;
@@ -8849,10 +9162,10 @@ void ImageDeduplicateWindow::on_btn_auto_rm_clicked()
 
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
 
-    logLine(QString("[%1] Auto-removed %2 pairs").arg(nowStr()).arg(autoCount), true);
+    logLine(QStringLiteral("[%1] Auto-removed %2 pair(s)").arg(nowStr()).arg(autoCount), true);
 
     if (pixKeepSmaller > 0 || pixFixedRemoveB > 0 || pixEqualKeptA > 0) {
-        logLine(QString("[%1] The pixels are exactly the same: %2 is small and large, %3 is small and large, Ignore Size is fixed and deleted, B,"
+        logDetail(QString("[%1] The pixels are exactly the same: %2 is small and large, %3 is small and large, Ignore Size is fixed and deleted, B,"
                         "%4 Leave A for exactly the same size and delete B")
                     .arg(nowStr()).arg(pixKeepSmaller).arg(pixFixedRemoveB).arg(pixEqualKeptA));
     }
@@ -8891,6 +9204,27 @@ void ImageDeduplicateWindow::on_sb_area_valueChanged(double v)
 // highlight timer
 ///////////////////////////
 bool ImageDeduplicateWindow::eventFilter(QObject *obj, QEvent *event) {
+    /*
+     * App-level Tab interception in filter state: QWidget::event consumes Tab for
+     * focus traversal before keyPressEvent, so Tab only reaches us for the list /
+     * picture via their own event filters. Catch it here for every widget of this
+     * window (buttons, splitters, ...) while a filter is active.
+     */
+    if (event->type() == QEvent::KeyPress && m_filter.active) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        const Qt::KeyboardModifiers mods = ke->modifiers() & ~Qt::KeypadModifier;
+        if (mods == Qt::NoModifier && ke->key() == Qt::Key_Tab) {
+            const QWidget *wdg = qobject_cast<QWidget *>(obj);
+            const QWidget *modal = QApplication::activeModalWidget();
+            const bool modalBlocks = modal && modal != this && !isAncestorOf(modal);
+            const bool mine = (wdg && (wdg == this || isAncestorOf(wdg)))
+                              || obj == windowHandle();
+            if (mine && !modalBlocks) {
+                finishSimilarityFilter();
+                return true;
+            }
+        }
+    }
     if((obj == ui.lb_path_a||obj== ui.lb_path_b)&& event->type() == QEvent::MouseButtonPress){
         /*
          * Left click: Locate in the resource manager.
@@ -8907,12 +9241,36 @@ bool ImageDeduplicateWindow::eventFilter(QObject *obj, QEvent *event) {
         return true;
     }
     /*
+     * Filter-mode shortcut keys (a/s/d, space, Tab) must work no matter which
+     * control has focus: the filter list consumes plain letters for its keyboard
+     * search, the log consumes them for text editing, and Tab would otherwise be
+     * turned into focus traversal. Forward plain filter keys to the window handler.
+     */
+    auto forwardFilterKey = [this](QKeyEvent *ke) -> bool {
+        if (!ke || !m_filter.active) return false;
+        const Qt::KeyboardModifiers mods = ke->modifiers() & ~Qt::KeypadModifier;
+        if (mods != Qt::NoModifier) return false;
+        switch (ke->key()) {
+        case Qt::Key_Tab:
+        case Qt::Key_D:
+        case Qt::Key_A:
+        case Qt::Key_S:
+        case Qt::Key_Space:
+            keyPressEvent(ke);
+            return true;
+        default:
+            return false;
+        }
+    };
+    /*
      * The read-only log box will treat ←/→ as a "moving cursor", so when the focus falls on the log
      * previous/next shortcut key is invalid. Here, these two keys are transferred to the window for processing, and the other keys remain as usual.
      * (Ctrl+A still leaves the log to itself: copying an entire log is the normal use of that control.)
      */
     if (obj == ui.pte_log && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
+        if (forwardFilterKey(ke))
+            return true;
         if (ke->modifiers() == Qt::NoModifier
             && (ke->key() == Qt::Key_Left || ke->key() == Qt::Key_Right)) {
             if (ke->key() == Qt::Key_Left) goToPreviousPair();
@@ -8929,7 +9287,10 @@ bool ImageDeduplicateWindow::eventFilter(QObject *obj, QEvent *event) {
      * For the same judgment (handleNavigationShortcut), the semantics of the three places (window/list/big picture) are completely consistent.
      */
     if ((obj == m_pairList || obj == m_display) && event->type() == QEvent::KeyPress) {
-        if (handleNavigationShortcut(static_cast<QKeyEvent *>(event)))
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if (forwardFilterKey(ke))
+            return true;
+        if (handleNavigationShortcut(ke))
             return true;
     }
     return QObject::eventFilter(obj, event);
@@ -8978,20 +9339,14 @@ void ImageDeduplicateWindow::onPairActivated(int pairIndex)
         return;
     }
 
+    /*
+     * Invalid rows are viewable like any other row (no auto-jump): use the row's
+     * context menu to jump to the pair that invalidated A/B, or to restore a side.
+     */
     {
         std::shared_lock<std::shared_mutex> lk(m_mutex);
         if (pairIndex >= (int)m_pairs.size()) {
             return;
-        }
-        /*
-         * Even if the rows in the filtered collection say Invalid, they still need to be clickable——
-         * Those rows are exactly "because the anchor point failed and was temporarily restored to clean up",
-         * Clicking on it will jump to the offending pair, and the filter will not work.
-         */
-        const bool inFilter = m_filter.active && filterMemberPos(pairIndex) >= 0;
-        std::lock_guard<std::mutex> lkState(m_pairs[pairIndex]->stateMutex);
-        if (!inFilter && isInvalidPairState(m_pairs[pairIndex]->state)) {
-            return;   // Invalid takes another signal
         }
     }
 
@@ -9002,42 +9357,17 @@ void ImageDeduplicateWindow::onPairActivated(int pairIndex)
     std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
     if (pairIndex >= (int)m_pairs.size()) return;
     displayPairByIndex(pairIndex, m_dataEpoch, DuplicatePairListView::ScrollNever);
-    logLine(QString("[%1] List jump to pair %2").arg(nowStr()).arg(pairIndex));
+    logDetail(QString("[%1] List jump to pair %2").arg(nowStr()).arg(pairIndex));
 }
 
 void ImageDeduplicateWindow::onInvalidPairActivated(int pairIndex, bool preferA)
 {
-    if (m_suppressListActivation) return;
-    if (pairIndex < 0) return;
-
+    Q_UNUSED(preferA);
     /*
-     * Change according to user requirements: invalid rows in the filter [also] jump to the offending pair.
-     *
-     * In the past, the special rule here was to "leave the filtered areas in place" because those rows were temporarily restored to be cleaned up;
-     * But the actual needs of users are: when seeing the line Invalid, they first need to know "Who disabled me?"
-     * You can change it by jumping over. If you stay where you are, you can only see a picture that has been deleted, and you can't do anything.
-     * The filter list itself will not disappear due to this jump (m_filter is still there, click finished to exit).
+     * Legacy signal entry: invalid rows are now viewed like normal rows and never
+     * auto-jump. Keep it as "view this pair" in case anything still emits it.
      */
-
-    const int cause = findInvalidCausePair(pairIndex, preferA);
-    if (cause < 0) {
-        logLine(QString("[%1] pair %2 is already Invalid, but the group that caused it to fail cannot be found"
-                        "(This may be caused by operations performed before this session)")
-                    .arg(nowStr()).arg(pairIndex), false, 3);
-        return;
-    }
-
-    std::shared_lock<std::shared_mutex> lk(m_mutex);
-    std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
-    if (cause >= (int)m_pairs.size()) return;
-
-    const bool causeIsA = (m_pairs[pairIndex] && preferA);
-    displayPairByIndex(cause, m_dataEpoch);
-
-    logLine(QString("[%1] pair %2 has failed in the picture %3, jump to pair %4 that caused it to fail")
-                .arg(nowStr()).arg(pairIndex)
-                .arg(causeIsA ? QStringLiteral("A") : QStringLiteral("B"))
-                .arg(cause));
+    onPairActivated(pairIndex);
 }
 
 void ImageDeduplicateWindow::onPairListLazyLoad(const QVector<int> &pairIndices)
@@ -9168,7 +9498,7 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
             }
             if (ok) {
                 finalizePairStateChangeRows(changed, DuplicatePairListView::ScrollNever);
-                logLine(QStringLiteral("[%1] Remove %2 from the failed pair -> pair %3 (composite state)")
+                logDetail(QStringLiteral("[%1] Remove %2 from the failed pair -> pair %3 (composite state)")
                             .arg(nowStr(), sideA ? QStringLiteral("A") : QStringLiteral("B"))
                             .arg(pairIndex));
             } else {
@@ -9183,7 +9513,7 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
             createFloatingLabel(this, cause >= 0
                                           ? QStringLiteral("This pair has expired, please go to pair %1 to modify it").arg(cause)
                                           : QStringLiteral("This pair has failed, deal with the pair that caused it to fail first."));
-            logLine(QStringLiteral("[%1] Right-click action rejected: pair %2 has expired (reason pair=%3)")
+            logDetail(QStringLiteral("[%1] Right-click action rejected: pair %2 has expired (reason pair=%3)")
                         .arg(nowStr()).arg(pairIndex)
                         .arg(cause >= 0 ? QString::number(cause) : QStringLiteral("unknown")), true);
             return;
@@ -9208,7 +9538,7 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
         finalizePairStateChangeRows(changed, DuplicatePairListView::ScrollNever);
     }
 
-    logLine(QStringLiteral("[%1] Right click %2 -> pair %3")
+    logDetail(QStringLiteral("[%1] Right click %2 -> pair %3")
                 .arg(nowStr(), actionName(type)).arg(pairIndex));
     // The right-click single pair action is also "one single pair processing": use the same pop as the button/shortcut key
     dedupenv::playSound(DedupSound::SingleAction);
@@ -9234,7 +9564,7 @@ void ImageDeduplicateWindow::onPairListPairAction(int pairIndex, int actionType)
 
     const qint64 total = tm.elapsed();
     if (total > 150) {
-        logLine(QStringLiteral("[Slow operation] Right click %1 pair=%2 Total %3ms")
+        logDetail(QStringLiteral("[Slow operation] Right click %1 pair=%2 Total %3ms")
                     .arg(actionName(type)).arg(pairIndex).arg(total), true);
     }
 }
@@ -9319,7 +9649,7 @@ int ImageDeduplicateWindow::dedupeResourceFiles()
             const dupmove::Result r = dupmove::moveIntoDuplicate(sf, dupDir);
             if (r.ok) {
                 ++moved;
-                logLine(QStringLiteral("[%1] Duplicate resource: %2 -> %3")
+                logDetail(QStringLiteral("[%1] Duplicate resource: %2 -> %3")
                             .arg(nowStr(), sf, r.targetPath));
             } else {
                 logLine(QStringLiteral("[%1] Resource deduplication failed: %2").arg(nowStr(), r.error), true, 3);
@@ -9375,7 +9705,7 @@ void ImageDeduplicateWindow::autoMoveExactDuplicates()
          * But it must be said: otherwise the user will only see "completely duplicated without moving", and I don't know if it has not been judged.
          * It is still judged as "no collection relationship".
          */
-        logLine(QStringLiteral("[%1] Complete duplicate (same bytes): %2 pair candidate, but no collection direction -> not automatically moved, leaving the user to confirm pair by pair")
+        logDetail(QStringLiteral("[%1] Complete duplicate (same bytes): %2 pair candidate, but no collection direction -> not automatically moved, leaving the user to confirm pair by pair")
                     .arg(nowStr()).arg(m_exactDupCandidates.size()));
         return;
     }
@@ -9420,13 +9750,13 @@ void ImageDeduplicateWindow::autoMoveExactDuplicates()
             markRelatedPairsValidState(m_files[moveIdx], nullptr, false);
             m_exactDupMoves << mv;
         } else {
-            logLine(QStringLiteral("[%1] Complete repeat move failed (leave it as is): %2")
+            logDetail(QStringLiteral("[%1] Complete repeat move failed (leave it as is): %2")
                         .arg(nowStr(), m_files[moveIdx].originalPath), true, 3);
         }
     }
 
     if (!m_exactDupMoves.isEmpty()) {
-        logLine(QStringLiteral("[%1] Exact duplicate: %2 has been moved into duplicate according to the collection direction (does not enter the picture comparison list)")
+        logDetail(QStringLiteral("[%1] Exact duplicate: %2 has been moved into duplicate according to the collection direction (does not enter the picture comparison list)")
                     .arg(nowStr()).arg(m_exactDupMoves.size()));
     }
 }
@@ -9531,7 +9861,7 @@ int ImageDeduplicateWindow::pruneDirectedExactDuplicates()
             }
         }
         m_currentIndex = keepIndex;
-        logLine(QStringLiteral("[%1] After the direction is determined: %2 has moved the complete duplicate into duplicate (no longer enters the comparison list)")
+        logDetail(QStringLiteral("[%1] After the direction is determined: %2 has moved the complete duplicate into duplicate (no longer enters the comparison list)")
                     .arg(nowStr()).arg(moved));
     }
     return moved;
@@ -9685,13 +10015,13 @@ void ImageDeduplicateWindow::finalizeExactDuplicateOwnership(bool uiRefresh)
     }
 
     if (restored > 0) {
-        logLine(QStringLiteral("[%1] Full duplication attribution adjustment: Move back %2 Zhang to the subset side"
+        logDetail(QStringLiteral("[%1] Full duplication attribution adjustment: Move back %2 Zhang to the subset side"
                                "(The collection side will be moved to duplicate after the relocation is completed)")
                     .arg(nowStr()).arg(restored));
         if (uiRefresh)
             rebuildPairList();
     } else if (!m_exactDupMoves.isEmpty()) {
-        logLine(QStringLiteral("[%1] Complete duplication attribution unchanged: manual decision-making is not biased towards the subset side")
+        logDetail(QStringLiteral("[%1] Complete duplication attribution unchanged: manual decision-making is not biased towards the subset side")
                     .arg(nowStr()));
     }
 }
@@ -9767,7 +10097,8 @@ void ImageDeduplicateWindow::jumpPendingPairs(const QVector<int> &pairIndices)
     if (jumped == 0) {
         createFloatingLabel(this, QStringLiteral("There is no Pending in the selected %1 pair, and there is nothing to skip.")
                                       .arg(ordered.size()));
-        logLine(QStringLiteral("[%1] Jump Pendings: Select the %2 pair, of which 0 pairs are Pending")
+        logLine(QStringLiteral("[%1] Skip pending: selected %2 pair(s), none pending").arg(nowStr()).arg(ordered.size()));
+    logDetail(QStringLiteral("[%1] Jump Pendings: Select the %2 pair, of which 0 pairs are Pending")
                     .arg(nowStr()).arg(ordered.size()), true);
         return;
     }
@@ -9785,8 +10116,9 @@ void ImageDeduplicateWindow::jumpPendingPairs(const QVector<int> &pairIndices)
         advanceToNextPendingAfterBatch();
     }
 
-    logLine(QStringLiteral("[%1] Jump Pendings: Select the %2 pair and skip the %3 pair (the remove / expired %4 pair remains intact)")
+    logDetail(QStringLiteral("[%1] Jump Pendings: Select the %2 pair and skip the %3 pair (the remove / expired %4 pair remains intact)")
                 .arg(nowStr()).arg(ordered.size()).arg(jumped).arg(untouched), true);
+    logLine(QStringLiteral("[%1] Skip pending: %3/%2 pair(s) skipped").arg(nowStr()).arg(ordered.size()).arg(jumped));
     createFloatingLabel(this, QStringLiteral("The %1 pair has been skipped (only Pending%2 is processed)")
                                   .arg(jumped)
                                   .arg(untouched > 0
@@ -9803,7 +10135,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
      */
     if (m_filter.active) {
         createFloatingLabel(this, QStringLiteral("Jump cannot be used in the filtering state. Please click finished to exit first."));
-        logLine(QStringLiteral("[%1] Ignore Jump in filtering state").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Ignore Jump in filtering state").arg(nowStr()));
         return;
     }
 
@@ -9916,7 +10248,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
             const QString p = pathOf(target->idxA);
             if (p.isEmpty()) return;
             anchorPaths.insert(p);
-            logLine(QStringLiteral("[%1] Jump These Folders Degradation: Two pictures are in the same directory (%2), click single picture to jump")
+            logDetail(QStringLiteral("[%1] Jump These Folders Degradation: Two pictures are in the same directory (%2), click single picture to jump")
                         .arg(nowStr(),
                              curDirA.isEmpty() ? QStringLiteral("<root directory>") : curDirA));
         }
@@ -9967,7 +10299,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
     const QString scopeName = effectiveFoldersScope ? QStringLiteral("folders")
                              : (scope == JumpScope::TwoFiles ? QStringLiteral("two-files")
                                                              : QStringLiteral("file"));
-    logLine(QStringLiteral("[%1] jump(%2) by %3: %4 pair(s) skipped")
+    logDetail(QStringLiteral("[%1] jump(%2) by %3: %4 pair(s) skipped")
                 .arg(nowStr(), scopeName, m_files[anchorFileIdx].currentPath)
                 .arg(touched.size()));
 
@@ -10007,7 +10339,7 @@ void ImageDeduplicateWindow::jumpForPair(int pairIndex, JumpScope scope)
 
     const qint64 total = tm.elapsed();
     if (total > 150) {
-        logLine(QStringLiteral("[Slow operation] jump(%1) Total %2ms | Scan %3 List %4 Rest %5")
+        logDetail(QStringLiteral("[Slow operation] jump(%1) Total %2ms | Scan %3 List %4 Rest %5")
                     .arg(scopeName)
                     .arg(total).arg(tScan).arg(tList - tScan)
                     .arg(total - tList), true);
@@ -10027,7 +10359,7 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
      */
     if (m_filter.active) {
         createFloatingLabel(this, QStringLiteral("Directory level remove cannot be used in the filtering state. Please click finished to exit first."));
-        logLine(QStringLiteral("[%1] Ignore directory level remove in filtering state").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Ignore directory level remove in filtering state").arg(nowStr()));
         return;
     }
     if (side != 0 && side != 1 && side != 2)
@@ -10070,7 +10402,7 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
     const QString dirB = parentDirOf(ib);
     if (dirA.isEmpty() || dirB.isEmpty() || dirA == dirB) {
         createFloatingLabel(this, QStringLiteral("The two pictures are in the same directory; no directory containment relation exists."));
-        logLine(QStringLiteral("[%1] Directory level remove Skip: two pictures in the same directory (%2)")
+        logDetail(QStringLiteral("[%1] Directory level remove Skip: two pictures in the same directory (%2)")
                     .arg(nowStr(), dirA.isEmpty() ? QStringLiteral("<empty>") : dirA));
         return;
     }
@@ -10112,7 +10444,7 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
 
     if (hits.isEmpty()) {
         createFloatingLabel(this, QStringLiteral("There are no unhandled pairs between these two directories"));
-        logLine(QStringLiteral("[%1] Directory level remove: There is no Pending pair between the two directories (%2 ↔ %3)")
+        logDetail(QStringLiteral("[%1] Directory level remove: There is no Pending pair between the two directories (%2 ↔ %3)")
                     .arg(nowStr(), dirA, dirB));
         return;
     }
@@ -10140,13 +10472,15 @@ void ImageDeduplicateWindow::removeFolders(int pairIndex, int side)
     const QString sideName = (side == 0) ? QStringLiteral("A side directory")
                                          : (side == 1 ? QStringLiteral("B side directory")
                                                       : QStringLiteral("both sides"));
-    logLine(QStringLiteral("[%1] Directory level remove(%2): hit %3 pair, actually processed %4 pair [%5 ↔ %6]")
+    logDetail(QStringLiteral("[%1] Directory level remove(%2): hit %3 pair, actually processed %4 pair [%5 ↔ %6]")
                 .arg(nowStr(), sideName).arg(hits.size()).arg(applied).arg(dirA, dirB), true);
+    logLine(QStringLiteral("[%1] Remove folders: %2/%3 pair(s) processed")
+                .arg(nowStr()).arg(applied).arg(hits.size()));
     createFloatingLabel(this, QStringLiteral("Processed by directory %1 pair (%2)").arg(applied).arg(sideName));
 
     const qint64 total = tm.elapsed();
     if (total > 500) {
-        logLine(QStringLiteral("[Slow operation] Directory level remove total %1ms (hit %2 pair)")
+        logDetail(QStringLiteral("[Slow operation] Directory level remove total %1ms (hit %2 pair)")
                     .arg(total).arg(hits.size()), true);
     }
 }
@@ -10338,7 +10672,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
 {
     if (m_filter.active) {
         createFloatingLabel(this, QStringLiteral("Already being filtered and cannot be nested"));
-        logLine(QStringLiteral("[%1] Ignore filtering request: Already in filtering state").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Ignore filtering request: Already in filtering state").arg(nowStr()));
         return false;
     }
     if (blockedByFolderDecision(QStringLiteral("Filter similar images")))
@@ -10356,7 +10690,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
      */
     if (m_fileOpMode == FileOpMode::Deferred) {
         createFloatingLabel(this, QStringLiteral("The current mode (import sorting/remove cover) does not support filtering"));
-        logLine(QStringLiteral("[%1] Refusal to filter: File operations in Deferred mode are uniformly executed by the plan after closing the window")
+        logDetail(QStringLiteral("[%1] Refusal to filter: File operations in Deferred mode are uniformly executed by the plan after closing the window")
                     .arg(nowStr()), true);
         return false;
     }
@@ -10411,7 +10745,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
         applyActionToPair(origin, originType);
     }
     dedupenv::playSound(DedupSound::SingleAction);
-    logLine(QStringLiteral("[%1] Enter the filter: original pair pair %2 first execute %3(%4 ↔ %5)")
+    logDetail(QStringLiteral("[%1] Enter the filter: original pair pair %2 first execute %3(%4 ↔ %5)")
                 .arg(nowStr()).arg(pairIndex)
                 .arg(actionName(originType), fileNameOf(anchorA), fileNameOf(anchorB)), true);
 
@@ -10470,7 +10804,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
         else
             showNoMorePairs();
 
-        logLine(QStringLiteral("[%1] The filter did not enter: there are no other similar pairs (the %2 pair contains anchor points but the other side has been deleted),"
+        logDetail(QStringLiteral("[%1] The filter did not enter: there are no other similar pairs (the %2 pair contains anchor points but the other side has been deleted),"
                                "%4 has been executed directly on pair %3")
                     .arg(nowStr()).arg(rejectedNoOther).arg(pairIndex)
                     .arg(actionName(originType)), true);
@@ -10510,10 +10844,10 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
     if (anchors.size() > 1)
         anchorName = QStringLiteral("%1 + %2").arg(anchorName, fileNameOf(anchors[1]));
 
-    logLine(QStringLiteral("[%1] Enter filter: anchor %2(%3), %4 similar versions to be sorted")
+    logLine(QStringLiteral("[%1] Filter: %4 similar to %2 (%3)")
                 .arg(nowStr()).arg(anchorName, actionName(originType))
                 .arg(m_filter.members.size()), true);
-    createFloatingLabel(this, QStringLiteral("Filtered %1 pair (anchor point has been executed %2): all the way remove B, finished exit")
+    createFloatingLabel(this, QStringLiteral("Filtered %1 pair (anchor executed %2): a/s remove B, d restores removed B, Tab exits")
                                   .arg(m_filter.members.size()).arg(actionName(originType)));
 
     /*
@@ -10530,7 +10864,7 @@ bool ImageDeduplicateWindow::startSimilarityFilter(int pairIndex, FilterEntryMod
      * duplicate), it returns false, then switch immediately - the path on that road is always valid.
      */
     if (holdAdvanceUntilFileOpsSettle(origin)) {
-        logLine(QStringLiteral("[%1] Filter: The original pair of moves has been added to the team, wait until the order is placed and then switch to the first member")
+        logDetail(QStringLiteral("[%1] Filter: The original pair of moves has been added to the team, wait until the order is placed and then switch to the first member")
                     .arg(nowStr()));
         return true;
     }
@@ -10574,7 +10908,7 @@ bool ImageDeduplicateWindow::filterRemoveOtherSide(int pos, bool navigate)
     }
     if (!ok) {
         createFloatingLabel(this, QStringLiteral("The other side of the pair is no longer there (no similar pictures to delete)"));
-        logLine(QStringLiteral("[%1] Filter: pair The other side of %2 is no longer there, skip")
+        logDetail(QStringLiteral("[%1] Filter: pair The other side of %2 is no longer there, skip")
                     .arg(nowStr()).arg(pairIndex));
         return false;
     }
@@ -10595,7 +10929,7 @@ bool ImageDeduplicateWindow::filterRemoveOtherSide(int pos, bool navigate)
         }
     }
 
-    logLine(QStringLiteral("[%1] Filter: pair %2 Remove the other side").arg(nowStr()).arg(pairIndex));
+    logDetail(QStringLiteral("[%1] Filter: pair %2 Remove the other side").arg(nowStr()).arg(pairIndex));
     return true;
 }
 
@@ -10654,7 +10988,7 @@ bool ImageDeduplicateWindow::filterSkipMember(int pos, bool navigate)
 
     if (!markPairSkippedUndoingOwnRemoval(p)) {
         createFloatingLabel(this, QStringLiteral("Skip failure (see log)"));
-        logLine(QStringLiteral("[%1] Filter: pair %2 Skip failed").arg(nowStr()).arg(pairIndex), true, 3);
+        logDetail(QStringLiteral("[%1] Filter: pair %2 Skip failed").arg(nowStr()).arg(pairIndex), true, 3);
         return false;
     }
     dedupenv::playSound(DedupSound::SingleAction);
@@ -10671,7 +11005,7 @@ bool ImageDeduplicateWindow::filterSkipMember(int pos, bool navigate)
         }
     }
 
-    logLine(QStringLiteral("[%1] Filter: pair %2 Skip (the deleted side of this pair has been cancelled)")
+    logDetail(QStringLiteral("[%1] Filter: pair %2 Skip (the deleted side of this pair has been cancelled)")
                 .arg(nowStr()).arg(pairIndex));
     return true;
 }
@@ -10758,7 +11092,65 @@ void ImageDeduplicateWindow::filterPairAction(int pairIndex, ActionRecord::Type 
         if (next >= 0)
             displayPairByIndex(m_filter.members[next].pairIndex, m_dataEpoch);
     }
-    logLine(QStringLiteral("[%1] Filter: pair %2 Revert to Pending").arg(nowStr()).arg(pairIndex));
+    logDetail(QStringLiteral("[%1] Filter: pair %2 Revert to Pending").arg(nowStr()).arg(pairIndex));
+}
+
+void ImageDeduplicateWindow::filterRestoreRemovedB()
+{
+    /*
+     * D key in filter state: undo "remove B" (delete the other side) on the current row.
+     *
+     * The anchor point is deleted when entering the filter; the only action a member
+     * row can have performed is deleting its B side (a/s). Pressing D brings that B
+     * picture back from duplicate and returns the row to "can be processed" -
+     * the filter itself stays active. Exiting is Tab / the finished button.
+     */
+    if (!m_filter.active) return;
+    if (blockedByFolderDecision(QStringLiteral("Filter restore B"))) return;
+    if (m_pairActionButtonsLocked) {
+        createFloatingLabel(this, QStringLiteral("The picture is not on the screen yet, please wait until the pair is displayed before proceeding."));
+        return;
+    }
+
+    std::shared_lock<std::shared_mutex> lk(m_mutex);
+    MMutexScope mScope(g_iwdMMutexDepth);
+    std::lock_guard<std::mutex> lkIndex(currentIndexMutex);
+
+    if (m_currentIndex < 0 || m_currentIndex >= (int)m_pairs.size()) return;
+    const int pos = filterMemberPos(m_currentIndex);
+    if (pos < 0) {
+        createFloatingLabel(this, QStringLiteral("The current pair is not in the filtered set"));
+        return;
+    }
+    const int pairIndex = m_currentIndex;
+    std::shared_ptr<PairInfo> p = m_pairs[pairIndex];
+    if (!p) return;
+
+    bool ownRemovedB = false;
+    {
+        std::lock_guard<std::mutex> lkState(p->stateMutex);
+        ownRemovedB = (ownRemovalBits(p->state, p->removedMask) & SideBitB) != 0;
+    }
+    if (!ownRemovedB) {
+        // Nothing was deleted by this row (e.g. an unprocessed member): nothing to restore.
+        createFloatingLabel(this, QStringLiteral("The other side of this pair has not been removed; nothing to restore"));
+        logDetail(QStringLiteral("[%1] Filter: pair %2 has no removed B to restore").arg(nowStr()).arg(pairIndex));
+        return;
+    }
+
+    /* Restore only this pair's own B side (same path as Revert to Pending) */
+    if (!restorePairToPending(p)) {
+        createFloatingLabel(this, QStringLiteral("Restore B failed (see log)"));
+        logDetail(QStringLiteral("[%1] Filter: pair %2 restore B failed").arg(nowStr()).arg(pairIndex), true, 3);
+        return;
+    }
+
+    refreshFilterList();
+    updateFilterUi();
+    // Stay on the restored row and refresh the big pictures (B is back on disk/in place).
+    displayPairByIndex(pairIndex, m_dataEpoch, DuplicatePairListView::ScrollNever);
+    createFloatingLabel(this, QStringLiteral("Restored the removed B side"));
+    logDetail(QStringLiteral("[%1] Filter: pair %2 restore removed B side").arg(nowStr()).arg(pairIndex));
 }
 
 /*
@@ -10779,7 +11171,7 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
     if (type != ActionRecord::None && type != ActionRecord::RemoveB
         && type != ActionRecord::RemoveBoth && type != ActionRecord::Skip) {
         createFloatingLabel(this, QStringLiteral("In the filter, only the paired side of a removed row can be removed, skipped, or restored to Pending."));
-        logLine(QStringLiteral("[%1] Filter batch: ignore unsupported actions %2")
+        logDetail(QStringLiteral("[%1] Filter batch: ignore unsupported actions %2")
                     .arg(nowStr()).arg(int(type)), true);
         return;
     }
@@ -10851,7 +11243,7 @@ void ImageDeduplicateWindow::filterBatchAction(const QVector<int> &pairIndices,
     refreshFilterList();
     updateFilterUi();
 
-    logLine(QStringLiteral("[%1] Filter batch (%2): Process %3 / %4 (skip %5)")
+    logLine(QStringLiteral("[%1] Filter batch (%2): %3/%4 processed, %5 skipped")
                 .arg(nowStr(), actionName(type)).arg(applied).arg(ordered.size()).arg(skipped), true);
 
     /*
@@ -10931,7 +11323,7 @@ void ImageDeduplicateWindow::updateFilterUi()
                           + QFileInfo(m_files[second].currentPath).fileName();
         }
     }
-    setWindowTitle(QStringLiteral("FILTER %1  —  %2/%3 left  (finished to exit)")
+    setWindowTitle(QStringLiteral("FILTER %1  —  %2/%3 left  (Tab / finished to exit)")
                        .arg(anchorName).arg(left).arg(m_filter.members.size()));
 }
 
@@ -11010,9 +11402,10 @@ void ImageDeduplicateWindow::finishSimilarityFilter()
     else
         showNoMorePairs();
 
-    logLine(QStringLiteral("[%1] Exit filtering (%2): Return to pair %3, there are still unprocessed pairs of %4 in the filtering")
+    logDetail(QStringLiteral("[%1] Exit filtering (%2): Return to pair %3, there are still unprocessed pairs of %4 in the filtering")
                 .arg(nowStr(), actionName(originType))
                 .arg(target).arg(leftToDo), true);
+    logLine(QStringLiteral("[%1] Filter finished: %2 pair(s) left unhandled").arg(nowStr()).arg(leftToDo));
     createFloatingLabel(this, QStringLiteral("Exited from filtering"));
 }
 
@@ -11300,7 +11693,7 @@ void ImageDeduplicateWindow::clearFolderDecision(const QString &dirA, const QStr
     if (key.isEmpty())
         return;
     if (m_folderKeep.remove(key))
-        logLine(QStringLiteral("[%1] Directory direction withdrawn: %2 vs %3")
+        logDetail(QStringLiteral("[%1] Directory direction withdrawn: %2 vs %3")
                     .arg(nowStr(), QFileInfo(dirA).fileName(), QFileInfo(dirB).fileName()));
 }
 
@@ -11320,11 +11713,11 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
             roots << fe.rootInputFolder;
     }
     if (roots.isEmpty()) {
-        logLine(QStringLiteral("[%1] Directory-level collection judgment: If there is no input directory with half check (cb_internal half check), skip it")
+        logDetail(QStringLiteral("[%1] Directory-level collection judgment: If there is no input directory with half check (cb_internal half check), skip it")
                     .arg(nowStr()));
         return;
     }
-    logLine(QStringLiteral("[%1] Directory-level collection determination: %2 half-checked input directory")
+    logDetail(QStringLiteral("[%1] Directory-level collection determination: %2 half-checked input directory")
                 .arg(nowStr()).arg(roots.size()));
 
     const QStringList exts = dedup::supportedExtensions();
@@ -11368,7 +11761,7 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
         fileIdxOfItem << i;
     }
     if (items.size() < 2) {
-        logLine(QStringLiteral("[%1] Directory-level collection judgment: less than 2 pictures participate in the comparison, skip").arg(nowStr()));
+        logDetail(QStringLiteral("[%1] Directory-level collection judgment: less than 2 pictures participate in the comparison, skip").arg(nowStr()));
         return;
     }
 
@@ -11424,20 +11817,20 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
             const QString keepDir = keepA ? A.path : B.path;
             const QString subDir  = keepA ? B.path : A.path;
             recordFolderDecision(keepDir, subDir);
-            logLine(QStringLiteral("[%1] Collection judgment: Reserve %2 / Subset %3 (%4)")
+            logDetail(QStringLiteral("[%1] Collection judgment: Reserve %2 / Subset %3 (%4)")
                         .arg(nowStr(), QFileInfo(keepDir).fileName(),
                              QFileInfo(subDir).fileName(), cmp.note));
             break;
         }
         case foldercompare::Decision::None:
-            logLine(QStringLiteral("[%1] Directory pair %2 vs %3: no collection relationship (similar to %4/%5)")
+            logDetail(QStringLiteral("[%1] Directory pair %2 vs %3: no collection relationship (similar to %4/%5)")
                         .arg(nowStr(), QFileInfo(A.path).fileName(), QFileInfo(B.path).fileName())
                         .arg(cmp.bToA.matched).arg(cmp.bToA.nB));
             break;
         case foldercompare::Decision::Manual:
             m_folderManualViews << foldercompare::makeView(cmp, A, B, an);
             m_folderManualDirs << qMakePair(A.path, B.path);
-            logLine(QStringLiteral("[%1] Collection determination requires manual labor: %2 vs %3 (%4)")
+            logDetail(QStringLiteral("[%1] Collection determination requires manual labor: %2 vs %3 (%4)")
                         .arg(nowStr(), QFileInfo(A.path).fileName(),
                              QFileInfo(B.path).fileName(), cmp.note));
             break;
@@ -11445,9 +11838,9 @@ void ImageDeduplicateWindow::analyzeInternalFolders()
             break;
         }
     }
-    logLine(QStringLiteral("[%1] Directory-level collection determination completed: %2 directory pairs in total, %3 are automatically oriented, %4 are required manually")
+    logLine(QStringLiteral("[%1] Folder pairs: %2 (%3 auto / %4 manual)")
                 .arg(nowStr()).arg(cmpCount).arg(m_folderKeep.size()).arg(m_folderManualViews.size()));
-    logLine(QStringLiteral("[%1] ORB matching: request %2 times, actual calculation %3 times (hit cache %4 times)")
+    logDetail(QStringLiteral("[%1] ORB matching: request %2 times, actual calculation %3 times (hit cache %4 times)")
                 .arg(nowStr()).arg(orbRequested).arg(orbComputed)
                 .arg(orbRequested - orbComputed));
 }
@@ -11488,7 +11881,7 @@ void ImageDeduplicateWindow::applyFolderOrdering()
     }
 
     if (swapped > 0) {
-        logLine(QStringLiteral("[%1] Collection priority: %2 pairs are rearranged according to collection direction").arg(nowStr()).arg(swapped));
+        logDetail(QStringLiteral("[%1] Collection priority: %2 pairs are rearranged according to collection direction").arg(nowStr()).arg(swapped));
         rebuildPairList();
     }
 }
@@ -11521,7 +11914,7 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
          */
         const int dropped = dropPairsBetweenJumpedFolders();
         if (dropped > 0) {
-            logLine(QStringLiteral("[%1] The %2 pair directory has been skipped: remove the %3 pair similar pictures between them")
+            logDetail(QStringLiteral("[%1] The %2 pair directory has been skipped: remove the %3 pair similar pictures between them")
                         .arg(nowStr()).arg(m_folderManualSkipped.size()).arg(dropped));
         }
     }
@@ -11554,7 +11947,7 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
      * (If the collection is a large re-encoded file), if the program is moved incorrectly, there will be no prompt and no way to review it.
      */
     if (resMoved > 0) {
-        logLine(QStringLiteral("[%1] Resource file: %2 duplicates moved into duplicate")
+        logDetail(QStringLiteral("[%1] Resource file: %2 duplicates moved into duplicate")
                     .arg(nowStr()).arg(resMoved));
     }
 
@@ -11569,7 +11962,7 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
         sortPairsFromIndex(/*startIndex=*/0, epoch);
         const qint64 sortMs = sortTimer.elapsed();
         if (sortMs > 500) {
-            logLine(QStringLiteral("[Slow operation] Rearrangement after directory placement %1 takes time %2ms")
+            logDetail(QStringLiteral("[Slow operation] Rearrangement after directory placement %1 takes time %2ms")
                         .arg(m_pairs.size()).arg(sortMs), true);
         }
     }
@@ -11600,7 +11993,7 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
             }
         }
         displayPairByIndex(start, epoch);
-        logLine(QStringLiteral("[%1] Directory direction applied: %2 directory pairs, still positioned at pair %3")
+        logDetail(QStringLiteral("[%1] Directory direction applied: %2 directory pairs, still positioned at pair %3")
                     .arg(nowStr()).arg(m_folderKeep.size()).arg(start));
     } else {
         showNoMorePairs();
@@ -11612,7 +12005,7 @@ void ImageDeduplicateWindow::finishFolderDecisionsAndBuildPairs()
     createFloatingLabel(this, QStringLiteral("Directory direction applied: %1 pair").arg(m_folderKeep.size()));
 
     if (finishTimer.elapsed() > 1000) {
-        logLine(QStringLiteral("[Slow operation] Directory selection ending time takes %1ms (including positioning/shifting repetition/rearrangement/rebuilding list)")
+        logDetail(QStringLiteral("[Slow operation] Directory selection ending time takes %1ms (including positioning/shifting repetition/rearrangement/rebuilding list)")
                     .arg(finishTimer.elapsed()), true);
     }
 
@@ -11779,7 +12172,7 @@ void ImageDeduplicateWindow::presentNextFolderCompare()
                 return;
             const int left = int(m_folderManualViews.size()) - m_folderManualIndex;
             if (left > 0) {
-                logLine(QStringLiteral("[%1] Folder Compare is closed: remaining %2 processes the directory as jump")
+                logDetail(QStringLiteral("[%1] Folder Compare is closed: remaining %2 processes the directory as jump")
                             .arg(nowStr()).arg(left));
             }
             for (int k = m_folderManualIndex; k < m_folderManualDirs.size(); ++k) {

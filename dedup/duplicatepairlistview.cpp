@@ -867,20 +867,12 @@ void DuplicatePairListView::mouseReleaseEvent(QMouseEvent *event)
     }
 
     /*
-     * Failure determination cannot only look at state:Skipped/Removed* as long as invalidMask is not 0,
-     * It means that a certain side has been moved by another pair. Clicking it will also jump to the causing pair.
-     * (Nothing can be changed on that pair).
-     *
-     * Exception for filtering rows (filterAnchor >= 0): Those rows are naturally InvalidA (the anchor point is when entering the filter
-     * have been deleted), and the similar versions on the other side of them are still alive and need to be cleaned up.
-     * Clicking and jumping to "the offending pair" will render the entire filter list unusable - here you must click "Open this pair".
+     * Clicking any row (including Invalid / Removed / Skipped) opens that pair for viewing.
+     * Invalid rows no longer auto-jump to the offending pair: the jump entries are in the
+     * row's context menu ("Jump to the pair that invalidated A/B").
      */
-
-    if (item->filterAnchor < 0
-        && (isInvalidState(item->state) || item->invalidMask != 0))
-        emit invalidPairActivated(pressedPair, true);   // A priority
-    else
-        emit pairActivated(pressedPair);
+    Q_UNUSED(item);
+    emit pairActivated(pressedPair);
 
     emitLazyLoadForVisibleRows();
 }

@@ -301,7 +301,24 @@ bool DedupImageDisplayWidget::ensureRenderCache() const
     QPainter rp(&m_renderCache);
     rp.setRenderHint(QPainter::Antialiasing, false);
     rp.fillRect(QRect(QPoint(0, 0), sz), palette().window());
-    rp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    /*
+     * Magnifying: nearest-neighbor. Shrinking: smooth.
+     *
+     * This window is used for pixel peeping - the user judges which image keeps more real
+     * detail by zooming into the same region. Bilinear magnification resamples again at every
+     * zoom level, so the higher the zoom, the softer both images look and the detail difference
+     * between them fades. Nearest-neighbor turns each source pixel into a solid block (like a
+     * normal image viewer above 100%), so real pixels stay visible.
+     *
+     * Only magnification pays this price: fit-to-widget shrinks the canvas, where nearest-neighbor
+     * would alias and shimmer, so that direction keeps smooth filtering.
+     *
+     * The comparison must be in device pixels: multiply by dpr, because at fractional Windows
+     * scaling (125%/150%) a logical 1:1 still enlarges on screen.
+     */
+    const bool magnifying = m_scale * dpr >= 1.0;
+    rp.setRenderHint(QPainter::SmoothPixmapTransform, !magnifying);
 
     if (m_pixHasAlpha) {
         const int tileSize = 10;

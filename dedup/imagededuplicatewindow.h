@@ -425,11 +425,8 @@ private:
         std::unique_lock<std::shared_mutex> lk(m_mutex);
         m_dataEpoch.fetch_add(1, std::memory_order_relaxed);
         clearState();
-        logLine(QString("[%1] Starting scan of %2 folders...%3")
-                    .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"))
-                    .arg(folders.size())
-                    .arg(importMode ? QStringLiteral(" [import-dedupe: all file operations deferred]")
-                                    : QString()));
+        openSessionLog(importMode ? QStringLiteral("import") : QStringLiteral("scan"));
+        logLine(QStringLiteral("Scan %1 folder(s)").arg(folders.size()));
         setProgressPhaseScanning();   // The first layer: green, indicating the pHash/ORB scanning progress
         m_worker->startScan(folders,m_dataEpoch);// epoch is incremented as this function is called
     }
@@ -949,16 +946,20 @@ private:
     bool restoreFromDuplicate(int fileIdx, std::shared_ptr<PairInfo> ctxPair,
                               int optimisticState = -1, int rollbackState = -1);
     /*
-     * Append a line of log (pte_log in the window + LogWidget synchronized to MainWindow).
-     *
-     * level is aligned with LogWidget::Level: 0=Info 1=Detail 2=Good 3=Warning 4=Error,
-     * Determine the color in the log window, the OK button state, and whether to sound a beep.
-     *
-     * isAuto is only responsible for adding the "[auto]" prefix, which does not mean "this is a warning": automatically move duplicates and give up
-     * Screening and batch processing are all normal processes. Events that really need to remind the user (failure to move files,
-     * The picture cannot be read, and the pixel comparison fails.) Explicitly pass level.
+     * Logging is split into two tiers:
+     *   · logLine  -> concise readable line in the window's own pte_log + full line in the
+     *                 detailed session log file under <temp>/dedup_window/;
+     *   · logDetail -> detailed session log file only (verbose internals, navigation/echo
+     *                 noise): never appended to pte_log.
+     * Both still emit logMessage(line, level) for compatibility. level: 0=Info 1=Detail
+     * 2=Good 3=Warning 4=Error. pte_log strips the leading "[yyyy-MM-dd HH:mm:ss]"
+     * timestamp (the file carries its own time+level prefix).
      */
     void logLine(const QString &s, bool isAuto = false, int level = 0);
+    void logDetail(const QString &s, bool isAuto = false, int level = 0);
+    void openSessionLog(const QString &tag);
+    void writeDetailedLog(const QString &line, int level);
+    void appendPanelLog(const QString &line);
     void updateInfoPanelForPair(std::shared_ptr<PairInfo> p, bool showingAisLeft);
 
     /*
@@ -1156,6 +1157,8 @@ private:
         bool aAlive = false, bAlive = false;   // This side is still in the same place (you can decide by downloading remove)
         bool canRestore = false;               // This pair has deleted pictures / has not been implicated and is invalid -> allow recovery
         int invalidMask = 0;            // Which side was removed by the other pair (see PairInfo::invalidMask)
+        bool ownRemovedA = false, ownRemovedB = false;  // This pair itself removed A/B (composite state: Restore X)
+        int causeA = -1, causeB = -1;   // Per-side causing pair index (-1 = none / not recorded)
         QVector<int> targets;
     };
     PairMenuCtx collectPairMenuCtx(int pairIndex, const QVector<int> &multiTargets);
@@ -1292,6 +1295,12 @@ private:
      */
     void filterPairAction(int pairIndex, ActionRecord::Type type);
     /*
+     * D key in filter state: undo the "remove B" of the currently displayed row
+     * (bring the other side deleted by this row back from duplicate) and stay in the filter.
+     * Never exits the filter - exiting is Tab / the finished button.
+     */
+    void filterRestoreRemovedB();
+    /*
      * Batch actions in filtering state (box select multiple lines -> right click / Ctrl+A and then press a/s/ space).
      * Only targets that "belong to the filtered set" are processed, and the rest are included in skipped; at the end, the list is refreshed uniformly.
      */
@@ -1325,6 +1334,12 @@ private:
                           QVector<int> *changedRows = nullptr);
     /* Exit filtering: Swap back to A/B, restore the list and buttons, and return to the original position (the file action was completed as early as when entering) */
     void finishSimilarityFilter();
+    /*
+     * Restore one side that THIS pair removed itself (menu "Restore A/B").
+     * Used for valid RemovedA/B/Both states and composite Invalid + RemovedX states;
+     * clears only this side's own-removal bit and brings that file back from duplicate.
+     */
+    void restoreRemovedSide(int pairIndex, bool sideA);
     /* The position of the current subscript in the filtered collection; -1 means not present */
     int filterMemberPos(int pairIndex) const;
     /* In the filter set, search backward/forward from pos to find the next "can be processed" member; no return -1 */
@@ -1530,6 +1545,10 @@ private:
 
     void fileUnloadMat(int fileIdx,int epoch);
     void fileLoadMat(int fileIdx,int epoch);
+
+    /* Detailed session log file (temp dir); reset by openSessionLog at each new session. */
+    QString m_sessionLogPath;
+    QMutex  m_sessionLogMutex;
 };
 
 #endif // IMAGEDEDUPLICATEWINDOW_H
