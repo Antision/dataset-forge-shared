@@ -470,6 +470,26 @@ void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
     const int keepPairIndex = currentPairIndex();
     const int keepScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
 
+    /*
+     * 用户在重建前有多选(Ctrl+A 全选 / Shift 选一段 / 拖动多选)时,记下
+     * 被选的 pairIndex 集合,重建后按 pairIndex 恢复选区 —— 否则后台同步
+     * (排序结束、状态变化、filter 列表填充后的 displayPairByIndex 等)触发
+     * rebuildPairList -> setPairs,一下子就把多选塌成当前一行,
+     * 表现就是"filter 列表加载完又刷新一下,全选丢了"。
+     */
+    QVector<int> keepSelectedPairs;
+    if (selectionModel()) {
+        const QModelIndexList rows = selectionModel()->selectedRows();
+        if (rows.size() > 1) {
+            keepSelectedPairs.reserve(rows.size());
+            for (const QModelIndex &idx : rows) {
+                const int pi = m_model->pairIndexAt(idx.row());
+                if (pi >= 0)
+                    keepSelectedPairs.push_back(pi);
+            }
+        }
+    }
+
     m_paintedRowsA.clear();
     m_paintedRowsB.clear();
     m_requestedRows.clear();
@@ -494,16 +514,35 @@ void DuplicatePairListView::setPairs(const QVector<DuplicatePairItem> &items)
      * Shift The starting point of area selection - the performance is "start area selection from a very early position".
      * Here, directly press the current pair before reconstruction to backfill, and there will be no deviation if the synchronization is missed.
      */
+    bool restoredMulti = false;
     {
         const int keepRow = m_model->rowForPairIndex(keepPairIndex);
-        if (keepRow >= 0) {
-            selectionModel()->setCurrentIndex(m_model->index(keepRow, 0),
-                                              QItemSelectionModel::ClearAndSelect);
-        } else {
-            selectionModel()->clearSelection();
-            selectionModel()->clearCurrentIndex();
+        if (!keepSelectedPairs.isEmpty()) {
+            QItemSelection sel;
+            for (int pi : std::as_const(keepSelectedPairs)) {
+                const int r = m_model->rowForPairIndex(pi);
+                if (r >= 0)
+                    sel.select(m_model->index(r, 0), m_model->index(r, 0));
+            }
+            if (!sel.isEmpty()) {
+                selectionModel()->select(sel, QItemSelectionModel::ClearAndSelect);
+                if (keepRow >= 0)
+                    selectionModel()->setCurrentIndex(m_model->index(keepRow, 0),
+                                                      QItemSelectionModel::NoUpdate);
+                m_anchorRow = keepRow;
+                restoredMulti = true;
+            }
         }
-        m_anchorRow = keepRow;
+        if (!restoredMulti) {
+            if (keepRow >= 0) {
+                selectionModel()->setCurrentIndex(m_model->index(keepRow, 0),
+                                                  QItemSelectionModel::ClearAndSelect);
+            } else {
+                selectionModel()->clearSelection();
+                selectionModel()->clearCurrentIndex();
+            }
+            m_anchorRow = keepRow;
+        }
     }
 
     /*
@@ -625,7 +664,20 @@ void DuplicatePairListView::syncCurrentIndex(int index, int pairCount, ScrollMod
 
     const QModelIndex idx = m_model->index(row, 0);
     {
-        selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect);
+        /*
+         * 程序同步只移动"当前 pair",不能把用户已有的多选冲掉。
+         *
+         * 进入 filter 模式、后台图加载完成、磁盘操作结算后都会走
+         * displayPairByIndex -> syncPairListSelectionNoLock -> 这里;
+         * 以前无条件 ClearAndSelect,用户快速 Shift+S 后 Ctrl+A 全选,
+         * 下一秒这次延迟同步到达就把选区塌成一行(表现为列表"又刷新一下")。
+         * 多选期间用 NoUpdate 只改 currentIndex;单击 / Shift / Ctrl 点击的
+         * 选区由 mousePressEvent 自己维护。
+         */
+        const QItemSelectionModel *sel = selectionModel();
+        const bool keepMulti = sel && sel->selectedRows().size() > 1;
+        selectionModel()->setCurrentIndex(idx, keepMulti ? QItemSelectionModel::NoUpdate
+                                                         : QItemSelectionModel::ClearAndSelect);
     }
 
     /*
