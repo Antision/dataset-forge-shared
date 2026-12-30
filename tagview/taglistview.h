@@ -276,6 +276,9 @@ public slots:
 signals:
     /// The shown caption went from saved to edited or back (DS-12).
     void dirtyChanged(bool dirty);
+    /// One undo/redo step was applied (see teUndoStepInfo): the host can show
+    /// the terse label and log the detail.
+    void undoStepPerformed(bool redo,const QString& kind,const QString& label,const QString& detail);
     /**
      * @brief A merge chip (`+ − M`) was clicked (MERGE-07).
      *

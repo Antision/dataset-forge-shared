@@ -179,7 +179,11 @@ void ImageViewCanvas::paintEvent(QPaintEvent *)
         );
 
     // Only draw this area and no longer scale the entire image.
-    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    // Magnifying uses nearest-neighbor (pixel peeping, same rule as the dedup
+    // viewer); shrinking keeps smooth filtering. Compare in device pixels so a
+    // fractional display scale does not blur a logical 1:1 view.
+    const bool magnifying = m_scale * devicePixelRatioF() >= 1.0;
+    p.setRenderHint(QPainter::SmoothPixmapTransform, !magnifying);
     p.drawImage(targetRect, m_image, inter);
 }
 

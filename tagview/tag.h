@@ -336,6 +336,44 @@ inline teTagSnapshotList teSnapshotWithoutPlaceholders(const teTagSnapshotList& 
 }
 
 /**
+ * @brief What one undo/redo step did, in words the UI can show.
+ *
+ * `label` is the terse floating toast line (ASCII symbols, one line),
+ * `detail` the slightly longer log line, `kind` the machine category.
+ */
+struct teUndoStepInfo {
+    QString kind;
+    QString label;
+    QString detail;
+};
+
+/// Pure: summarizes the difference between two snapshots. `requestedKind` is
+/// what the caller explicitly named (e.g. dissolve); empty lets the diff decide.
+teUndoStepInfo teDescribeUndoChange(const teTagSnapshotList& before,
+                                    const teTagSnapshotList& after,
+                                    const QString& requestedKind,
+                                    const QStringList& events);
+
+/// Priority used when one step collects several events: the most significant
+/// kind names the whole gesture.
+inline int teUndoKindPriority(const QString& kind)
+{
+    if(kind==QLatin1String("dissolve")) return 90;
+    if(kind==QLatin1String("merge")) return 80;
+    if(kind==QLatin1String("erase")||kind==QLatin1String("delete")) return 50;
+    if(kind==QLatin1String("edit")) return 40;
+    if(kind==QLatin1String("insert")) return 30;
+    if(kind==QLatin1String("move")) return 20;
+    return 10;
+}
+
+class teTagList;
+/// Applies a snapshot directly to a list that is not currently shown by a view
+/// (session-wide undo touching a picture that is not the current one). Uses the
+/// list's ordinary erase/insert signals so editors and selection rows follow.
+void teApplySnapshotToList(teTagList* list,const teTagSnapshotList& snapshot);
+
+/**
  * @brief The undo history of one tag list: whole states, oldest first.
  *
  * One click is rarely one operation - a merge is "edit this, erase that" - so
@@ -355,17 +393,19 @@ public:
     struct Step {
         teTagSnapshotList before;
         teTagSnapshotList after;
+        teUndoStepInfo info;
     };
     bool canUndo() const { return cursor>0; }
     bool canRedo() const { return cursor<int(steps.size()); }
     /// Records one gesture. A step that changed nothing is not recorded, and a
     /// new step after an undo drops the redo branch behind it.
-    void push(const teTagSnapshotList& before,const teTagSnapshotList& after){
+    void push(const teTagSnapshotList& before,const teTagSnapshotList& after,
+              const teUndoStepInfo& info=teUndoStepInfo()){
         if(before==after)
             return;
         if(cursor<int(steps.size()))
             steps.resize(cursor);
-        steps.append({before,after});
+        steps.append({before,after,info});
         if(int(steps.size())>maxSteps)
             steps.remove(0);
         cursor=int(steps.size());
@@ -451,6 +491,8 @@ public:
     void onTagEdited(std::shared_ptr<teTag> tag,bool ifemit=true){
         isSaved=false;
         ChangeRecorder recorder(this);
+        if(recorder.active&&tag)
+            notePendingEvent(QStringLiteral("edit"),QString(*tag));
         if(ifemit)
             emit tagEdited(tag);
     }
@@ -458,6 +500,8 @@ public:
         Q_UNUSED(id);
         isSaved=false;
         ChangeRecorder recorder(this);
+        if(recorder.active&&tag)
+            notePendingEvent(QStringLiteral("erase"),QString(*tag));
         if(ifemit){
             emit tagErased(tag);
             teemit(teCallbackType::edit);
@@ -468,12 +512,16 @@ public:
         Q_UNUSED(now);
         isSaved=false;
         ChangeRecorder recorder(this);
+        if(recorder.active&&tag)
+            notePendingEvent(QStringLiteral("move"),QString(*tag));
         emit tagMoved(tag);
     }
     void onTagInserted(std::shared_ptr<teTag> tag,int pos,bool ifemit=true){
         Q_UNUSED(pos);
         isSaved=false;
         ChangeRecorder recorder(this);
+        if(recorder.active&&tag)
+            notePendingEvent(QStringLiteral("insert"),QString(*tag));
         if(ifemit){
             emit tagInserted(tag);
             teemit(teCallbackType::edit);
@@ -548,8 +596,26 @@ public:
     /// Takes the current content as the state the next step starts from.
     void syncUndoBaseline(){
         changePending=false;
+        pendingKind.clear();
+        pendingEvents.clear();
+        nextGestureKind.clear();
         stateBeforePendingChange.clear();
         stateBeforePendingChange=snapshot(&baselineTags);
+    }
+
+    /// Names the next committed step explicitly (e.g. "dissolve"). Cleared when
+    /// the step commits or the baseline is reset.
+    void setNextGestureKind(const QString& kind){ nextGestureKind=kind; }
+
+    /// Appends one operation event to the step being recorded. Only active while
+    /// a recorded gesture is open, so suppressed/load-time changes stay silent.
+    void notePendingEvent(const QString& kind,const QString& text){
+        if(!changePending)
+            return;
+        if(pendingKind.isEmpty()||teUndoKindPriority(kind)>teUndoKindPriority(pendingKind))
+            pendingKind=kind;
+        if(pendingEvents.size()<24)
+            pendingEvents.append(kind+QLatin1Char(' ')+text);
     }
 
     /// True while a gesture is open (an automatic merge, an edit, ...).
@@ -607,21 +673,30 @@ public:
         if(changeDepth>0||!changePending)
             return;
         changePending=false;
-        teTagSnapshotList after=snapshot();
+        QVector<teTag*> afterOrigins;
+        teTagSnapshotList after=snapshot(&afterOrigins);
         // A placeholder row is not content (see teSnapshotWithoutPlaceholders):
         // inserting one is not a step, and the state the next step starts from
         // stays the one before it. That is what makes "insert above, type, the
         // edit merges it away" a single undo - recording the placeholder first
         // is what made undo stop at "the empty row is back".
-        if(teSnapshotWithoutPlaceholders(after)
-           ==teSnapshotWithoutPlaceholders(stateBeforePendingChange))
-            return;
-        if(after!=stateBeforePendingChange)
-            history.push(teSnapshotWithoutPlaceholders(stateBeforePendingChange),
-                         teSnapshotWithoutPlaceholders(after));
+        const teTagSnapshotList beforeClean=teSnapshotWithoutPlaceholders(stateBeforePendingChange);
+        const teTagSnapshotList afterClean=teSnapshotWithoutPlaceholders(after);
+        if(afterClean!=beforeClean){
+            const QString kind=nextGestureKind.isEmpty()?pendingKind:nextGestureKind;
+            const teUndoStepInfo info=teDescribeUndoChange(beforeClean,afterClean,kind,pendingEvents);
+            history.push(beforeClean,afterClean,info);
+            emit undoStepCommitted(this,beforeClean,afterClean,info.kind,info.label,info.detail);
+        }
         // The baseline is the state the *next* step starts from, so it moves
-        // whether or not this one was worth recording.
-        stateBeforePendingChange=after;
+        // whether or not this one was worth recording. The live tag pointers
+        // have to move with it: noteMergedForUndo() finds the snapshot entries
+        // through them, and stale pointers made later merges mark nothing.
+        stateBeforePendingChange=std::move(after);
+        baselineTags=std::move(afterOrigins);
+        pendingKind.clear();
+        pendingEvents.clear();
+        nextGestureKind.clear();
     }
 
     /// True when there is something to undo (an open step counts: undo flushes it).
@@ -637,8 +712,8 @@ public:
      * history (a friend declaration cannot live in the shared library). Returns
      * false when there is nothing to undo/redo.
      */
-    bool takeUndoSnapshot(teTagSnapshotList& out);
-    bool takeRedoSnapshot(teTagSnapshotList& out);
+    bool takeUndoSnapshot(teTagSnapshotList& out,teUndoStepInfo* info=nullptr);
+    bool takeRedoSnapshot(teTagSnapshotList& out,teUndoStepInfo* info=nullptr);
     void clear(){
         std::lock_guard<std::recursive_mutex> lg(tagsMt);
         tags.clear();
@@ -850,6 +925,11 @@ protected:
     QTimer* commitTimer=nullptr;
     /// Set while this list is being destroyed: nothing may schedule a commit then.
     bool destroying=false;
+    /// Kind/events collected while the current step is open (see notePendingEvent).
+    QString pendingKind;
+    QStringList pendingEvents;
+    /// Explicit name for the next committed step (see setNextGestureKind).
+    QString nextGestureKind;
 signals:
     void tagInserted(std::shared_ptr<teTag>);
     void tagEdited(std::shared_ptr<teTag>);
@@ -857,6 +937,11 @@ signals:
     /// Emitted whenever the order changed (used by the model based tag list,
     /// which cannot see the reorder any other way).
     void tagMoved(std::shared_ptr<teTag>);
+    /// A recorded undo step just closed (before/after are the cleaned snapshots
+    /// saved in the history). The host keeps a session-wide history from these.
+    void undoStepCommitted(teTagList* list,const teTagSnapshotList& before,
+                           const teTagSnapshotList& after,const QString& kind,
+                           const QString& label,const QString& detail);
 };
 
 /**

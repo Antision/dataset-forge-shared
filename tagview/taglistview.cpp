@@ -992,16 +992,22 @@ void TagListView::undo(){
     // The list consumes the step and hands out the state to restore; an open
     // gesture belongs to this undo (see teTagList::takeUndoSnapshot).
     teTagSnapshotList before;
-    if(showing_list->takeUndoSnapshot(before))
+    teUndoStepInfo info;
+    if(showing_list->takeUndoSnapshot(before,&info)){
         applySnapshot(before);
+        emit undoStepPerformed(false,info.kind,info.label,info.detail);
+    }
 }
 
 void TagListView::redo(){
     if(!showing_list)
         return;
     teTagSnapshotList after;
-    if(showing_list->takeRedoSnapshot(after))
+    teUndoStepInfo info;
+    if(showing_list->takeRedoSnapshot(after,&info)){
         applySnapshot(after);
+        emit undoStepPerformed(true,info.kind,info.label,info.detail);
+    }
 }
 
 void TagListView::onTagEdited(std::shared_ptr<teTag>tag){

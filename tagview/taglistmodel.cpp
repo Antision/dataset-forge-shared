@@ -670,7 +670,7 @@ void TagDelegate::paint(QPainter* painter,const QStyleOptionViewItem& option,con
             QPixmap pixmap(path);
             if(!pixmap.isNull()){
                 const QPixmap scaled=pixmap.scaled(chip.iconPx,chip.iconPx,Qt::KeepAspectRatio,
-                                                   Qt::SmoothTransformation);
+                                                   Qt::FastTransformation);
                 const QRect target(chip.rect.center().x()-scaled.width()/2,
                                    chip.rect.center().y()-scaled.height()/2,
                                    scaled.width(),scaled.height());

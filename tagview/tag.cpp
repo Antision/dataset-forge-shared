@@ -1,6 +1,7 @@
 #include "tag.h"
 #include "log.h"
 
+#include <QMap>
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -258,7 +259,7 @@ QString teTagList::toText()
     }, true);
 }
 
-bool teTagList::takeUndoSnapshot(teTagSnapshotList& out)
+bool teTagList::takeUndoSnapshot(teTagSnapshotList& out,teUndoStepInfo* info)
 {
     // A gesture that is still open belongs to this undo: a click followed by
     // Ctrl+Z before the event loop came back is one step, not zero.
@@ -267,17 +268,21 @@ bool teTagList::takeUndoSnapshot(teTagSnapshotList& out)
     if (!step)
         return false;
     out = step->before;
+    if (info)
+        *info = step->info;
     history.stepUndone();
     return true;
 }
 
-bool teTagList::takeRedoSnapshot(teTagSnapshotList& out)
+bool teTagList::takeRedoSnapshot(teTagSnapshotList& out,teUndoStepInfo* info)
 {
     commitChange();
     const teUndoHistory::Step* step = history.stepToRedo();
     if (!step)
         return false;
     out = step->after;
+    if (info)
+        *info = step->info;
     history.stepRedone();
     return true;
 }
@@ -696,12 +701,313 @@ QList<ParsedPiece> splitTextToPieces(const QString& raw)
 
             start = dot + 1;
 
-            while (start < line.size() &&
-                   line[start].isSpace()) {
-                ++start;
-            }
+        while (start < line.size() &&
+               line[start].isSpace()) {
+            ++start;
+        }
         }
     }
 
     return out;
+}
+
+namespace {
+
+QString undoShortText(const QString& text, int maxLen = 30)
+{
+    QString t = text.simplified();
+    if (t.size() > maxLen)
+        t = t.left(maxLen - 3) + QStringLiteral("...");
+    return t;
+}
+
+QString undoQuoted(const QString& text)
+{
+    return QLatin1Char('"') + undoShortText(text) + QLatin1Char('"');
+}
+
+QString undoJoinList(const QStringList& items, int maxItems = 3)
+{
+    QStringList shown;
+    const int count = std::min(int(items.size()), maxItems);
+    for (int i = 0; i < count; ++i)
+        shown.append(undoQuoted(items[i]));
+    if (items.size() > maxItems)
+        shown.append(QStringLiteral("+%1").arg(items.size() - maxItems));
+    return shown.join(QStringLiteral(" + "));
+}
+
+QString undoSnapText(const teTagSnapshot& s)
+{
+    return s.words.join(QLatin1Char(' '));
+}
+
+QString undoEventText(const QString& event)
+{
+    const int sp = event.indexOf(QLatin1Char(' '));
+    if (sp < 0)
+        return event;
+    return event.left(sp) + QLatin1Char(' ') + undoQuoted(event.mid(sp + 1));
+}
+
+} // namespace
+
+teUndoStepInfo teDescribeUndoChange(const teTagSnapshotList& before,
+                                    const teTagSnapshotList& after,
+                                    const QString& requestedKind,
+                                    const QStringList& events)
+{
+    teUndoStepInfo info;
+    QMap<QString, int> beforeCount, afterCount;
+    for (const teTagSnapshot& s : before)
+        ++beforeCount[undoSnapText(s)];
+    for (const teTagSnapshot& s : after)
+        ++afterCount[undoSnapText(s)];
+
+    QStringList removed, added;
+    for (auto it = beforeCount.constBegin(); it != beforeCount.constEnd(); ++it) {
+        const int extra = it.value() - afterCount.value(it.key(), 0);
+        for (int i = 0; i < extra; ++i)
+            removed.append(it.key());
+    }
+    for (auto it = afterCount.constBegin(); it != afterCount.constEnd(); ++it) {
+        const int extra = it.value() - beforeCount.value(it.key(), 0);
+        for (int i = 0; i < extra; ++i)
+            added.append(it.key());
+    }
+
+    QVector<QPair<QString, QString>> inPlace;
+    if (before.size() == after.size()) {
+        for (int i = 0; i < before.size(); ++i) {
+            const QString b = undoSnapText(before[i]);
+            const QString a = undoSnapText(after[i]);
+            if (b != a)
+                inPlace.append({b, a});
+        }
+    }
+    bool orderChanged = false;
+    if (removed.isEmpty() && added.isEmpty() && before.size() == after.size()) {
+        for (int i = 0; i < before.size(); ++i)
+            if (undoSnapText(before[i]) != undoSnapText(after[i])) {
+                orderChanged = true;
+                break;
+            }
+    }
+
+    bool hasEditEvent = false, hasEraseEvent = false;
+    QStringList erasedEvents;
+    for (const QString& ev : events) {
+        if (ev.startsWith(QLatin1String("edit ")))
+            hasEditEvent = true;
+        if (ev.startsWith(QLatin1String("erase "))) {
+            hasEraseEvent = true;
+            erasedEvents.append(ev.mid(6));
+        }
+    }
+    bool newMergeMark = false;
+    for (const teTagSnapshot& s : after) {
+        if (!s.mergeSuppressed)
+            continue;
+        bool hadMark = false;
+        for (const teTagSnapshot& b : before) {
+            if (b.mergeSuppressed && b.words == s.words) {
+                hadMark = true;
+                break;
+            }
+        }
+        if (!hadMark) {
+            newMergeMark = true;
+            break;
+        }
+    }
+
+    QString kind = requestedKind;
+    if (kind == QLatin1String("delete"))
+        kind = QStringLiteral("erase");
+    if (kind.isEmpty()) {
+        if (hasEditEvent && hasEraseEvent)
+            kind = QStringLiteral("merge");
+        else if (!removed.isEmpty() && before.size() > after.size()
+                 && (hasEditEvent || !added.isEmpty() || newMergeMark))
+            kind = QStringLiteral("merge");
+        else if (removed.isEmpty() && added.isEmpty() && orderChanged)
+            kind = QStringLiteral("move");
+        else if (!added.isEmpty() && removed.isEmpty())
+            kind = QStringLiteral("insert");
+        else if (!removed.isEmpty() && added.isEmpty())
+            kind = QStringLiteral("erase");
+        else if (!inPlace.isEmpty() || !removed.isEmpty() || !added.isEmpty())
+            kind = QStringLiteral("edit");
+        else
+            kind = QStringLiteral("edit");
+    }
+    if (kind == QLatin1String("edit") &&
+        ((hasEditEvent && hasEraseEvent) || before.size() > after.size()))
+        kind = QStringLiteral("merge");
+
+    QString label;
+    if (kind == QLatin1String("dissolve")) {
+        label = QStringLiteral("M dissolve: %1 > %2 tags").arg(before.size()).arg(after.size());
+        if (added.size() == 1)
+            label = QStringLiteral("M dissolve -> %1").arg(undoQuoted(added.first()));
+    } else if (kind == QLatin1String("merge")) {
+        const QStringList absorbed = !erasedEvents.isEmpty() ? erasedEvents : removed;
+        QString target;
+        if (!added.isEmpty()) {
+            target = added.first();
+        } else if (!inPlace.isEmpty()) {
+            target = inPlace.last().second;
+        } else if (!after.isEmpty()) {
+            for (const teTagSnapshot& s : after) {
+                const QString t = undoSnapText(s);
+                if (!removed.contains(t)) {
+                    target = t;
+                    break;
+                }
+            }
+            if (target.isEmpty())
+                target = undoSnapText(after.first());
+        }
+        if (!absorbed.isEmpty() && !target.isEmpty()) {
+            label = absorbed.size() == 1
+                        ? QStringLiteral(">< merge %1 > %2").arg(undoQuoted(absorbed.first()), undoQuoted(target))
+                        : QStringLiteral(">< merge %1 tags > %2").arg(absorbed.size()).arg(undoQuoted(target));
+        } else {
+            label = QStringLiteral(">< merge | %1 > %2 tags").arg(before.size()).arg(after.size());
+        }
+    } else if (kind == QLatin1String("move")) {
+        QString moved;
+        if (before.size() == after.size()) {
+            for (int i = 0; i < before.size(); ++i)
+                if (undoSnapText(before[i]) != undoSnapText(after[i])) {
+                    moved = undoSnapText(after[i]);
+                    break;
+                }
+        }
+        label = moved.isEmpty()
+                    ? QStringLiteral("~ reorder %1 rows").arg(after.size())
+                    : QStringLiteral("~ move %1").arg(undoQuoted(moved));
+    } else if (kind == QLatin1String("erase")) {
+        if (removed.size() == 1)
+            label = QStringLiteral("- %1").arg(undoQuoted(removed.first()));
+        else if (!removed.isEmpty())
+            label = QStringLiteral("- %1 tags (%2)").arg(removed.size()).arg(undoJoinList(removed));
+        else
+            label = QStringLiteral("- %1 tags").arg(before.size());
+    } else if (kind == QLatin1String("insert")) {
+        if (added.size() == 1)
+            label = QStringLiteral("+ %1").arg(undoQuoted(added.first()));
+        else if (!added.isEmpty())
+            label = QStringLiteral("+ %1 tags (%2)").arg(added.size()).arg(undoJoinList(added));
+        else
+            label = QStringLiteral("+ %1 tags").arg(after.size());
+    } else {
+        if (inPlace.size() == 1 && added.isEmpty() && removed.size() <= 1) {
+            label = QStringLiteral("~ %1 > %2")
+                        .arg(undoQuoted(inPlace.first().first), undoQuoted(inPlace.first().second));
+        } else if (inPlace.size() > 1 && added.isEmpty() && removed.isEmpty()) {
+            label = QStringLiteral("~ %1 tags edited").arg(inPlace.size());
+        } else if (removed.size() == 1 && added.size() == 1 && inPlace.size() <= 1) {
+            label = QStringLiteral("~ %1 > %2")
+                        .arg(undoQuoted(removed.first()), undoQuoted(added.first()));
+        } else if (removed.size() == 1 && added.size() == 1) {
+            label = QStringLiteral("~ %1 > %2")
+                        .arg(undoQuoted(removed.first()), undoQuoted(added.first()));
+        } else if (removed.isEmpty() && added.isEmpty() && inPlace.isEmpty()) {
+            label = QStringLiteral("~ %1 marks updated").arg(after.size());
+        } else {
+            label = QStringLiteral("~ edit %1 > %2 tags").arg(before.size()).arg(after.size());
+        }
+    }
+    if (label.isEmpty())
+        label = QStringLiteral("~ %1").arg(kind.isEmpty() ? QStringLiteral("change") : kind);
+
+    QStringList parts;
+    parts << QStringLiteral("kind=%1").arg(kind.isEmpty() ? QStringLiteral("edit") : kind);
+    parts << QStringLiteral("rows %1>%2").arg(before.size()).arg(after.size());
+    if (!removed.isEmpty())
+        parts << QStringLiteral("removed=[%1]").arg(undoJoinList(removed, 4));
+    if (!added.isEmpty())
+        parts << QStringLiteral("added=[%1]").arg(undoJoinList(added, 4));
+    if (!events.isEmpty()) {
+        QStringList evs;
+        const int maxEv = std::min(int(events.size()), 8);
+        for (int i = 0; i < maxEv; ++i)
+            evs << undoEventText(events[i]);
+        if (events.size() > maxEv)
+            evs << QStringLiteral("+%1").arg(events.size() - maxEv);
+        parts << QStringLiteral("ops: %1").arg(evs.join(QStringLiteral("; ")));
+    }
+    QString detail = parts.join(QStringLiteral(" | "));
+    if (detail.size() > 420)
+        detail = detail.left(417) + QStringLiteral("...");
+
+    info.kind = kind.isEmpty() ? QStringLiteral("edit") : kind;
+    info.label = label;
+    info.detail = detail;
+    return info;
+}
+
+void teApplySnapshotToList(teTagList* list, const teTagSnapshotList& snapshot)
+{
+    if (!list)
+        return;
+    teTagList::ChangeSuppressor suppress(list);   // restoring is not an edit
+    const QVector<std::shared_ptr<teTag>> current = list->getTags();
+    QVector<bool> kept(current.size(), false);
+    QVector<std::shared_ptr<teTag>> target;
+    target.reserve(snapshot.size());
+    for (const teTagSnapshot& one : snapshot) {
+        std::shared_ptr<teTag> found;
+        for (int i = 0; i < current.size(); ++i) {
+            if (kept[i] || current[i]->wordTexts() != one.words)
+                continue;
+            kept[i] = true;
+            found = current[i];
+            found->type = teTag::teTagType(one.type);
+            found->weight = one.weight;
+            found->mergeSuppressed = one.mergeSuppressed;
+            found->mergeOrigin = one.mergeOrigin;
+            found->mergeState = TagMergeState(one.mergeState);
+            found->mergeActive = one.mergeActive;
+            found->mergeRecord = one.mergeRecord;
+            break;
+        }
+        target.append(found);
+    }
+    for (int i = int(current.size()) - 1; i >= 0; --i) {
+        if (kept[i])
+            continue;
+        const int row = list->find(current[i]);
+        if (row >= 0)
+            list->erase(row);
+    }
+    for (int i = 0; i < target.size(); ++i) {
+        if (target[i])
+            continue;
+        auto tag = std::make_shared<teTag>();
+        for (const QString& word : snapshot[i].words)
+            tag->words.append(new teWord{word});
+        tag->type = teTag::teTagType(snapshot[i].type);
+        tag->weight = snapshot[i].weight;
+        tag->mergeSuppressed = snapshot[i].mergeSuppressed;
+        tag->mergeOrigin = snapshot[i].mergeOrigin;
+        tag->mergeState = TagMergeState(snapshot[i].mergeState);
+        tag->mergeActive = snapshot[i].mergeActive;
+        tag->mergeRecord = snapshot[i].mergeRecord;
+        target[i] = tag;
+        list->insert(int(list->size()), tag, 0, true);
+    }
+    bool ordered = true;
+    const QVector<std::shared_ptr<teTag>> now = list->getTags();
+    for (int i = 0; i < target.size() && i < now.size(); ++i) {
+        if (now[i] != target[i]) {
+            ordered = false;
+            break;
+        }
+    }
+    if (!ordered)
+        list->reorderTo(target);
+    list->syncUndoBaseline();
+    list->isSaved = false;
 }
